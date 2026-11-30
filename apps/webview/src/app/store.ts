@@ -256,6 +256,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
   }
   const callbacks: { openCreatedSession?: (sessionId: string) => Promise<void> } = {}
   let refreshVersion = 0
+  let archivedLoadVersion = 0
   let goalActivationAvailable = false
   let queueReadGeneration = 0
   let goalReadGeneration = 0
@@ -391,18 +392,26 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
    * an empty list would claim the host holds no archived sessions.
    */
   const loadArchivedSessions = async (): Promise<void> => {
+    if (disposed) return
+    const version = ++archivedLoadVersion
+    const { connectionEpoch, archivedSessionIds } = state
     const result = await client.request<unknown>({
       type: 'session.list',
       requestId: requestId(),
       payload: { archived: true },
     })
+    if (disposed || version !== archivedLoadVersion || state.connectionEpoch !== connectionEpoch) return
     const sessions = strictListValues(object(result)?.items, isSessionSummary)
     if (sessions === undefined) return
-    setState((current) =>
-      sameSessionSummaryList(current.archivedSessions, sessions)
+    setState((current) => {
+      // A newer archive snapshot or a local mutation can finish while this list is in flight.
+      const archiveIds =
+        archivedSessionIds === current.archivedSessionIds ? undefined : new Set(current.archivedSessionIds)
+      const rows = archiveIds === undefined ? sessions : sessions.filter(({ id }) => archiveIds.has(id))
+      return sameSessionSummaryList(current.archivedSessions, rows)
         ? current
-        : { ...current, archivedSessions: sessions },
-    )
+        : { ...current, archivedSessions: rows }
+    })
   }
   const applyBusyEnter = (values: Readonly<Record<string, unknown>>): void => {
     const conversation = object(values['ui-conversation'])

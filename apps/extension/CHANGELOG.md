@@ -6,6 +6,16 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 ## Unreleased
 
+### Changes
+
+- Restored sessions return to the active list when the Host confirms the archive change.
+- Add exact compatibility with DSH `0.2.3-alpha.3`, including Session V4 side-origin handling.
+
+### 更新内容
+
+- Host 确认取消归档后，会话重新出现在活动列表中。
+- 新增 DSH `0.2.3-alpha.3` 精确适配，支持 Session V4 的 `side` 来源字段。
+
 ## 0.4.11
 
 ### Changes

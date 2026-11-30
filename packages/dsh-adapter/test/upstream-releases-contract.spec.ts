@@ -12,6 +12,7 @@ import { Rc224VersionAdapter } from '../src/versions/rc224/adapter.js'
 import { Rc225VersionAdapter } from '../src/versions/rc225/adapter.js'
 import { Alpha231VersionAdapter } from '../src/versions/alpha231/adapter.js'
 import { Alpha232VersionAdapter } from '../src/versions/alpha232/adapter.js'
+import { Alpha233VersionAdapter } from '../src/versions/alpha233/adapter.js'
 import {
   candidate,
   endpoint,
@@ -28,6 +29,7 @@ const releases: readonly {
   readonly version: string
   readonly protocol: string
 }[] = [
+  { AdapterBase: Alpha233VersionAdapter, version: '0.2.3-alpha.3', protocol: 'alpha233' },
   { AdapterBase: Alpha232VersionAdapter, version: '0.2.3-alpha.2', protocol: 'alpha232' },
   { AdapterBase: Alpha231VersionAdapter, version: '0.2.3-alpha.1', protocol: 'alpha231' },
   { AdapterBase: Rc225VersionAdapter, version: '0.2.2-rc.5', protocol: 'rc225' },
@@ -73,6 +75,7 @@ describe.each(releases)('published upstream $version', ({ AdapterBase, version: 
         '0.2.3-alpha.1',
         '0.2.3-alpha.2',
         '0.2.3-alpha.3',
+        '0.2.3-alpha.4',
       ].filter((v) => v !== release),
       `${release}+unverified`,
       '',

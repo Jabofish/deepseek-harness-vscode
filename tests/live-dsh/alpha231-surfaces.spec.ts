@@ -10,7 +10,8 @@ import { unwrapRpcResultValue } from '../../packages/dsh-adapter/src/versions/rc
 import { canConnect, LIVE_TIMEOUT_MS, startManagedRuntime, runtimePackageRoot } from './harness.js'
 
 const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
-const enabled = process.env.DSH_LIVE_SMOKE === '1' && ['0.2.3-alpha.1', '0.2.3-alpha.2'].includes(version)
+const enabled =
+  process.env.DSH_LIVE_SMOKE === '1' && ['0.2.3-alpha.1', '0.2.3-alpha.2', '0.2.3-alpha.3'].includes(version)
 
 /** Use the pinned Host directory service to write the new event without running a model. */
 function directoryProbe(moduleUrl: (name: string) => string): string {
