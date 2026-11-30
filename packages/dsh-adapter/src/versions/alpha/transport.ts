@@ -364,7 +364,9 @@ export class AlphaLoopbackApiClient implements DshTransport {
     const value = asRecord(params)
     switch (method) {
       case 'session.list':
-        return this.legacyRpc.legacy('session/list', { _request: value }, signal, alphaSessionList)
+        return this.legacyRpc.legacy('session/list', { _request: value }, signal, (result) =>
+          alphaSessionList(result, this.options.sessionWireProfile),
+        )
       case 'session.search':
         return this.legacyRpc.legacy('session/search', { request: value }, signal)
       case 'session.create':

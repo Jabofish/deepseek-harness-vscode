@@ -24,23 +24,23 @@ import {
   validAlpha171SessionSnapshot,
 } from '../alpha171/session-wire.js'
 
-export function alphaSessionList(value: unknown): unknown {
+export function alphaSessionList(value: unknown, profile?: AlphaV4SessionProfile): unknown {
   const record = recordOrUndefined(value)
   if (record === undefined || !Array.isArray(record.items))
     throw new Error('session list is not an object with items')
-  return {
-    ...record,
-    items: record.items.map((entry) => {
-      const item = recordOrUndefined(entry)
-      if (item === undefined || typeof item.sessionId !== 'string' || item.sessionId.trim() === '')
-        throw new Error('session list item is malformed')
-      if (hasDefinedAlphaTitle(item)) return item
-      return {
-        ...item,
-        title: workspaceTitleFromPath(item.cwd) ?? item.sessionId,
-      }
-    }),
+  const items: Record<string, unknown>[] = []
+  for (const entry of record.items) {
+    const item = recordOrUndefined(entry)
+    if (item === undefined || typeof item.sessionId !== 'string' || item.sessionId.trim() === '')
+      throw new Error('session list item is malformed')
+    if (profile?.includeSessionSummary?.(item) === false) continue
+    items.push(
+      hasDefinedAlphaTitle(item)
+        ? item
+        : { ...item, title: workspaceTitleFromPath(item.cwd) ?? item.sessionId },
+    )
   }
+  return { ...record, items }
 }
 
 function normalizeV4Event(

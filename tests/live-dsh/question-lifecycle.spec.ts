@@ -24,6 +24,7 @@ const blockingApproval = [
   '0.2.2-rc.5',
   '0.2.3-alpha.1',
   '0.2.3-alpha.2',
+  '0.2.3-alpha.3',
 ].includes(version)
 const enabled =
   process.env.DSH_LIVE_SMOKE === '1' &&

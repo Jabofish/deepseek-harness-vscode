@@ -28,6 +28,7 @@ const SESSION_EVENT_KEYS = [
 
 /** Exact adapters extend V4 admission without changing older versions. */
 export interface AlphaV4SessionProfile {
+  readonly includeSessionSummary?: (summary: Readonly<Record<string, unknown>>) => boolean
   readonly validateHeader?: (header: unknown) => void
   readonly validateEvent?: (event: unknown) => void
   readonly restoreArtifact?: (artifact: unknown, known: ReadonlySet<string>) => void

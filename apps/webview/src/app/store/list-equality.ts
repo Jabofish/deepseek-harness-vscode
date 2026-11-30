@@ -44,21 +44,6 @@ export function uniqueStrings(values: readonly string[]): readonly string[] {
   return [...new Set(values)]
 }
 
-export function mergeUniqueStrings(
-  current: readonly string[],
-  additions: readonly string[],
-): readonly string[] {
-  const seen = new Set(current)
-  let next: string[] | undefined
-  for (const value of additions) {
-    if (seen.has(value)) continue
-    seen.add(value)
-    if (next === undefined) next = [...current]
-    next.push(value)
-  }
-  return next ?? current
-}
-
 export function deduplicateSessionSummaries(sessions: readonly SessionSummary[]): readonly SessionSummary[] {
   const seen = new Set<string>()
   const unique: SessionSummary[] = []

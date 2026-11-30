@@ -6,8 +6,8 @@ import { requestId } from './ids.js'
 import { EMPTY_SUBAGENT_CATALOG } from './initial-state.js'
 import {
   deduplicateSessionSummaries,
-  mergeUniqueStrings,
   sameSessionSummaryList,
+  sameStringList,
   sameWorkspaceSummaryList,
   strictListValues,
   stringList,
@@ -47,20 +47,27 @@ export async function refreshSessions(
     result.status === 'fulfilled' ? result.value : undefined
   const sessionItems = object(value(sessionResult))?.items
   const workspacePayload = object(value(workspaceResult))
-  const archivedFromHost = stringList(workspacePayload?.archivedSessionIds)
   const rawSessions = strictListValues(sessionItems, isSessionSummary)
   const rawWorkspaces =
     workspaceResult.status === 'fulfilled'
       ? strictListValues(value(workspaceResult), isWorkspaceSummary)
       : undefined
+  const archivedFromHost =
+    rawWorkspaces === undefined ? undefined : stringList(workspacePayload?.archivedSessionIds)
   if (!isCurrent()) return
   const sessionDirectoryStatus = rawSessions === undefined || rawWorkspaces === undefined ? 'error' : 'ready'
   setState((current) => {
-    // Keep local archive knowledge monotonic while the host publishes the
-    // archive-set echo. This prevents a stale concurrent session.list from
-    // reintroducing the row that was just archived.
-    const archivedSessionIds = mergeUniqueStrings(current.archivedSessionIds, archivedFromHost ?? [])
+    // The newest refresh carries the complete Host archive set. A restored
+    // session must become visible even if another surface performed the write.
+    const archivedSessionIds =
+      archivedFromHost === undefined || sameStringList(current.archivedSessionIds, archivedFromHost)
+        ? current.archivedSessionIds
+        : archivedFromHost
     const archived = new Set(archivedSessionIds)
+    const archivedSessions =
+      archivedFromHost === undefined || current.archivedSessions.every(({ id }) => archived.has(id))
+        ? current.archivedSessions
+        : current.archivedSessions.filter(({ id }) => archived.has(id))
     const sessions =
       rawSessions === undefined
         ? undefined
@@ -105,6 +112,7 @@ export async function refreshSessions(
       stableSessions === current.sessions &&
       current.sessionDirectoryStatus === sessionDirectoryStatus &&
       archivedSessionIds === current.archivedSessionIds &&
+      archivedSessions === current.archivedSessions &&
       stableWorkspaces === current.workspaces &&
       !(hasVisibilitySnapshot && activeSessionIsArchived)
     )
@@ -114,6 +122,7 @@ export async function refreshSessions(
       sessions: stableSessions,
       sessionDirectoryStatus,
       archivedSessionIds,
+      archivedSessions,
       // A transient workspace.list failure must not turn a known temporary
       // workspace into an apparently successful empty snapshot. The host is
       // responsible for creating/restoring the no-folder workspace; retaining

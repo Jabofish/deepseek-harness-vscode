@@ -126,6 +126,62 @@ function startupResponse(request: WebviewRequest): unknown {
 }
 
 describe('AppStore startup session restoration', () => {
+  it.each(['another surface', 'this surface'])(
+    'returns a session restored by %s to the active catalogue',
+    async (surface) => {
+      let archived = true
+      let workspaceArchived = true
+      let pendingArchivedList: Promise<unknown> | undefined
+      const client = new StartupClient((request) => {
+        if (request.type === 'session.list') {
+          if (request.payload?.archived === true && pendingArchivedList !== undefined)
+            return pendingArchivedList
+          return { items: request.payload?.archived === archived ? [activeSession] : [] }
+        }
+        if (request.type === 'workspace.list')
+          return { items: [workspace], archivedSessionIds: workspaceArchived ? [activeSession.id] : [] }
+        if (request.type === 'session.archive') {
+          expect(request.payload).toEqual({ sessionId: activeSession.id, archived: false })
+          archived = false
+          return undefined
+        }
+        return startupResponse(request)
+      }, false)
+      const store = createAppStore(client as unknown as ProtocolClient)
+      try {
+        await store.refreshSessions()
+        await store.loadArchivedSessions()
+        expect(store.getState().archivedSessions.map(({ id }) => id)).toEqual([activeSession.id])
+        expect(store.getState().sessions).toEqual([])
+
+        let releaseArchivedList!: () => void
+        pendingArchivedList = new Promise((resolve) => {
+          releaseArchivedList = () => resolve({ items: [activeSession] })
+        })
+        const oldLoad = store.loadArchivedSessions()
+        if (surface === 'this surface') await store.restoreSession(activeSession.id)
+        archived = workspaceArchived = false
+        client.emit({
+          type: 'event',
+          name: 'archived.sessions.changed',
+          sequence: 1,
+          payload: { sessionIds: [] },
+        })
+
+        await vi.waitFor(() => {
+          expect(store.getState().sessions.map(({ id }) => id)).toEqual([activeSession.id])
+          expect(store.getState().archivedSessions).toEqual([])
+          expect(store.getState().archivedSessionIds).toEqual([])
+        })
+        releaseArchivedList()
+        await oldLoad
+        expect(store.getState().archivedSessions).toEqual([])
+      } finally {
+        store.dispose()
+      }
+    },
+  )
+
   it('replays safe connection output from snapshots and accepts live replacement without changing backend state', () => {
     const client = new StartupClient(startupResponse, false)
     const store = createAppStore(client as unknown as ProtocolClient)
