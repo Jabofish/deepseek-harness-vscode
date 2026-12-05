@@ -10,11 +10,13 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 - Restored sessions return to the active list when the Host confirms the archive change.
 - Add exact compatibility with DSH `0.2.3-alpha.3`, including Session V4 side-origin handling.
+- Managed DSH processes no longer inherit ambient Extension Host secrets; provider `*_API_KEY` credentials still pass through.
 
 ### 更新内容
 
 - Host 确认取消归档后，会话重新出现在活动列表中。
 - 新增 DSH `0.2.3-alpha.3` 精确适配，支持 Session V4 的 `side` 来源字段。
+- 托管 DSH 进程不再继承 Extension Host 环境中的周边密钥，供应商的 `*_API_KEY` 凭据仍会透传。
 
 ## 0.4.11
 
