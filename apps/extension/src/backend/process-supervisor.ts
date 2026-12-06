@@ -8,6 +8,7 @@ import {
   type ManagedProcessHandle,
   type ToolMode,
 } from '@dsh-vscode/domain'
+import { dshRuntimeEnvironment } from './child-environment.js'
 
 export interface SpawnedChild {
   readonly pid: number
@@ -548,9 +549,10 @@ function throwIfCancelled(signal?: AbortSignal): void {
   if (signal?.aborted === true) throw cancelled(signal.reason)
 }
 
-function toolEnvironment(mode: ToolMode | undefined, runtimeVersion: string): NodeJS.ProcessEnv | undefined {
-  if (mode === undefined) return undefined
+function toolEnvironment(mode: ToolMode | undefined, runtimeVersion: string): NodeJS.ProcessEnv {
+  const environment = dshRuntimeEnvironment()
+  if (mode === undefined) return environment
   const alpha = isKnownDshAlphaVersion(runtimeVersion)
   const wireMode = mode === 'code' || mode === 'ptc' ? (alpha ? 'ptc' : 'code') : mode
-  return { ...process.env, DSH_TOOLS_MODE: wireMode }
+  return { ...environment, DSH_TOOLS_MODE: wireMode }
 }

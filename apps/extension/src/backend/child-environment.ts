@@ -10,11 +10,41 @@ import path from 'node:path'
 const SECRET_NAME_PATTERN =
   /token|secret|password|passwd|passphrase|credential|_auth|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|session[_-]?key/iu
 
+/**
+ * Provider credentials DSH legitimately reads from its own environment.
+ * Upstream's credential convention is `<PROVIDER>_API_KEY`, and DSH reports
+ * such variables as env-shadowed (`source: 'env'`) when they are present, so
+ * they must survive the managed spawn even though their name matches the
+ * secret pattern.
+ */
+const PROVIDER_API_KEY_PATTERN = /_API_KEY$/iu
+
 /** Copy an environment, dropping variables whose names mark them as credentials. */
 export function withoutSecrets(environment: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return filterEnvironment(environment, (name) => !SECRET_NAME_PATTERN.test(name))
+}
+
+/**
+ * Environment for the managed DSH process. Unlike `withoutSecrets`, this keeps
+ * the `*_API_KEY` provider credentials DSH consumes while still dropping the
+ * ambient Extension Host secrets DSH has no use for (tokens, passwords,
+ * access/private keys, client secrets, session keys, SSH agent sockets) — a
+ * compromised DSH runtime or any package it loads would otherwise inherit them.
+ */
+export function dshRuntimeEnvironment(environment: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return filterEnvironment(
+    environment,
+    (name) => PROVIDER_API_KEY_PATTERN.test(name) || !SECRET_NAME_PATTERN.test(name),
+  )
+}
+
+function filterEnvironment(
+  environment: NodeJS.ProcessEnv,
+  keep: (name: string) => boolean,
+): NodeJS.ProcessEnv {
   const sanitized: NodeJS.ProcessEnv = {}
   for (const [name, value] of Object.entries(environment)) {
-    if (!SECRET_NAME_PATTERN.test(name)) sanitized[name] = value
+    if (keep(name)) sanitized[name] = value
   }
   return sanitized
 }
