@@ -10,6 +10,7 @@ import {
   projectToolShellCall,
 } from '../../projection/tool-presentation.js'
 import { contentText, messageText, toolResultImages } from './message-mappers.js'
+import { unansweredQuestionFromArguments } from './unanswered-questions.js'
 import {
   bounded,
   contentEntries,
@@ -38,6 +39,14 @@ export function tool(
   const viewEnvelope = objectOrUndefined(value.view)
   const view = objectOrUndefined(viewEnvelope?.view) ?? viewEnvelope
   const name = firstString(value.toolName, value.name, view?.name, view?.toolName)
+  // A question call's batch is recorded only in its own arguments: DSH's
+  // durable projection folds the timed schema alone, so a blocking question
+  // interrupted by a restart has no other structured trace. Keep it on the
+  // call phase; the timeline merges it onto the settled row.
+  const unansweredQuestion =
+    phase === 'call' && name === 'ask_user_question'
+      ? unansweredQuestionFromArguments(value.arguments)
+      : undefined
   // Hosts from 0.1.2-alpha.1 on send no view: the tool's own `meta` payload is
   // the card. A settled failure carries no fresh projection, so metadata that
   // rode along with one never becomes a card either.
@@ -105,6 +114,7 @@ export function tool(
   return {
     id: callId,
     ...(submittedPlan === undefined ? {} : { submittedPlan }),
+    ...(unansweredQuestion === undefined ? {} : { unansweredQuestion }),
     ...(images.length === 0 ? {} : { images }),
     ...(parentCallId === undefined ? {} : { parentCallId }),
     ...(turn === undefined ? {} : { turn }),

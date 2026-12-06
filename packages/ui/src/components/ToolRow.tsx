@@ -21,6 +21,7 @@ import { toolRowModel } from '../tool-row-model.js'
 import { removeDuplicateErrorPresentation } from '../tool-row-sections.js'
 import { label } from '../tool-row-text.js'
 import { FocusedToolSummary } from './FocusedToolSummary.js'
+import { UnansweredQuestionCard, showsUnansweredQuestion } from './UnansweredQuestionCard.js'
 
 export type { ToolRowVariant, ToolRowState, ToolRowModel } from '../tool-row-model.js'
 export { classifyTool, isSpecializedTool, toolRowModel } from '../tool-row-model.js'
@@ -53,6 +54,8 @@ export interface ToolRowProps {
   readonly renderSearch?: (props: ToolSearchRenderProps) => ReactElement
   /** Optional host-surface renderer for structured web result cards. */
   readonly renderWeb?: (props: ToolWebRenderProps) => ReactElement
+  /** Calls whose question DSH still holds as answerable; the interactive card owns those. */
+  readonly answerableQuestionCallIds?: ReadonlySet<string>
 }
 
 export function ToolRow(props: ToolRowProps): ReactElement {
@@ -72,6 +75,9 @@ export function ToolRow(props: ToolRowProps): ReactElement {
             : props.tool.status,
           props.translate,
         )
+  const unansweredQuestion = showsUnansweredQuestion(props.tool, props.answerableQuestionCallIds)
+    ? props.tool.unansweredQuestion
+    : undefined
   const summary = model.errorSummary ?? model.summary
   // The accessible name is a formatted sentence per locale, never an
   // English "details" fragment glued onto a localized verb.
@@ -185,6 +191,12 @@ export function ToolRow(props: ToolRowProps): ReactElement {
           {collapsedFetchUrl}
         </button>
       ) : null}
+      {unansweredQuestion === undefined ? null : (
+        <UnansweredQuestionCard
+          view={unansweredQuestion}
+          {...(props.translate === undefined ? {} : { translate: props.translate })}
+        />
+      )}
       <div id={contentId} hidden={!expanded || !hasDetails}>
         {expanded && hasDetails ? (
           <div className="dsh-tool-row__details">

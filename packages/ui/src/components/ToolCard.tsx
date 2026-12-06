@@ -3,6 +3,7 @@ import type { ToolCallView, ToolLocationView } from '@dsh-vscode/domain'
 import { formatToolText, toolPresentation, type PresentationTranslate } from '../tool-presentation.js'
 import { toolStatusLabel } from '../tool-status.js'
 import { ToolRow } from './ToolRow.js'
+import { UnansweredQuestionCard, showsUnansweredQuestion } from './UnansweredQuestionCard.js'
 
 export interface ToolCardProps {
   readonly tool: ToolCallView
@@ -12,6 +13,8 @@ export interface ToolCardProps {
   readonly onOpenLink?: (href: string) => void
   /** Optional label translator supplied by the hosting surface (English default). */
   readonly translate?: PresentationTranslate
+  /** Calls whose question DSH still holds as answerable; the interactive card owns those. */
+  readonly answerableQuestionCallIds?: ReadonlySet<string>
 }
 
 export function ToolCard(props: ToolCardProps): ReactElement {
@@ -25,6 +28,9 @@ export function ToolCard(props: ToolCardProps): ReactElement {
   const response = presentation.response.filter(
     (block) => errorText === undefined || block.content.trim() !== errorText.trim(),
   )
+  const unansweredQuestion = showsUnansweredQuestion(props.tool, props.answerableQuestionCallIds)
+    ? props.tool.unansweredQuestion
+    : undefined
   const targets = props.onOpenLink === undefined ? [] : toolLocationTargets(props.tool.locations)
   const hasDetails =
     request.length > 0 || response.length > 0 || targets.length > 0 || props.tool.error !== undefined
@@ -88,6 +94,12 @@ export function ToolCard(props: ToolCardProps): ReactElement {
           </span>
         ) : null}
       </button>
+      {unansweredQuestion === undefined ? null : (
+        <UnansweredQuestionCard
+          view={unansweredQuestion}
+          {...(props.translate === undefined ? {} : { translate: props.translate })}
+        />
+      )}
       {props.expanded && hasDetails ? (
         <div className="dsh-tool-card__details">
           {request.map((block, index) => (

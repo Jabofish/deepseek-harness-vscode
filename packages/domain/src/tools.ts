@@ -148,9 +148,25 @@ export interface ToolAutoReviewDenialView {
   readonly reason?: string
 }
 
+/**
+ * One `ask_user_question` batch recovered from the call's persisted arguments.
+ *
+ * DSH's durable `userQuestions` projection tracks only the timed tool schema,
+ * so a blocking question that a process restart interrupted survives only in
+ * the tool history. This is display state: it cannot be answered in place.
+ */
+export interface UnansweredUserQuestionView {
+  readonly questions: readonly UserQuestionItem[]
+}
+
 export interface ToolCallView {
   /** Immutable plan submitted through the structured exit_plan_mode arguments. */
   readonly submittedPlan?: { readonly title: string; readonly markdown: string }
+  /**
+   * Question batch of an `ask_user_question` call, read from its recorded call
+   * arguments. Only a call that ends without an answer shows it, read-only.
+   */
+  readonly unansweredQuestion?: UnansweredUserQuestionView
   /** Durable, session-authorized result attachments; never inline URLs or bytes. */
   readonly images?: readonly MessageImageReference[]
   readonly id: string
