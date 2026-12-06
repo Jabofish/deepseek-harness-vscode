@@ -24,6 +24,8 @@ export interface ToolRendererProps {
   readonly renderTerminal?: (props: ToolTerminalRenderProps) => ReactElement
   readonly renderSearch?: (props: ToolSearchRenderProps) => ReactElement
   readonly renderWeb?: (props: ToolWebRenderProps) => ReactElement
+  /** Calls whose question DSH still holds as answerable; the interactive card owns those. */
+  readonly answerableQuestionCallIds?: ReadonlySet<string>
 }
 
 export type ToolRenderer = (props: ToolRendererProps) => ReactElement
@@ -66,6 +68,9 @@ export class ToolRendererRegistry {
         onToggle: options.onToggle ?? (() => undefined),
         ...(options.onOpenLink === undefined ? {} : { onOpenLink: options.onOpenLink }),
         ...(options.translate === undefined ? {} : { translate: options.translate }),
+        ...(options.answerableQuestionCallIds === undefined
+          ? {}
+          : { answerableQuestionCallIds: options.answerableQuestionCallIds }),
       })
     }
     try {
@@ -77,6 +82,9 @@ export class ToolRendererRegistry {
         onToggle: options.onToggle ?? (() => undefined),
         ...(options.onOpenLink === undefined ? {} : { onOpenLink: options.onOpenLink }),
         ...(options.translate === undefined ? {} : { translate: options.translate }),
+        ...(options.answerableQuestionCallIds === undefined
+          ? {}
+          : { answerableQuestionCallIds: options.answerableQuestionCallIds }),
       })
     }
   }

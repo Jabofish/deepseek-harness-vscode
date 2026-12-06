@@ -22,6 +22,7 @@ import { ToolSearchPreview } from './ToolSearchPreview.js'
 import { ToolTerminalPreview } from './ToolTerminalPreview.js'
 import { ToolWebPreview } from './ToolWebPreview.js'
 import { useConversationLayout } from '../../app/ConversationLayoutProvider.js'
+import { useAnswerableQuestionCallIds } from '../../app/answerable-questions.js'
 import { useQuietActivity } from '../../app/AccessibilityProvider.js'
 import { QuietToolActivity } from './QuietToolActivity.js'
 import type { ExpandedDetailsSetter } from './timeline-shared.js'
@@ -167,6 +168,7 @@ interface ToolCardViewProps {
 
 const ToolCardView = memo(function ToolCardView(props: ToolCardViewProps): ReactElement {
   const focused = useConversationLayout()?.layout === 'focused'
+  const answerableQuestionCallIds = useAnswerableQuestionCallIds()
   const { expanded: expandedKeys, tree, onExpandedChange } = props
   const node = tree.node
   const expanded = expandedKeys.has(node.id)
@@ -192,6 +194,7 @@ const ToolCardView = memo(function ToolCardView(props: ToolCardViewProps): React
         renderTerminal: renderToolTerminal,
         renderSearch: renderToolSearch,
         renderWeb: renderToolWeb,
+        answerableQuestionCallIds,
         ...(props.onOpenLink === undefined ? {} : { onOpenLink: props.onOpenLink }),
       })}
       {expanded && (node.tool.images?.length ?? 0) > 0 ? (

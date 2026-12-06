@@ -1087,3 +1087,92 @@ body.vscode-reduce-motion *::after {
   animation-iteration-count: 1 !important;
   transition: none !important;
 }
+
+/* Read-only question batch recovered from an unanswered ask_user_question call. */
+.dsh-unanswered-question {
+  display: grid;
+  gap: var(--dsh-space-2);
+  margin: var(--dsh-space-2) var(--dsh-space-3) var(--dsh-space-3);
+  padding: var(--dsh-space-3);
+  border: 1px solid var(--dsh-border);
+  border-radius: var(--dsh-radius-md);
+  background: var(--dsh-surface-soft);
+}
+
+.dsh-unanswered-question__title {
+  margin: 0;
+  color: var(--dsh-text);
+  font-size: var(--dsh-font-size-sm);
+  font-weight: 600;
+}
+
+.dsh-unanswered-question__hint,
+.dsh-unanswered-question__note {
+  margin: 0;
+  color: var(--dsh-muted);
+  font-size: var(--dsh-tool-detail-font-size);
+  line-height: var(--dsh-tool-detail-line-height);
+  overflow-wrap: anywhere;
+}
+
+.dsh-unanswered-question__items {
+  display: grid;
+  gap: var(--dsh-space-2);
+  margin: 0;
+  padding-inline-start: var(--dsh-space-4);
+}
+
+.dsh-unanswered-question__item {
+  display: grid;
+  gap: var(--dsh-space-1);
+}
+
+.dsh-unanswered-question__header {
+  margin: 0;
+  color: var(--dsh-muted);
+  font-size: var(--dsh-font-size-xs);
+  font-weight: 600;
+}
+
+.dsh-unanswered-question__prompt,
+.dsh-unanswered-question__detail {
+  margin: 0;
+  color: var(--dsh-text);
+  font-size: var(--dsh-tool-detail-font-size);
+  line-height: var(--dsh-tool-detail-line-height);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.dsh-unanswered-question__detail {
+  color: var(--dsh-muted);
+}
+
+.dsh-unanswered-question__choices {
+  display: grid;
+  gap: var(--dsh-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dsh-unanswered-question__choice {
+  display: grid;
+  gap: 2px;
+  padding: var(--dsh-space-1) var(--dsh-space-2);
+  border-radius: var(--dsh-radius-sm);
+  background: var(--dsh-surface);
+}
+
+.dsh-unanswered-question__choice-label {
+  color: var(--dsh-text);
+  font-size: var(--dsh-tool-detail-font-size);
+  font-weight: 500;
+}
+
+.dsh-unanswered-question__choice-description {
+  color: var(--dsh-muted);
+  font-size: var(--dsh-font-size-xs);
+  line-height: var(--dsh-tool-detail-line-height);
+  overflow-wrap: anywhere;
+}

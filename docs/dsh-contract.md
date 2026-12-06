@@ -324,7 +324,7 @@ Alpha Remote Event 的发起客户端在交互结算后可能不会收到取消�
 
 全局 `$events` 与独立 Session、Workspace、Job 流的连接健康分开处理：只有 Host 级断连可以使原生交互身份失效；局部流的断连和恢复须在仓储观察器之前过滤，不能仅在 UI 通知前过滤。局部重订阅不重放 Alpha waterfall，不能依赖它重新建立待答问题。
 
-DSH 进程重启后，中断的阻塞式提问保留在工具历史中。只有计时提问工具的 schema 参与 DSH 的持久化 `userQuestions` 投影。Host 报告问题状态为 `continued` 时，JaboDSH 恢复可回答的卡片。可通过 DSH 预设中的 [`tool-ask-user` 配置](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.2.2-rc.3/packages/interaction/tool-ask-user)启用计时提问。
+DSH 进程重启后，中断的阻塞式提问仅保留在工具历史中。JaboDSH 按 DSH `questionsOf()` 接受的边界读取已记录的 `tool/call` 参数，以只读卡片显示问题及选项；阻塞式调用无法通过 `userQuestions.answer` 结算，因此卡片不提供作答控件。只有计时提问工具的 schema 参与 DSH 的持久化 `userQuestions` 投影。Host 报告问题状态为 `continued` 时，JaboDSH 恢复可回答的卡片。可通过 DSH 预设中的 [`tool-ask-user` 配置](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.2.2-rc.3/packages/interaction/tool-ask-user)启用计时提问。
 
 问题的 `callId`、`timed` 与 `state` 必须贯穿 Host 和 Webview；模型给出的 item ID 可在不同调用和会话复用，不能替代 rpc/call 身份。回答与取消携带可选的严格会话/rpc 身份，由仓储核对后再做工作区授权；旧的 item-only 请求有歧义时拒绝。整组接受回执、本地 resolved 和权威 settled 投影均须防止迟到重放复活；定时前台 waterfall 的取消只关闭该请求，不把 continued call 当成已回答。
 

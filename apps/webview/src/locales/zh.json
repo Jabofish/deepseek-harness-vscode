@@ -2131,5 +2131,9 @@
   "schedules.error.schedule_execution_pending": "此任务已有排队或运行中的执行，或尚处于投递间隔内。",
   "schedules.create.nativeSending": "正在创建定时任务…",
   "schedules.create.nativeFailed": "任务未创建，请检查填写内容和工作区后重试。",
-  "schedules.error.schedule_target_archived": "此任务无法投递到已归档的会话。"
+  "schedules.error.schedule_target_archived": "此任务无法投递到已归档的会话。",
+  "toolrow.unansweredQuestion.title": "未回答的问题",
+  "toolrow.unansweredQuestion.hint": "DSH 在记录回答前已停止，因此无法在此作答。可继续对话，或让智能体重新提问。",
+  "toolrow.unansweredQuestion.options": "选项",
+  "toolrow.unansweredQuestion.multiSelect": "允许多选。"
 }
