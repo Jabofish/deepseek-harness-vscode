@@ -2133,7 +2133,7 @@
   "schedules.create.nativeFailed": "The task was not created. Check the fields and workspace, then retry.",
   "schedules.error.schedule_target_archived": "This task cannot deliver to an archived session.",
   "toolrow.unansweredQuestion.title": "Unanswered question",
-  "toolrow.unansweredQuestion.hint": "DSH stopped before an answer was recorded, so this question cannot be answered here. Continue the conversation, or ask the agent to repeat it.",
+  "toolrow.unansweredQuestion.hint": "You can review this question here. To answer it, ask the agent to repeat it.",
   "toolrow.unansweredQuestion.options": "Options",
   "toolrow.unansweredQuestion.multiSelect": "Multiple selections were allowed."
 }

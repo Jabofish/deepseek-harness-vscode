@@ -3,7 +3,7 @@ import type { QuestionChoice, UnansweredUserQuestionView, UserQuestionItem } fro
 const MAX_ARGUMENTS_CHARS = 32_768
 const MAX_QUESTIONS = 20
 const MAX_OPTIONS = 20
-const MAX_QUESTION_ID_CHARS = 512
+const MAX_QUESTION_ID_CHARS = 256
 const MAX_PROMPT_CHARS = 4_000
 const MAX_DETAIL_CHARS = 4_000
 const MAX_HEADER_CHARS = 512
@@ -43,7 +43,7 @@ export function unansweredQuestionFromArguments(
   for (const entry of entries) {
     const question = record(entry)
     if (question === undefined) return undefined
-    const id = identifier(question.id)
+    const id = bounded(question.id, MAX_QUESTION_ID_CHARS)
     const prompt = bounded(question.question, MAX_PROMPT_CHARS)
     if (id === undefined || prompt === undefined || ids.has(id)) return undefined
     const header = optionalBounded(question.header, MAX_HEADER_CHARS)
@@ -80,7 +80,7 @@ function readChoices(value: unknown): readonly QuestionChoice[] | false | undefi
     const description = optionalBounded(option.description, MAX_OPTION_DESCRIPTION_CHARS)
     if (description === false) return false
     choices.push({
-      id: label,
+      id: String(choices.length + 1),
       label,
       ...(description === undefined ? {} : { description }),
     })
@@ -91,12 +91,6 @@ function readChoices(value: unknown): readonly QuestionChoice[] | false | undefi
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
-    : undefined
-}
-
-function identifier(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() !== '' && value.length <= MAX_QUESTION_ID_CHARS
-    ? value
     : undefined
 }
 

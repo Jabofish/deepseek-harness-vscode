@@ -50,7 +50,7 @@ export function UnansweredQuestionCard(props: UnansweredQuestionCardProps): Reac
         {label(
           props.translate,
           'toolrow.unansweredQuestion.hint',
-          'DSH stopped before an answer was recorded, so this question cannot be answered here. Continue the conversation, or ask the agent to repeat it.',
+          'You can review this question here. To answer it, ask the agent to repeat it.',
         )}
       </p>
       <ol className="dsh-unanswered-question__items">

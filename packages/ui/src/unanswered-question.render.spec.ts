@@ -48,7 +48,17 @@ describe('unanswered question card', () => {
     expect(screen.getByText('A (Recommended)')).toBeDefined()
     expect(screen.getByText('Stable branch')).toBeDefined()
     expect(screen.getByText('B')).toBeDefined()
-    expect(screen.getByText(/DSH stopped before an answer was recorded/u)).toBeDefined()
+    expect(screen.getByText(/To answer it, ask the agent to repeat it/u)).toBeDefined()
+  })
+
+  it('gives the same read-only guidance after a regular cancellation', () => {
+    render(
+      createElement(ToolRow, {
+        tool: interruptedQuestion({ status: 'cancelled', error: 'Question cancelled.' }),
+      }),
+    )
+
+    expect(screen.getByText(/To answer it, ask the agent to repeat it/u)).toBeDefined()
   })
 
   it('keeps the specialized row path, focused layout included', () => {

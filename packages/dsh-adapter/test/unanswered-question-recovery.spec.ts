@@ -43,8 +43,8 @@ describe('unanswered question recovery', () => {
             prompt: 'Which target should the release use?',
             header: 'Release',
             choices: [
-              { id: 'A (Recommended)', label: 'A (Recommended)', description: 'Stable branch' },
-              { id: 'B', label: 'B' },
+              { id: '1', label: 'A (Recommended)', description: 'Stable branch' },
+              { id: '2', label: 'B' },
             ],
             multiSelect: false,
             allowFreeText: true,
@@ -115,6 +115,16 @@ describe('unanswered question recovery', () => {
     expect(unansweredQuestionFromArguments(oversized)).toBeUndefined()
   })
 
+  it('keeps option labels separate from the shorter Webview IDs', () => {
+    const label = 'A'.repeat(300)
+    const question = { id: 'q1', question: 'Pick one', options: [{ label }] }
+    expect(unansweredQuestionFromArguments(JSON.stringify({ questions: [question] }))).toEqual({
+      questions: [{ id: 'q1', prompt: 'Pick one', choices: [{ id: '1', label }], allowFreeText: true }],
+    })
+    const oversizedId = { ...question, id: 'q'.repeat(257) }
+    expect(unansweredQuestionFromArguments(JSON.stringify({ questions: [oversizedId] }))).toBeUndefined()
+  })
+
   it('accepts additional model-supplied fields', () => {
     expect(
       unansweredQuestionFromArguments(
@@ -130,7 +140,7 @@ describe('unanswered question recovery', () => {
         }),
       ),
     ).toEqual({
-      questions: [{ id: 'q1', prompt: 'Pick one', choices: [{ id: 'A', label: 'A' }], allowFreeText: true }],
+      questions: [{ id: 'q1', prompt: 'Pick one', choices: [{ id: '1', label: 'A' }], allowFreeText: true }],
     })
   })
 })
