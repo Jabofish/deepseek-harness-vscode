@@ -2131,5 +2131,9 @@
   "schedules.error.schedule_execution_pending": "This task already has a queued or running execution, or is within its delivery interval.",
   "schedules.create.nativeSending": "Creating the scheduled task…",
   "schedules.create.nativeFailed": "The task was not created. Check the fields and workspace, then retry.",
-  "schedules.error.schedule_target_archived": "This task cannot deliver to an archived session."
+  "schedules.error.schedule_target_archived": "This task cannot deliver to an archived session.",
+  "toolrow.unansweredQuestion.title": "Unanswered question",
+  "toolrow.unansweredQuestion.hint": "You can review this question here. To answer it, ask the agent to repeat it.",
+  "toolrow.unansweredQuestion.options": "Options",
+  "toolrow.unansweredQuestion.multiSelect": "Multiple selections were allowed."
 }

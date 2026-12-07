@@ -13,6 +13,7 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 - Update the bundled `ws` WebSocket dependency to 8.23.1 to close a denial-of-service advisory in the shipped graph.
 - The session archive filter now reads **Active**, **All** and **Archived**, so every option states what the list shows.
 - Filter credential-named variables before launching managed DSH. The default `DEEPSEEK_API_KEY` and names explicitly selected through `DSH_VSCODE_FORWARD_ENV` pass through.
+- Show a blocking question that a DSH restart interrupted as a read-only card with the recorded question and options, instead of only a failed tool call.
 
 ### 更新内容
 
@@ -21,6 +22,7 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 - 将内置 `ws` WebSocket 依赖升级到 8.23.1，修复已发布依赖图中的拒绝服务漏洞。
 - 会话归档筛选改为 **活跃**、**全部** 和 **已归档**，每个选项都说明列表显示的内容。
 - 启动托管 DSH 前过滤名称匹配凭据规则的变量。默认的 `DEEPSEEK_API_KEY` 和通过 `DSH_VSCODE_FORWARD_ENV` 显式指定的变量会传给 DSH。
+- DSH 重启中断的阻塞式提问显示为带问题和选项的只读卡片，不再只是失败的工具调用。
 
 ## 0.4.11
 

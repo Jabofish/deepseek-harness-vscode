@@ -135,6 +135,21 @@ const presentation = z.union([
     })
     .strict(),
 ])
+const question = z
+  .object({
+    id,
+    prompt: text,
+    detail: opt,
+    header: opt,
+    multiSelect: z.boolean().optional(),
+    allowFreeText: z.boolean(),
+    choices: z.array(z.object({ id, label: text, description: opt }).strict()).optional(),
+    intent: z
+      .object({ kind: z.literal('plan-review'), approve: text })
+      .strict()
+      .optional(),
+  })
+  .strict()
 const tool = z
   .object({
     id,
@@ -152,6 +167,11 @@ const tool = z
     error: opt,
     images,
     submittedPlan: z.object({ title: text, markdown: text }).strict().optional(),
+    /** Read-only batch recovered from an unanswered `ask_user_question` call. */
+    unansweredQuestion: z
+      .object({ questions: z.array(question).min(1).max(20) })
+      .strict()
+      .optional(),
     preparation: z
       .object({
         attemptId: id,
@@ -180,21 +200,6 @@ const goal = z
   })
   .strict()
 const status = z.enum(['running', 'completed', 'failed', 'cancelled', 'interrupted'])
-const question = z
-  .object({
-    id,
-    prompt: text,
-    detail: opt,
-    header: opt,
-    multiSelect: z.boolean().optional(),
-    allowFreeText: z.boolean(),
-    choices: z.array(z.object({ id, label: text, description: opt }).strict()).optional(),
-    intent: z
-      .object({ kind: z.literal('plan-review'), approve: text })
-      .strict()
-      .optional(),
-  })
-  .strict()
 const transient = {
   liveAttemptId: opt,
   liveLastIndex: count.optional(),

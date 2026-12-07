@@ -24,6 +24,7 @@ import { TrajectoryView } from './features/trajectory/TrajectoryView.js'
 import { QueuePanel } from './features/input/QueuePanel.js'
 import { ApprovalCard } from './features/interactions/ApprovalCard.js'
 import { UserQuestionCard } from './features/interactions/UserQuestionCard.js'
+import { AnswerableQuestionsProvider } from './app/answerable-questions.js'
 import { Icon } from './ui/Icon.js'
 import { rememberWelcomeDismissal, rememberRuntimeUpdateDismissal } from './app/dismissed-notices.js'
 import type { useAppController } from './AppController.js'
@@ -702,108 +703,110 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
                     />
                   )}
                   {conversationView === 'chat' ? (
-                    <Timeline
-                      sessionId={active.id}
-                      {...(inspectorReveal?.sessionKey === `${state.connectionEpoch}:${active.id}`
-                        ? { revealTarget: inspectorReveal }
-                        : {})}
-                      panelId={CONVERSATION_VIEW_IDS.chat.panel}
-                      panelLabelledBy={CONVERSATION_VIEW_IDS.chat.tab}
-                      onResponseRendered={store.responseRendered}
-                      nodes={state.timeline.nodes}
-                      {...(state.timeline.nodeChangeStart === undefined
-                        ? {}
-                        : { nodeChangeStart: state.timeline.nodeChangeStart })}
-                      {...(state.timeline.nodeChangeBase === undefined
-                        ? {}
-                        : { nodeChangeBase: state.timeline.nodeChangeBase })}
-                      streaming={streaming}
-                      showDshEvents={showDshEvents}
-                      transcriptView={transcriptView}
-                      performanceUsage={performanceUsage}
-                      collapseTiming={collapseTiming}
-                      codingToolsEnabled={codingToolsEnabled}
-                      running={activeRunning}
-                      {...(state.timeline.activeTurn === undefined
-                        ? {}
-                        : { activeTurn: state.timeline.activeTurn })}
-                      assistantLabel={assistantLabel}
-                      {...(activeSubagent === undefined ? { onBranch: timelineOnBranch } : {})}
-                      branching={branching}
-                      onOpenLink={timelineOnOpenLink}
-                      onLoadImage={timelineOnLoadImage}
-                      onShowInFolder={timelineOnShowInFolder}
-                      onOpenSession={timelineOnOpenSession}
-                      feedback={state.feedback}
-                      feedbackUnavailable={state.feedbackUnavailable}
-                      hasMoreHistory={state.historyHasMore}
-                      loadingOlderHistory={state.historyLoading}
-                      onLoadOlderHistory={timelineOnLoadOlderHistory}
-                      onFeedback={timelineOnFeedback}
-                      onFeedbackPrepare={timelineOnFeedbackPrepare}
-                      onFeedbackSubmit={timelineOnFeedbackSubmit}
-                      {...(state.transcript === undefined
-                        ? {}
-                        : {
-                            omittedNodeIds: state.transcript.omittedNodeIds,
-                            contentVersions: state.transcript.contentVersions,
-                          })}
-                      loadFullNode={(nodeId, signal) => store.loadTranscriptNode(nodeId, signal)}
-                      loadFullContent={(nodeId) => store.loadTranscriptContent(nodeId)}
-                      onEditPrompt={(text) => {
-                        if (!isCurrentConversation(active.id)) return
-                        setDraftFor(active.id, text)
-                        focusComposer(active.id)
-                      }}
-                      onRetryTurn={(reason) => {
-                        if (activeRunning || backend.kind !== 'connected') return
-                        // DSH exposes no structured "resume turn" request, so continuing an
-                        // interrupted/token-limited turn is an explicit follow-up prompt and a
-                        // retry resends the latest prompt text. Attachments are recorded by name
-                        // only and cannot be replayed, so such a prompt returns to the composer.
-                        const lastUser = latestAuthoredPrompt(state.timeline.nodes)
-                        const continuing = reason === 'interrupted' || reason === 'max-tokens'
-                        if (!continuing && lastUser === undefined) return
-                        void (async () => {
-                          // A long prompt outside the transcript window is shown shortened;
-                          // resend the whole text, never the shortened preview.
-                          const text = continuing
-                            ? t('timeline.continuePrompt')
-                            : lastUser === undefined
-                              ? undefined
-                              : state.transcript?.omittedNodeIds.includes(lastUser.id) === true
-                                ? await store.loadTranscriptContent(lastUser.id)
-                                : lastUser.markdown
-                          if (text === undefined || !isCurrentConversation(active.id)) return
-                          const hadAttachments =
-                            !continuing && lastUser !== undefined && promptHasAttachments(lastUser)
-                          if (hadAttachments) {
-                            // A resend without its files would silently answer a different
-                            // question; hand the text back so the user can re-attach.
-                            const hasText = text.trim() !== ''
-                            if (hasText) setDraftFor(active.id, text)
-                            focusComposer(active.id)
-                            setRetryNotice({
-                              sessionId: active.id,
-                              message: t(
-                                hasText
-                                  ? 'timeline.retryNeedsAttachments'
-                                  : 'timeline.retryNeedsAttachmentsOnly',
-                              ),
-                            })
-                            return
-                          }
-                          await store.sendPrompt(active.id, text, [], state.busyEnter)
-                        })().catch((err: unknown) => {
-                          if (
-                            !isCurrentConversation(active.id) ||
-                            (err instanceof DOMException && err.name === 'AbortError')
-                          )
-                            return
-                          setError(err instanceof Error ? err.message : t('app.error.sendPrompt'))
-                        })
-                      }}
-                    />
+                    <AnswerableQuestionsProvider questions={pendingQuestions}>
+                      <Timeline
+                        sessionId={active.id}
+                        {...(inspectorReveal?.sessionKey === `${state.connectionEpoch}:${active.id}`
+                          ? { revealTarget: inspectorReveal }
+                          : {})}
+                        panelId={CONVERSATION_VIEW_IDS.chat.panel}
+                        panelLabelledBy={CONVERSATION_VIEW_IDS.chat.tab}
+                        onResponseRendered={store.responseRendered}
+                        nodes={state.timeline.nodes}
+                        {...(state.timeline.nodeChangeStart === undefined
+                          ? {}
+                          : { nodeChangeStart: state.timeline.nodeChangeStart })}
+                        {...(state.timeline.nodeChangeBase === undefined
+                          ? {}
+                          : { nodeChangeBase: state.timeline.nodeChangeBase })}
+                        streaming={streaming}
+                        showDshEvents={showDshEvents}
+                        transcriptView={transcriptView}
+                        performanceUsage={performanceUsage}
+                        collapseTiming={collapseTiming}
+                        codingToolsEnabled={codingToolsEnabled}
+                        running={activeRunning}
+                        {...(state.timeline.activeTurn === undefined
+                          ? {}
+                          : { activeTurn: state.timeline.activeTurn })}
+                        assistantLabel={assistantLabel}
+                        {...(activeSubagent === undefined ? { onBranch: timelineOnBranch } : {})}
+                        branching={branching}
+                        onOpenLink={timelineOnOpenLink}
+                        onLoadImage={timelineOnLoadImage}
+                        onShowInFolder={timelineOnShowInFolder}
+                        onOpenSession={timelineOnOpenSession}
+                        feedback={state.feedback}
+                        feedbackUnavailable={state.feedbackUnavailable}
+                        hasMoreHistory={state.historyHasMore}
+                        loadingOlderHistory={state.historyLoading}
+                        onLoadOlderHistory={timelineOnLoadOlderHistory}
+                        onFeedback={timelineOnFeedback}
+                        onFeedbackPrepare={timelineOnFeedbackPrepare}
+                        onFeedbackSubmit={timelineOnFeedbackSubmit}
+                        {...(state.transcript === undefined
+                          ? {}
+                          : {
+                              omittedNodeIds: state.transcript.omittedNodeIds,
+                              contentVersions: state.transcript.contentVersions,
+                            })}
+                        loadFullNode={(nodeId, signal) => store.loadTranscriptNode(nodeId, signal)}
+                        loadFullContent={(nodeId) => store.loadTranscriptContent(nodeId)}
+                        onEditPrompt={(text) => {
+                          if (!isCurrentConversation(active.id)) return
+                          setDraftFor(active.id, text)
+                          focusComposer(active.id)
+                        }}
+                        onRetryTurn={(reason) => {
+                          if (activeRunning || backend.kind !== 'connected') return
+                          // DSH exposes no structured "resume turn" request, so continuing an
+                          // interrupted/token-limited turn is an explicit follow-up prompt and a
+                          // retry resends the latest prompt text. Attachments are recorded by name
+                          // only and cannot be replayed, so such a prompt returns to the composer.
+                          const lastUser = latestAuthoredPrompt(state.timeline.nodes)
+                          const continuing = reason === 'interrupted' || reason === 'max-tokens'
+                          if (!continuing && lastUser === undefined) return
+                          void (async () => {
+                            // A long prompt outside the transcript window is shown shortened;
+                            // resend the whole text, never the shortened preview.
+                            const text = continuing
+                              ? t('timeline.continuePrompt')
+                              : lastUser === undefined
+                                ? undefined
+                                : state.transcript?.omittedNodeIds.includes(lastUser.id) === true
+                                  ? await store.loadTranscriptContent(lastUser.id)
+                                  : lastUser.markdown
+                            if (text === undefined || !isCurrentConversation(active.id)) return
+                            const hadAttachments =
+                              !continuing && lastUser !== undefined && promptHasAttachments(lastUser)
+                            if (hadAttachments) {
+                              // A resend without its files would silently answer a different
+                              // question; hand the text back so the user can re-attach.
+                              const hasText = text.trim() !== ''
+                              if (hasText) setDraftFor(active.id, text)
+                              focusComposer(active.id)
+                              setRetryNotice({
+                                sessionId: active.id,
+                                message: t(
+                                  hasText
+                                    ? 'timeline.retryNeedsAttachments'
+                                    : 'timeline.retryNeedsAttachmentsOnly',
+                                ),
+                              })
+                              return
+                            }
+                            await store.sendPrompt(active.id, text, [], state.busyEnter)
+                          })().catch((err: unknown) => {
+                            if (
+                              !isCurrentConversation(active.id) ||
+                              (err instanceof DOMException && err.name === 'AbortError')
+                            )
+                              return
+                            setError(err instanceof Error ? err.message : t('app.error.sendPrompt'))
+                          })
+                        }}
+                      />
+                    </AnswerableQuestionsProvider>
                   ) : (
                     <TrajectoryView
                       sessionId={active.id}
