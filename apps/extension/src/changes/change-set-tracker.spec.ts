@@ -446,6 +446,7 @@ describe('Changes history refresh', () => {
     const summary = vi.fn<WorkspaceChangeSource['summary']>((_sessionId, sequence) =>
       Promise.resolve({
         turn: sequence,
+        total: 1,
         files: [{ path: 'file-' + sequence, additions: 1, deletions: 0, diffAvailable: true }],
       }),
     )
