@@ -140,9 +140,9 @@ function createDataTransfer(): {
 }
 
 const archiveFilterLabels = {
-  hide: 'Hide archived',
-  all: 'All conversations',
-  archived: 'Archived only',
+  hide: 'Active',
+  all: 'All',
+  archived: 'Archived',
 } as const
 
 /** The filter is a themed menu, not a native `<select>`. */
@@ -208,6 +208,14 @@ describe('SessionDrawer', () => {
     renderDrawer()
     expect(screen.getByRole('button', { name: 'Sort sessions by last updated' })).toBeDefined()
     expect(screen.queryByText('Other workspace note')).toBeNull()
+  })
+
+  it('names each archive filter for what it shows', () => {
+    renderDrawer()
+    fireEvent.click(screen.getByRole('button', { name: /Archived conversation filter/u }))
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(
+      Object.values(archiveFilterLabels),
+    )
   })
 
   it('focuses search on opening and selects the previous query on reopening', () => {

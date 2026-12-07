@@ -10,11 +10,41 @@ import path from 'node:path'
 const SECRET_NAME_PATTERN =
   /token|secret|password|passwd|passphrase|credential|_auth|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|session[_-]?key/iu
 
+const deepSeekApiKeyName = 'DEEPSEEK_API_KEY'
+const forwardEnvironmentNames = 'DSH_VSCODE_FORWARD_ENV'
+
 /** Copy an environment, dropping variables whose names mark them as credentials. */
 export function withoutSecrets(environment: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return filterEnvironment(environment, (name) => !SECRET_NAME_PATTERN.test(name))
+}
+
+/**
+ * Keep DSH's default DeepSeek credential and explicitly selected variables.
+ * Custom credential references can be arbitrary environment variable names.
+ */
+export function dshRuntimeEnvironment(environment: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const normalizeName = (name: string): string => (process.platform === 'win32' ? name.toUpperCase() : name)
+  const namesToForward = new Set([deepSeekApiKeyName])
+  for (const entry of environment[forwardEnvironmentNames]?.split(',') ?? []) {
+    const name = entry.trim()
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)) namesToForward.add(normalizeName(name))
+  }
+  return filterEnvironment(environment, (name) => {
+    const normalized = normalizeName(name)
+    return (
+      normalized !== forwardEnvironmentNames &&
+      (namesToForward.has(normalized) || !SECRET_NAME_PATTERN.test(name))
+    )
+  })
+}
+
+function filterEnvironment(
+  environment: NodeJS.ProcessEnv,
+  keep: (name: string) => boolean,
+): NodeJS.ProcessEnv {
   const sanitized: NodeJS.ProcessEnv = {}
   for (const [name, value] of Object.entries(environment)) {
-    if (!SECRET_NAME_PATTERN.test(name)) sanitized[name] = value
+    if (keep(name)) sanitized[name] = value
   }
   return sanitized
 }

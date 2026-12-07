@@ -67,7 +67,7 @@ export function spawnManagedChild(
   environment?: NodeJS.ProcessEnv,
   preferredPathEntries: readonly string[] = [],
 ): SpawnedChild {
-  const childEnvironment = { ...process.env, ...(environment ?? {}) }
+  const childEnvironment = { ...(environment ?? process.env) }
   const resolved = resolveWindowsShim(
     executable,
     platform(),

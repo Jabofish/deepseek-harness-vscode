@@ -69,6 +69,8 @@ JaboDSH 接替 `Direwolf.deepseek-harness-client`（DeepSeek Harness Companion f
 2. 如果缺少 DSH，使用引导安装、选择现有可执行文件，或复制视图显示的精确安装命令。引导安装使用最新的已验证 RC，扩展宿主运行 npm 所用的 Node.js 须为 24.9.0 或更高版本。安装器会显示 npm 输出并验证安装后的启动器。
 3. 选择或创建工作区，开始会话并发送任务。
 
+托管 DSH 会接收 VS Code 环境中的默认变量 `DEEPSEEK_API_KEY`。如果供应商使用其他变量，请在启动 VS Code 前将变量名填入 `DSH_VSCODE_FORWARD_ENV`，多个名称用逗号分隔，也可以直接在 DSH 中配置凭据。
+
 输入框为空时，按 ↑ 可调出本对话已发送的上一条提示，↑/↓ 在历史提示之间前后切换；开始编辑后即退出历史浏览。
 
 JaboDSH 的 Chat 视图默认注册在辅助侧边栏（VS Code 默认布局中位于编辑器右侧）。如果你以前移动过视图，VS Code 可能保留已有布局；可在命令面板运行 **JaboDSH: Move View to Secondary Side Bar**，选择 Chat 视图和 **New Secondary Side Bar Entry**，或右键视图标题使用 **Move View**。

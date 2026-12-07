@@ -69,6 +69,8 @@ Existing `dsh.*` settings and command IDs are retained, and DSH session data sta
 2. If DSH is missing, use the guided installer, select an existing executable, or copy the exact install command shown in the view. Guided installation uses the newest verified release candidate and requires Node.js 24.9.0 or later in the Extension Host's npm environment. The installer shows npm output and verifies the installed launcher.
 3. Choose or create a workspace, start a session, and send a task.
 
+Managed DSH receives the default `DEEPSEEK_API_KEY` from the VS Code environment. For a provider that uses a different environment variable, put its name in `DSH_VSCODE_FORWARD_ENV` (comma-separated for multiple names) before starting VS Code, or configure the credential in DSH.
+
 With the message box empty, press ↑ to bring back a prompt you already sent in that conversation; ↑ and ↓ move through older and newer prompts, and editing the text ends the walk.
 
 The JaboDSH Chat view appears in VS Code's Secondary Side Bar by default (on the right in the default workbench layout). If you previously moved it, VS Code may keep your saved layout. Run **JaboDSH: Move View to Secondary Side Bar** from the Command Palette to choose the Chat view and **New Secondary Side Bar Entry**, or right-click the view title and use **Move View**.

@@ -159,6 +159,33 @@ describe('DshProcessSupervisor', () => {
     expect(kill).toHaveBeenCalledWith('SIGTERM')
   })
 
+  it('spawns the managed DSH process with a secret-stripped environment that keeps provider API keys', async () => {
+    vi.stubEnv('PATH', '/usr/bin')
+    vi.stubEnv('HOME', '/home/dev')
+    vi.stubEnv('DEEPSEEK_API_KEY', 'sk-provider')
+    vi.stubEnv('GITHUB_TOKEN', 'ghp_secret')
+    vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'aws_secret')
+    let received: NodeJS.ProcessEnv | undefined
+    try {
+      const supervisor = new DshProcessSupervisor({
+        managedPort: () => 4317,
+        toolMode: () => 'code',
+        spawn: (_executable, _args, _cwd, environment) => {
+          received = environment
+          return child(vi.fn())
+        },
+      })
+
+      await supervisor.start(runtime())
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    expect(received?.DEEPSEEK_API_KEY).toBe('sk-provider')
+    expect(received?.DSH_TOOLS_MODE).toBeDefined()
+    expect(received).not.toHaveProperty('GITHUB_TOKEN')
+    expect(received).not.toHaveProperty('AWS_SECRET_ACCESS_KEY')
+  })
+
   it('hands the managed launch token to the Extension Host login seam without exposing it on the handle', async () => {
     const onReadyEndpoint = vi.fn()
     const supervisor = new DshProcessSupervisor({
