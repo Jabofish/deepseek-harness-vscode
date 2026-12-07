@@ -363,10 +363,11 @@ export function createAlphaLegacyRpc(dependencies: AlphaLegacyRpcDependencies): 
     signal?: AbortSignal,
   ): Promise<LegacyResponse> {
     const sessionId = stringValue(value.sessionId, 'session.models sessionId')
-    const response = await post('session/modelCatalog', { args: {} }, signal)
+    const endpoint = options.hostRemotes?.modelCatalog ?? 'session/modelCatalog'
+    const response = await post(endpoint, { args: {} }, signal)
     if (!response.result.ok) return response
     const catalog = response.result.value
-    if (!validAlphaModelCatalog(catalog)) throw malformedResponse('session/modelCatalog')
+    if (!validAlphaModelCatalog(catalog)) throw malformedResponse(endpoint)
     // The catalog names the deployment default and every routable provider; it
     // deliberately does not name which of them *this* session uses, because a
     // request's route is durable session state. Read that projection instead of

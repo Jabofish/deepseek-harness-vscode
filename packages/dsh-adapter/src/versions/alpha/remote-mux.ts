@@ -59,6 +59,12 @@ export interface AlphaLoopbackApiClientOptions {
   readonly sessionWireProfile?: AlphaV4SessionProfile
   /** The exact Host profile requires its registered durable model-selection projection. */
   readonly requireModelSelectionProjection?: boolean
+  /** Alpha.4 moves these methods out of the Session Controller. */
+  readonly hostRemotes?: {
+    readonly modelCatalog: 'models/catalog'
+    readonly initializeDefaultModel: 'models/initializeDefaultModel'
+    readonly openDesktopPath: 'desktopFiles/open'
+  }
   /** Version-specific queue projection for Session/follow opening snapshots. */
   readonly normalizeSessionQueueProjection?: (sessionId: string, projection: unknown) => unknown
   readonly createQuestionReplyObserver?: (sessionId: string) => {
