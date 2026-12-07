@@ -851,7 +851,7 @@ const SessionTimeline = memo(function SessionTimeline(props: TimelineProps): Rea
     let height = 0
     while (unmeasuredRowStart > firstAllowedRow && height < window.innerHeight * 2) {
       unmeasuredRowStart -= 1
-      height += estimateRowHeight(unmeasuredRowStart)
+      height += heightEstimator(displayNodes[unmeasuredRowStart]!, conversationLayout)
     }
   }
   // Confirming or rolling back an optimistic send replaces the tail id in place;

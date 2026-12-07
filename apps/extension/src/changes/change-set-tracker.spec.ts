@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, type Mock } from 'vitest'
 import type {
   AsyncEventSource,
   BackendEvent,
@@ -8,6 +8,7 @@ import type {
   SessionHistoryEvent,
   SessionHistoryPage,
   ToolCallView,
+  WorkspaceChangeSource,
 } from '@dsh-vscode/domain'
 import { rc6Mapper } from '@dsh-vscode/dsh-adapter/versions/rc6/mapper'
 
@@ -418,7 +419,15 @@ it('reports unavailable authoritative changes instead of a successful empty refr
 })
 
 describe('Changes history refresh', () => {
-  function fixture() {
+  function fixture(): {
+    live: DshBackend
+    tracker: ChangeSetTracker
+    get: Mock
+    history: Mock<(sessionId: string, before: number | undefined) => Promise<SessionHistoryPage>>
+    summary: Mock<WorkspaceChangeSource['summary']>
+    next: () => void
+    refresh: (signal?: AbortSignal) => Promise<boolean>
+  } {
     const announcement = (sequence: number): SessionHistoryEvent => ({
       sequence,
       time: '2026-12-07T00:00:00.000Z',
@@ -434,7 +443,7 @@ describe('Changes history refresh', () => {
       Promise.resolve(before === undefined ? page(head, true) : page(before - 1, before > 2)),
     )
     const get = vi.fn()
-    const summary = vi.fn((_sessionId: string, sequence: number) =>
+    const summary = vi.fn<WorkspaceChangeSource['summary']>((_sessionId, sequence) =>
       Promise.resolve({
         turn: sequence,
         files: [{ path: 'file-' + sequence, additions: 1, deletions: 0, diffAvailable: true }],
