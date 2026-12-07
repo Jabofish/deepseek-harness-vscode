@@ -12,6 +12,7 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 - Add exact compatibility with DSH `0.2.3-alpha.3`, including Session V4 side-origin handling.
 - Update the bundled `ws` WebSocket dependency to 8.23.1 to close a denial-of-service advisory in the shipped graph.
 - The session archive filter now reads **Active**, **All** and **Archived**, so every option states what the list shows.
+- Filter credential-named variables before launching managed DSH. The default `DEEPSEEK_API_KEY` and names explicitly selected through `DSH_VSCODE_FORWARD_ENV` pass through.
 
 ### 更新内容
 
@@ -19,6 +20,7 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 - 新增 DSH `0.2.3-alpha.3` 精确适配，支持 Session V4 的 `side` 来源字段。
 - 将内置 `ws` WebSocket 依赖升级到 8.23.1，修复已发布依赖图中的拒绝服务漏洞。
 - 会话归档筛选改为 **活跃**、**全部** 和 **已归档**，每个选项都说明列表显示的内容。
+- 启动托管 DSH 前过滤名称匹配凭据规则的变量。默认的 `DEEPSEEK_API_KEY` 和通过 `DSH_VSCODE_FORWARD_ENV` 显式指定的变量会传给 DSH。
 
 ## 0.4.11
 
