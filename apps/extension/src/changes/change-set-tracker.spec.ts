@@ -5,6 +5,8 @@ import type {
   ChangeObservation,
   DshBackend,
   FeatureEventIdentity,
+  SessionHistoryEvent,
+  SessionHistoryPage,
   ToolCallView,
 } from '@dsh-vscode/domain'
 import { rc6Mapper } from '@dsh-vscode/dsh-adapter/versions/rc6/mapper'
@@ -413,4 +415,111 @@ it('reports unavailable authoritative changes instead of a successful empty refr
   } finally {
     tracker.dispose()
   }
+})
+
+describe('Changes history refresh', () => {
+  function fixture() {
+    const announcement = (sequence: number): SessionHistoryEvent => ({
+      sequence,
+      time: '2026-12-07T00:00:00.000Z',
+      event: { type: 'unknown', name: 'workspace/changes', sessionId: 'session-1', sequence, payload: {} },
+    })
+    const page = (sequence: number, hasMore: boolean): SessionHistoryPage => ({
+      events: [announcement(sequence)],
+      hasMore,
+      beforeSequence: sequence,
+    })
+    let head = 2
+    const history = vi.fn((_sessionId: string, before: number | undefined) =>
+      Promise.resolve(before === undefined ? page(head, true) : page(before - 1, before > 2)),
+    )
+    const get = vi.fn()
+    const summary = vi.fn((_sessionId: string, sequence: number) =>
+      Promise.resolve({
+        turn: sequence,
+        files: [{ path: 'file-' + sequence, additions: 1, deletions: 0, diffAvailable: true }],
+      }),
+    )
+    const live = {
+      ...backend(eventSource(), 1),
+      sessions: { get, history },
+      workspaceChanges: { summary },
+    } as unknown as DshBackend
+    const tracker = new ChangeSetTracker()
+    tracker.attach(live, () => 'workspace-1')
+    return {
+      live,
+      tracker,
+      get,
+      history,
+      summary,
+      next: () => {
+        head += 1
+      },
+      refresh: (signal?: AbortSignal) =>
+        tracker.refreshAuthoritative(live, 'session-1', 'workspace-1', signal, {}),
+    }
+  }
+
+  it('recovers old changes once and reads newly appended announcements on reopen', async () => {
+    const { tracker, refresh, history, summary, get, next } = fixture()
+    try {
+      await expect(refresh()).resolves.toBe(true)
+      expect(history.mock.calls.map((args) => args[1])).toEqual([undefined, 2])
+      expect(summary.mock.calls.map((args) => args[1])).toEqual([2, 1])
+      expect(get).not.toHaveBeenCalled()
+      const first = await tracker.list()
+      await tracker.markReviewed(first[0]!.changeId, 'viewed')
+
+      history.mockClear()
+      summary.mockClear()
+      await expect(refresh()).resolves.toBe(true)
+      expect(history.mock.calls.map((args) => args[1])).toEqual([undefined])
+      expect(summary).not.toHaveBeenCalled()
+
+      history.mockClear()
+      next()
+      next()
+      await expect(refresh()).resolves.toBe(true)
+      expect(history.mock.calls.map((args) => args[1])).toEqual([undefined, 4, 3])
+      expect(summary.mock.calls.map((args) => args[1])).toEqual([4, 3])
+      const changes = await tracker.list()
+      expect(changes.map((change) => change.relativePath).sort()).toEqual([
+        'file-1',
+        'file-2',
+        'file-3',
+        'file-4',
+      ])
+      expect(changes.find((change) => change.changeId === first[0]!.changeId)?.reviewState).toBe('viewed')
+    } finally {
+      tracker.dispose()
+    }
+  })
+
+  it('retries incomplete scans and discards previous coverage on reconnect', async () => {
+    const { tracker, live, refresh, history, summary } = fixture()
+    try {
+      summary.mockRejectedValueOnce(new Error('summary temporarily unavailable'))
+      await expect(refresh()).resolves.toBe(false)
+
+      history.mockClear()
+      const control = new AbortController()
+      history.mockImplementationOnce(() => {
+        control.abort()
+        return Promise.resolve({ events: [], hasMore: false })
+      })
+      await expect(refresh(control.signal)).rejects.toBeDefined()
+
+      history.mockClear()
+      await expect(refresh()).resolves.toBe(true)
+      expect(history.mock.calls.map((args) => args[1])).toEqual([undefined, 2])
+
+      history.mockClear()
+      tracker.attach(live, () => 'workspace-1')
+      await expect(refresh()).resolves.toBe(true)
+      expect(history.mock.calls.map((args) => args[1])).toEqual([undefined, 2])
+    } finally {
+      tracker.dispose()
+    }
+  })
 })

@@ -52,7 +52,13 @@ export async function handleChangeFeatureRequest(
     const currentWorkspaceId = featureWorkspaceFolderId(request.payload.workspaceFolderId, session)
     const refreshed =
       session === undefined ||
-      (await changeTracker.refreshAuthoritative(requireBackend(), session.id, currentWorkspaceId, signal))
+      (await changeTracker.refreshAuthoritative(
+        requireBackend(),
+        session.id,
+        currentWorkspaceId,
+        signal,
+        session,
+      ))
     const changes = await changeUseCases.list(
       {
         workspaceFolderId: currentWorkspaceId,
