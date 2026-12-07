@@ -11,12 +11,14 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 - Restored sessions return to the active list when the Host confirms the archive change.
 - Add exact compatibility with DSH `0.2.3-alpha.3`, including Session V4 side-origin handling.
 - Update the bundled `ws` WebSocket dependency to 8.23.1 to close a denial-of-service advisory in the shipped graph.
+- The session archive filter now reads **Active**, **All** and **Archived**, so every option states what the list shows.
 
 ### 更新内容
 
 - Host 确认取消归档后，会话重新出现在活动列表中。
 - 新增 DSH `0.2.3-alpha.3` 精确适配，支持 Session V4 的 `side` 来源字段。
 - 将内置 `ws` WebSocket 依赖升级到 8.23.1，修复已发布依赖图中的拒绝服务漏洞。
+- 会话归档筛选改为 **活跃**、**全部** 和 **已归档**，每个选项都说明列表显示的内容。
 
 ## 0.4.11
 
