@@ -37,12 +37,12 @@ describe('withoutSecrets', () => {
 })
 
 describe('dshRuntimeEnvironment', () => {
-  it('keeps provider API keys while stripping ambient secrets', () => {
+  it('keeps the default DeepSeek key while stripping ambient secrets', () => {
     const environment = dshRuntimeEnvironment({
       PATH: '/usr/bin',
       HOME: '/home/dev',
       DEEPSEEK_API_KEY: 'sk-provider',
-      OPENAI_API_KEY: 'sk-openai',
+      STRIPE_API_KEY: 'sk-unrelated',
       GITHUB_TOKEN: 'ghp_secret',
       NPM_TOKEN: 'npm_secret',
       AWS_SECRET_ACCESS_KEY: 'aws_secret',
@@ -55,8 +55,8 @@ describe('dshRuntimeEnvironment', () => {
       PATH: '/usr/bin',
       HOME: '/home/dev',
       DEEPSEEK_API_KEY: 'sk-provider',
-      OPENAI_API_KEY: 'sk-openai',
     })
+    expect(Object.keys(environment)).not.toContain('STRIPE_API_KEY')
     expect(Object.keys(environment)).not.toContain('GITHUB_TOKEN')
     expect(Object.keys(environment)).not.toContain('NPM_TOKEN')
     expect(Object.keys(environment)).not.toContain('AWS_SECRET_ACCESS_KEY')
@@ -64,6 +64,19 @@ describe('dshRuntimeEnvironment', () => {
     expect(Object.keys(environment)).not.toContain('MY_PASSWORD')
     expect(Object.keys(environment)).not.toContain('SSH_AUTH_SOCK')
     expect(Object.keys(environment)).not.toContain('npm_config__authToken')
+  })
+
+  it('forwards only the explicitly selected custom credentials', () => {
+    const environment = dshRuntimeEnvironment({
+      DSH_VSCODE_FORWARD_ENV: ' OPENAI_API_KEY, COMPANY_MODEL_TOKEN, * ',
+      OPENAI_API_KEY: 'sk-provider',
+      COMPANY_MODEL_TOKEN: 'provider-token',
+      STRIPE_API_KEY: 'sk-unrelated',
+    })
+    expect(environment).toEqual({
+      OPENAI_API_KEY: 'sk-provider',
+      COMPANY_MODEL_TOKEN: 'provider-token',
+    })
   })
 })
 
