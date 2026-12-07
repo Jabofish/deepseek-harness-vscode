@@ -5,13 +5,13 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 历史条目描述对应版本，`Unreleased` 不代表已经发布；当前使用方式、兼容范围和可下载资产分别以上述入口为准。
 
 ## Unreleased
-- The session archive filter now reads **Active**, **All** and **Archived**, so every option states what the list shows.
 
 ### Changes
 
 - Restored sessions return to the active list when the Host confirms the archive change.
 - Add exact compatibility with DSH `0.2.3-alpha.3`, including Session V4 side-origin handling.
 - Update the bundled `ws` WebSocket dependency to 8.23.1 to close a denial-of-service advisory in the shipped graph.
+- The session archive filter now reads **Active**, **All** and **Archived**, so every option states what the list shows.
 
 ### 更新内容
 
