@@ -1,6 +1,28 @@
 import { describe, expect, it } from 'vitest'
-import { CONNECTION_PHASES } from '@dsh-vscode/domain'
-import { publicState } from './public-projection.js'
+import { CONNECTION_PHASES, type ExtensionSettings } from '@dsh-vscode/domain'
+import { publicExtensionSettings, publicState, publicValue } from './public-projection.js'
+
+function extensionSettings(serverUrl?: string): ExtensionSettings {
+  return {
+    connection: {
+      mode: 'custom',
+      ...(serverUrl === undefined ? {} : { serverUrl }),
+      managedPort: 0,
+      attachPorts: [3080],
+      discoveryTimeoutMs: 1500,
+      requestTimeoutMs: 30_000,
+    },
+    runtime: { executablePath: undefined, autoStart: true, installPackage: '@deepseek-ai/dsh' },
+    security: { defaultPermissionPreset: 'workspace-write', redactDiagnostics: true },
+    defaultAgent: {
+      preset: 'standard',
+      toolMode: 'native',
+      permissionPreset: 'workspace-write',
+      planMode: false,
+      model: { providerId: '', modelId: '' },
+    },
+  }
+}
 
 describe('public connection progress', () => {
   it.each(CONNECTION_PHASES)('projects only the safe phase for %s', (phase) => {
@@ -32,5 +54,36 @@ describe('public connection progress', () => {
         },
       }),
     ).toEqual({ kind: 'starting' })
+  })
+})
+
+describe('public extension settings', () => {
+  it('projects only the user-configured external origin for the connection setting', () => {
+    const projected = publicExtensionSettings(extensionSettings('https://dsh.example:443'), '0.4.12')
+    expect(projected.connection).toEqual({
+      mode: 'custom',
+      configuredEndpoint: 'https://dsh.example:443',
+    })
+    expect(projected).not.toHaveProperty('connection.serverUrl')
+  })
+
+  it('omits the origin when no external address is configured', () => {
+    expect(publicExtensionSettings(extensionSettings(), '0.4.12').connection).toEqual({
+      mode: 'custom',
+    })
+  })
+
+  it('keeps the projected origin while the generic sanitizer still denies raw endpoint fields', () => {
+    expect(
+      publicValue(publicExtensionSettings(extensionSettings('https://dsh.example:443'), '0.4.12')),
+    ).toMatchObject({ connection: { configuredEndpoint: 'https://dsh.example:443' } })
+    expect(
+      publicValue({
+        endpoint: 'https://private.example:443',
+        serverUrl: 'https://private.example:443',
+        baseUrl: 'https://private.example:443',
+        configuredEndpoint: 'https://private.example:443',
+      }),
+    ).toEqual({})
   })
 })

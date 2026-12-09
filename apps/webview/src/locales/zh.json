@@ -980,7 +980,6 @@
   "settings.connectionUnchangedHint": "当前连接模式在 VS Code 设置中配置。选择上方模式后才会更改。",
   "settings.connectionEndpoint": "DSH 服务地址",
   "settings.connectionEndpointPlaceholder": "http://127.0.0.1:3080",
-  "settings.connectionEndpointConfigured": "已配置地址，输入新地址即可替换。",
   "settings.connectionEndpointRequired": "请先填写 DSH 服务地址。",
   "settings.connectionApply": "应用并重新连接",
   "settings.connectionApplying": "正在应用并重新连接…",
@@ -2135,10 +2134,5 @@
   "toolrow.unansweredQuestion.title": "未回答的问题",
   "toolrow.unansweredQuestion.hint": "可在此查看原问题。如需作答，请让智能体重新提问。",
   "toolrow.unansweredQuestion.options": "选项",
-  "toolrow.unansweredQuestion.multiSelect": "允许多选。",
-  "settings.connectionEndpointHidden": "已配置的地址保存在 Extension Host 中。",
-  "settings.connectionEndpointReveal": "查看或编辑地址…",
-  "settings.connectionEndpointOpening": "正在打开地址并更新连接…",
-  "settings.connectionEndpointUpdated": "地址已更新并重新连接。",
-  "settings.connectionEndpointOpenSettings": "打开连接设置"
+  "toolrow.unansweredQuestion.multiSelect": "允许多选。"
 }

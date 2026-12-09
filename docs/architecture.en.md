@@ -111,7 +111,7 @@ On the Host side the Webview interface is the message router (`WebviewMessageRou
 
 Discovery runs **before** any start. An explicit endpoint or attach-port list restricts the targets; otherwise `auto` validates the last-known local endpoint first, then completes bounded discovery before launch. Every candidate is validated by the adapter Probe (a real protocol handshake) before attach; a candidate is never trusted on sight. Discovery is loopback-only for automatic modes, never scans arbitrary port ranges, and a recorded PID is a lookup hint only — never evidence of identity or ownership. A default port must not override the last-known endpoint.
 
-The external address is Host-owned configuration. The connection card reports only whether one is configured; **Show or edit address** asks the Host to open a native input pre-filled with the current origin, and **Open connection settings** reveals the same value in VS Code settings. Applying `custom` with an empty field reuses the configured origin instead of requiring a retype. The stored address never enters Webview state or messages, so the panel can neither display nor misrepresent the target the Host will actually use.
+The connection setting shows the user's configured external origin in its address field. This is the only endpoint allowed across the Host/Webview boundary: the Host normalizes it to an HTTP(S) origin with no path, query, credentials or launch token before projection. Discovered and managed endpoints, port lists, PIDs, executable paths and launch URLs remain Host-only; diagnostics continue to publish only the endpoint kind.
 
 Two ownership classes decide what "disconnect" means:
 
@@ -162,13 +162,14 @@ Errors carry a stable **code**, a sanitised **message** and a **retryable** flag
 
 The Host is the single trust boundary. The Webview is an untrusted rendering surface; the companion is a DSH-side bundle that reaches the workspace only through the Host.
 
-| Boundary         | May cross                                              | Never crosses                                                                              |
-| ---------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
-| DSH ↔ Host       | Structured RPC/Events                                  | —                                                                                          |
-| Host ↔ Webview   | Typed DTOs and redacted summaries                      | Endpoint, PID, command line, secrets, absolute paths, raw diagnostics, upstream wire types |
-| Host ↔ companion | Editor capabilities, source text and diagnostic bodies | Provider credentials, connection secrets, data outside trusted roots                       |
+| Boundary         | May cross                                              | Never crosses                                                                                                  |
+| ---------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| DSH ↔ Host       | Structured RPC/Events                                  | —                                                                                                              |
+| Host ↔ Webview   | Typed DTOs and redacted summaries                      | Discovered/managed endpoints, PID, command line, secrets, absolute paths, raw diagnostics, upstream wire types |
+| Host ↔ companion | Editor capabilities, source text and diagnostic bodies | Provider credentials, connection secrets, data outside trusted roots                                           |
 
 - Secrets are handled only by the Host (VS Code password input or SecretStorage); the Webview sees only configured/missing.
+- The connection setting displays the user's normalized external origin. Discovered and managed endpoints, port lists, PIDs, executable paths and launch URLs remain Host-only.
 - Discovery is loopback-only; a remote target requires an explicit, user-authorised `custom` endpoint with certificate verification, DNS pinning and no redirects. Remote HTTP requires an explicit plaintext confirmation.
 - Workspace access (attachments, exports, file open) goes through VS Code APIs and user actions, with the Host validating trust and paths.
 - The Webview **Content Security Policy** is nonce-based: no remote scripts, no `unsafe-eval`, no inline event handlers, no arbitrary frames and no WebAssembly. Model Markdown strips raw HTML, and links accept only safe schemes and are opened by the Host.

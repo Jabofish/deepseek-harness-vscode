@@ -623,27 +623,6 @@ export interface ConnectionLifecycle {
     endpoint: string | undefined,
     signal?: AbortSignal,
   ) => Promise<unknown>
-  /**
-   * Open a native input pre-filled with the configured external origin and
-   * commit a changed value through the same serialized transport path. The
-   * address stays in the Extension Host; the Webview learns only whether it
-   * changed.
-   */
-  readonly editEndpoint: (
-    signal?: AbortSignal,
-    beforeCommit?: () => void,
-  ) => Promise<{ readonly changed: boolean }>
-}
-
-/** A native authorization prompt was declined; no transport setting changed. */
-class AuthorizationCancelled extends AppError {
-  public constructor() {
-    super({
-      code: 'REQUEST_CANCELLED',
-      message: 'Connection authorization was cancelled or superseded.',
-      retryable: true,
-    })
-  }
 }
 
 /** The connect/reconnect/configure entry points shared by routes and commands. */
@@ -766,59 +745,6 @@ export function createConnectionLifecycle(deps: ConnectionLifecycleDependencies)
     if (configuringTransport) return Promise.resolve(undefined)
     return reconnect(signal, true)
   }
-  /**
-   * Commit transport settings and reconnect exactly once, after every write
-   * landed. `authorizeEndpoint` is derived from the Host-normalized address,
-   * never trusted from the Webview as an authorization target.
-   */
-  const writeTransportAndReconnect = async (
-    writes: readonly (readonly [string, unknown])[],
-    authorizeEndpoint: BackendEndpoint | undefined,
-    signal: AbortSignal | undefined,
-    beforeWrite?: () => void,
-  ): Promise<unknown> => {
-    const revision = ++configurationRevision
-    // Serialize settings writes, while a newer submission cancels an obsolete
-    // network attempt instead of waiting for its timeout.
-    const operation = configurationQueue.then(async () => {
-      signal?.throwIfAborted()
-      if (revision !== configurationRevision)
-        throw new DOMException('Connection settings changed.', 'AbortError')
-      configuringTransport = true
-      try {
-        if (authorizeEndpoint !== undefined && externalConnection !== undefined) {
-          try {
-            await externalConnection.authorize(authorizeEndpoint, signal)
-          } catch (error) {
-            // Keep the cancellation distinguishable from a later reconnect
-            // cancellation, after the address has been committed.
-            if (error instanceof AppError && error.code === 'REQUEST_CANCELLED')
-              throw new AuthorizationCancelled()
-            throw error
-          }
-        }
-        if (revision !== configurationRevision)
-          throw new DOMException('Connection settings changed.', 'AbortError')
-        signal?.throwIfAborted()
-        // Abort the previous attempt only once the new setting is ready to be
-        // committed; declining the native prompt must not cancel it.
-        reconnectAbort?.abort(new DOMException('Connection settings changed.', 'AbortError'))
-        beforeWrite?.()
-        await writeTransportSettings(vscode.workspace.getConfiguration('dsh'), writes)
-        if (revision !== configurationRevision)
-          throw new DOMException('Connection settings changed.', 'AbortError')
-        signal?.throwIfAborted()
-        return await reconnect(signal, true)
-      } finally {
-        configuringTransport = false
-      }
-    })
-    configurationQueue = operation.then(
-      () => undefined,
-      () => undefined,
-    )
-    return operation
-  }
   const configureConnection = async (
     mode: 'auto' | 'custom',
     endpoint: string | undefined,
@@ -826,25 +752,12 @@ export function createConnectionLifecycle(deps: ConnectionLifecycleDependencies)
   ): Promise<unknown> => {
     signal?.throwIfAborted()
     let writes: readonly (readonly [string, unknown])[]
-    let authorizeEndpoint: BackendEndpoint | undefined
     if (mode === 'custom') {
-      // An empty field means "keep the configured origin". The Webview never
-      // holds the address, so applying custom mode must not force a retype.
-      const configured = configuration.read().connection.serverUrl
-      const normalized = normalizeServerUrl(
-        endpoint === undefined || endpoint.trim() === '' ? (configured ?? '') : endpoint,
-      )
+      const normalized = normalizeServerUrl(endpoint ?? '')
       if (normalized === undefined)
         throw new AppError({
           code: 'INVALID_CONFIGURATION',
           message: 'Enter an HTTP(S) endpoint such as http://127.0.0.1:3080.',
-          retryable: false,
-        })
-      authorizeEndpoint = endpointFromServerUrl(normalized)
-      if (authorizeEndpoint === undefined)
-        throw new AppError({
-          code: 'INVALID_ENDPOINT',
-          message: 'Enter a valid DSH endpoint.',
           retryable: false,
         })
       writes = [
@@ -862,74 +775,43 @@ export function createConnectionLifecycle(deps: ConnectionLifecycleDependencies)
         ['connection.serverUrl', ''],
       ]
     }
-    // A submitted mode change must cancel the current attempt immediately.
-    // The native address editor defers the same abort until its input and
-    // authorization succeed, so cancelling that prompt leaves the attempt
-    // running.
+    const revision = ++configurationRevision
     reconnectAbort?.abort(new DOMException('Connection settings changed.', 'AbortError'))
-    return writeTransportAndReconnect(writes, authorizeEndpoint, signal)
-  }
-  const editEndpoint = async (
-    signal?: AbortSignal,
-    beforeCommit?: () => void,
-  ): Promise<{ readonly changed: boolean }> => {
-    signal?.throwIfAborted()
-    const current = configuration.read().connection.serverUrl
-    const input = await vscode.window.showInputBox({
-      title: 'DSH external connection address',
-      prompt: 'HTTP(S) origin of the DSH instance. The address stays in the Extension Host.',
-      value: current ?? '',
-      placeHolder: 'http://127.0.0.1:3080',
-      ignoreFocusOut: true,
-      validateInput: (value) => {
-        const trimmed = value.trim()
-        if (trimmed === '') return 'Enter an HTTP(S) origin such as http://127.0.0.1:3080.'
-        return parseServerOrigin(trimmed) === undefined
-          ? 'Enter an HTTP(S) origin without a path, query or embedded credentials.'
-          : undefined
-      },
+    // Serialize settings writes, while a newer submission cancels an obsolete
+    // network attempt instead of waiting for its timeout.
+    const operation = configurationQueue.then(async () => {
+      signal?.throwIfAborted()
+      if (revision !== configurationRevision)
+        throw new DOMException('Connection settings changed.', 'AbortError')
+      configuringTransport = true
+      try {
+        if (mode === 'custom' && externalConnection !== undefined) {
+          const selected = endpointFromServerUrl(endpoint)
+          if (selected === undefined)
+            throw new AppError({
+              code: 'INVALID_ENDPOINT',
+              message: 'Enter a valid DSH endpoint.',
+              retryable: false,
+            })
+          await externalConnection.authorize(selected, signal)
+        }
+        signal?.throwIfAborted()
+        await writeTransportSettings(vscode.workspace.getConfiguration('dsh'), writes)
+        if (revision !== configurationRevision)
+          throw new DOMException('Connection settings changed.', 'AbortError')
+        signal?.throwIfAborted()
+        return await reconnect(signal, true)
+      } finally {
+        configuringTransport = false
+      }
     })
-    signal?.throwIfAborted()
-    if (input === undefined) return { changed: false }
-    const normalized = normalizeServerUrl(input)
-    if (normalized === undefined)
-      throw new AppError({
-        code: 'INVALID_CONFIGURATION',
-        message: 'Enter an HTTP(S) origin such as http://127.0.0.1:3080.',
-        retryable: false,
-      })
-    const latest = configuration.read()
-    if (normalized === latest.connection.serverUrl) return { changed: false }
-    const endpoint = endpointFromServerUrl(normalized)
-    if (endpoint === undefined)
-      throw new AppError({
-        code: 'INVALID_ENDPOINT',
-        message: 'Enter a valid DSH endpoint.',
-        retryable: false,
-      })
-    // auto and attach-only also use a configured origin as their explicit
-    // target, so a changed remote origin needs the same native authorization
-    // as custom mode. Loopback targets do not need a stored grant.
-    const mode = latest.connection.mode
-    const usesConfiguredOrigin = mode === 'custom' || mode === 'auto' || mode === 'attach-only'
-    const authorizeEndpoint =
-      usesConfiguredOrigin && (mode === 'custom' || !isLoopbackEndpoint(endpoint)) ? endpoint : undefined
-    try {
-      await writeTransportAndReconnect(
-        [['connection.serverUrl', normalized]],
-        authorizeEndpoint,
-        signal,
-        beforeCommit,
-      )
-    } catch (error) {
-      // Declining the native origin confirmation or token prompt is a cancel,
-      // not a failed edit: the stored address is unchanged.
-      if (error instanceof AuthorizationCancelled) return { changed: false }
-      throw error
-    }
-    return { changed: true }
+    configurationQueue = operation.then(
+      () => undefined,
+      () => undefined,
+    )
+    return operation
   }
-  return { connect, reconnect, reconnectOnTransportChange, configureConnection, editEndpoint }
+  return { connect, reconnect, reconnectOnTransportChange, configureConnection }
 }
 
 export function createManagedEndpointLoginHandler(

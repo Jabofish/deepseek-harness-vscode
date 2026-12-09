@@ -115,7 +115,13 @@ export function publicExtensionSettings(
     extensionVersion,
     connection: {
       mode: settings.connection.mode,
-      customEndpointConfigured: settings.connection.serverUrl !== undefined,
+      // The one endpoint allowed across this boundary: the user's own
+      // external origin, already normalized by the configuration source, so
+      // it has no path, query, credentials or launch token. Discovered and
+      // managed endpoints remain Host-only.
+      ...(settings.connection.serverUrl === undefined
+        ? {}
+        : { configuredEndpoint: settings.connection.serverUrl }),
     },
     runtime: {
       customExecutableConfigured: settings.runtime.executablePath !== undefined,

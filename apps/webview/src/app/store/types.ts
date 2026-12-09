@@ -447,11 +447,6 @@ export interface AppActions {
   showInFolder(href: string): Promise<void>
   runtimeAction(action: 'install' | 'select' | 'copy-command' | 'open-docs' | 'show-output'): Promise<void>
   configureConnection(mode: 'auto' | 'custom', endpoint?: string): Promise<void>
-  /**
-   * Ask the Host to reveal or edit the configured external origin in a native
-   * input. The address never enters Webview state; only a change is reported.
-   */
-  editConnectionEndpoint(): Promise<boolean>
   checkDshUpdates(force?: boolean): Promise<DshUpdateSnapshot | undefined>
   installDshVersion(version: string): Promise<DshUpdateSnapshot | undefined>
   readSettings(): Promise<ExtensionSettingsSummary | undefined>

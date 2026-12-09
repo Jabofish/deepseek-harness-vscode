@@ -582,11 +582,7 @@ function publicErrorMessage(
   }
   const fallback = PUBLIC_ERROR_FALLBACKS
   const base = fallback[code] ?? `DSH operation failed (${code}).`
-  if (
-    requestType === 'connection.configure' ||
-    requestType === 'connection.retry' ||
-    requestType === 'connection.editEndpoint'
-  ) {
+  if (requestType === 'connection.configure' || requestType === 'connection.retry') {
     const connectionMessage = CONNECTION_ERROR_MESSAGES[code]
     if (connectionMessage !== undefined) return connectionMessage
   }

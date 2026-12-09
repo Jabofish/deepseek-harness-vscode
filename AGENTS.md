@@ -13,16 +13,16 @@ If a `.codegraph/` index exists, use `codegraph_explore` or `codegraph explore "
 
 ## Repository map and dependency boundaries
 
-| Location                        | Owns                                                       | Must not do                                                |
-| ------------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------- |
-| `packages/domain/`              | Stable types, repository contracts and pure rules          | Import VS Code, React, HTTP, process or platform APIs      |
-| `packages/application/`         | Use cases, connection coordination and ports               | Depend on upstream wire types or Webview components        |
-| `packages/dsh-adapter/`         | Version detection, RPC/events, errors and recovery         | Call `vscode.*` or leak upstream types into higher layers  |
-| `packages/timeline/`            | Pure reduction into immutable transcript nodes             | Import React/platform APIs or mutate published snapshots   |
-| `packages/webview-protocol/`    | Strict request/event schemas and safe DTOs                 | Carry secrets, endpoints or raw diagnostics to the Webview |
-| `apps/extension/`               | VS Code composition, Host routes and privileged operations | Trust Webview input or claim an external process by PID    |
-| `apps/webview/`, `packages/ui/` | View state, React rendering and interaction                | Fetch DSH directly or access privileged files/processes    |
-| `packages/dsh-editor-bridge/`   | Optional bundle inside DSH                                 | Bypass Host workspace/session authorisation                |
+| Location                        | Owns                                                       | Must not do                                                                   |
+| ------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `packages/domain/`              | Stable types, repository contracts and pure rules          | Import VS Code, React, HTTP, process or platform APIs                         |
+| `packages/application/`         | Use cases, connection coordination and ports               | Depend on upstream wire types or Webview components                           |
+| `packages/dsh-adapter/`         | Version detection, RPC/events, errors and recovery         | Call `vscode.*` or leak upstream types into higher layers                     |
+| `packages/timeline/`            | Pure reduction into immutable transcript nodes             | Import React/platform APIs or mutate published snapshots                      |
+| `packages/webview-protocol/`    | Strict request/event schemas and safe DTOs                 | Carry secrets, discovered/managed endpoints or raw diagnostics to the Webview |
+| `apps/extension/`               | VS Code composition, Host routes and privileged operations | Trust Webview input or claim an external process by PID                       |
+| `apps/webview/`, `packages/ui/` | View state, React rendering and interaction                | Fetch DSH directly or access privileged files/processes                       |
+| `packages/dsh-editor-bridge/`   | Optional bundle inside DSH                                 | Bypass Host workspace/session authorisation                                   |
 
 Read the [English architecture overview](docs/architecture.en.md) and [detailed Chinese specification](docs/architecture.md) for dependency and lifecycle rules. Tests are colocated; `tests/` holds cross-layer, live and Electron suites. Shared configuration is in `config/`; keep root tool-discovery entrypoints in place.
 
@@ -38,7 +38,7 @@ Read the [English architecture overview](docs/architecture.en.md) and [detailed 
 
 ## Trust and lifecycle rules
 
-- The Webview never receives endpoints, PIDs, command lines, cookies, API keys, secrets, absolute workspace paths or raw diagnostic bodies. The Host revalidates IDs, enum values, lengths, paths, ownership and workspace trust after schema validation.
+- The Webview never receives discovered or managed endpoints, PIDs, command lines, cookies, API keys, secrets, absolute workspace paths or raw diagnostic bodies. It may receive the user-configured external origin, normalized to an HTTP(S) origin, so the connection setting can display and edit it. The Host revalidates IDs, enum values, lengths, paths, ownership and workspace trust after schema validation.
 - Secrets enter through native VS Code password input or SecretStorage; the Webview sees configured/missing state only. Logs use an allowlist and redact prompts, bodies, tool input/output and credentials.
 - In `auto` mode, discovery finishes before launch. Stop/restart only a process created and still held by this extension; never take over an external DSH or use its PID as proof of ownership.
 - Automatic discovery is bounded and loopback-only, without arbitrary port scans. Remote access requires the user's explicit `custom` endpoint and native authorisation: origin-scoped credentials, no redirects, HTTPS certificate validation and consent for remote plaintext HTTP. Do not concatenate untrusted input into shell commands.

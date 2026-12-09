@@ -105,7 +105,6 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
   const [connectionChoice, setConnectionChoice] = useState<ConnectionChoice>('unchanged')
   const [connectionEndpoint, setConnectionEndpoint] = useState('')
   const [connectionBusy, setConnectionBusy] = useState(false)
-  const [connectionEndpointBusy, setConnectionEndpointBusy] = useState(false)
   const [connectionError, setConnectionError] = useState<string | undefined>(undefined)
   const [connectionNotice, setConnectionNotice] = useState<string | undefined>(undefined)
   const closeRef = useRef<HTMLButtonElement>(null)
@@ -185,7 +184,7 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
               ? value.connection.mode
               : 'unchanged',
           )
-          setConnectionEndpoint('')
+          setConnectionEndpoint(value.connection.configuredEndpoint ?? '')
           setConnectionError(undefined)
           setConnectionNotice(undefined)
         }
@@ -351,10 +350,9 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
   })
 
   const applyConnection = useStableCallback((): void => {
-    if (connectionBusy || connectionEndpointBusy || connectionChoice === 'unchanged') return
+    if (connectionBusy || connectionChoice === 'unchanged') return
     const endpoint = connectionEndpoint.trim()
-    const configured = settingsState?.value?.connection.customEndpointConfigured === true
-    if (connectionChoice === 'custom' && endpoint === '' && !configured) {
+    if (connectionChoice === 'custom' && endpoint === '') {
       setConnectionError(t('settings.connectionEndpointRequired'))
       setConnectionNotice(undefined)
       return
@@ -364,17 +362,14 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
     setConnectionNotice(undefined)
     const epoch = openEpochRef.current
     void props
-      .onConfigureConnection(
-        connectionChoice,
-        // An empty field keeps the address the Host already holds; the
-        // Webview never receives it, so it cannot send it back.
-        connectionChoice === 'custom' && endpoint !== '' ? endpoint : undefined,
-      )
+      .onConfigureConnection(connectionChoice, connectionChoice === 'custom' ? endpoint : undefined)
       .then(async () => {
         const value = await onLoadSettings().catch(() => undefined)
         if (openEpochRef.current !== epoch) return
-        if (value !== undefined) setSettingsState({ value })
-        setConnectionEndpoint('')
+        if (value !== undefined) {
+          setSettingsState({ value })
+          setConnectionEndpoint(value.connection.configuredEndpoint ?? '')
+        }
         setConnectionNotice(t('settings.connectionApplied'))
       })
       .catch((reason: unknown) => {
@@ -382,41 +377,6 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
         setConnectionError(reason instanceof Error ? reason.message : t('settings.connectionApplyFailed'))
       })
       .finally(() => setConnectionBusy(false))
-  })
-
-  const editConnectionEndpoint = useStableCallback((): void => {
-    const edit = props.onEditConnectionEndpoint
-    if (edit === undefined || connectionEndpointBusy || connectionBusy) return
-    setConnectionEndpointBusy(true)
-    setConnectionError(undefined)
-    setConnectionNotice(undefined)
-    const epoch = openEpochRef.current
-    void edit()
-      .then(async (changed) => {
-        if (openEpochRef.current !== epoch || !changed) return
-        const value = await onLoadSettings().catch(() => undefined)
-        if (openEpochRef.current !== epoch) return
-        if (value !== undefined) setSettingsState({ value })
-        setConnectionEndpoint('')
-        setConnectionNotice(t('settings.connectionEndpointUpdated'))
-      })
-      .catch((reason: unknown) => {
-        if (openEpochRef.current !== epoch) return
-        setConnectionError(reason instanceof Error ? reason.message : t('settings.connectionApplyFailed'))
-      })
-      .finally(() => setConnectionEndpointBusy(false))
-  })
-
-  const openConnectionSettings = useStableCallback((): void => {
-    const open = props.onOpenConnectionSettings
-    if (open === undefined) return
-    setConnectionError(undefined)
-    setConnectionNotice(undefined)
-    const epoch = openEpochRef.current
-    void open().catch((reason: unknown) => {
-      if (openEpochRef.current !== epoch) return
-      setConnectionError(reason instanceof Error ? reason.message : t('settings.extension.openFailed'))
-    })
   })
 
   // The drawer is the modal focus trap: Tab stays inside it and everything
@@ -593,14 +553,11 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
     connectionEndpoint,
     setConnectionEndpoint,
     connectionBusy,
-    connectionEndpointBusy,
     connectionError,
     setConnectionError,
     connectionNotice,
     setConnectionNotice,
     applyConnection,
-    editConnectionEndpoint: props.onEditConnectionEndpoint === undefined ? undefined : editConnectionEndpoint,
-    openConnectionSettings: props.onOpenConnectionSettings === undefined ? undefined : openConnectionSettings,
     dshUpdateBusy,
     checkDshUpdates,
     installDshVersion,

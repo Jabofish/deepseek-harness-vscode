@@ -980,7 +980,6 @@
   "settings.connectionUnchangedHint": "This connection mode is managed in VS Code settings. Select a mode above to change it.",
   "settings.connectionEndpoint": "DSH service address",
   "settings.connectionEndpointPlaceholder": "http://127.0.0.1:3080",
-  "settings.connectionEndpointConfigured": "An address is configured. Enter a new one to replace it.",
   "settings.connectionEndpointRequired": "Enter a DSH service address first.",
   "settings.connectionApply": "Apply and reconnect",
   "settings.connectionApplying": "Applying and reconnecting…",
@@ -2135,10 +2134,5 @@
   "toolrow.unansweredQuestion.title": "Unanswered question",
   "toolrow.unansweredQuestion.hint": "You can review this question here. To answer it, ask the agent to repeat it.",
   "toolrow.unansweredQuestion.options": "Options",
-  "toolrow.unansweredQuestion.multiSelect": "Multiple selections were allowed.",
-  "settings.connectionEndpointHidden": "The configured address stays in the Extension Host.",
-  "settings.connectionEndpointReveal": "Show or edit address…",
-  "settings.connectionEndpointOpening": "Opening address and updating connection…",
-  "settings.connectionEndpointUpdated": "Address updated and reconnected.",
-  "settings.connectionEndpointOpenSettings": "Open connection settings"
+  "toolrow.unansweredQuestion.multiSelect": "Multiple selections were allowed."
 }

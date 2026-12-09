@@ -68,8 +68,6 @@ const EXTENDED_TIMEOUT_MS: Readonly<Record<string, number>> = {
   'app.ready': 120_000,
   'connection.retry': 120_000,
   'connection.configure': 120_000,
-  // Waits for the native address input plus the origin/token authorization.
-  'connection.editEndpoint': NATIVE_DIALOG_TIMEOUT_MS,
   'workspace.addFolder': NATIVE_DIALOG_TIMEOUT_MS,
   'attachment.pick': NATIVE_DIALOG_TIMEOUT_MS,
   'provider.secret.configure': NATIVE_DIALOG_TIMEOUT_MS,

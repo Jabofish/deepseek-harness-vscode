@@ -102,7 +102,6 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     connect,
     reconnect,
     configureConnection,
-    editEndpoint,
     runtimeUseCases,
     runtimeLocator,
     coordinator,
@@ -462,14 +461,6 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       openingConnection?.abort.abort()
       openingConnection = undefined
       return configureConnection(request.payload.mode, request.payload.endpoint, signal)
-    }
-    if (request.type === 'connection.editEndpoint') {
-      // Opening the native input must not disturb a running attempt; a changed
-      // address cancels it only when the edit is actually committed.
-      return editEndpoint(signal, () => {
-        openingConnection?.abort.abort()
-        openingConnection = undefined
-      })
     }
     if (request.type === 'connection.retry') {
       openingConnection?.abort.abort()

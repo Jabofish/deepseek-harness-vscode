@@ -54,14 +54,11 @@ interface GeneralSettingsTabProps {
   readonly connectionEndpoint: string
   readonly setConnectionEndpoint: Dispatch<SetStateAction<string>>
   readonly connectionBusy: boolean
-  readonly connectionEndpointBusy: boolean
   readonly connectionError: string | undefined
   readonly setConnectionError: Dispatch<SetStateAction<string | undefined>>
   readonly connectionNotice: string | undefined
   readonly setConnectionNotice: Dispatch<SetStateAction<string | undefined>>
   readonly applyConnection: () => void
-  readonly editConnectionEndpoint?: (() => void) | undefined
-  readonly openConnectionSettings?: (() => void) | undefined
   readonly dshUpdateBusy: 'check' | 'install' | undefined
   readonly checkDshUpdates: () => void
   readonly installDshVersion: () => void
@@ -102,14 +99,11 @@ export function GeneralSettingsTab(input: GeneralSettingsTabProps): ReactElement
     connectionEndpoint,
     setConnectionEndpoint,
     connectionBusy,
-    connectionEndpointBusy,
     connectionError,
     setConnectionError,
     connectionNotice,
     setConnectionNotice,
     applyConnection,
-    editConnectionEndpoint,
-    openConnectionSettings,
     dshUpdateBusy,
     checkDshUpdates,
     installDshVersion,
@@ -294,58 +288,20 @@ export function GeneralSettingsTab(input: GeneralSettingsTabProps): ReactElement
                   </label>
                 </div>
                 {connectionChoice === 'custom' ? (
-                  <>
-                    <label className="dsh-settings__connection-endpoint">
-                      <span>{t('settings.connectionEndpoint')}</span>
-                      <input
-                        type="text"
-                        inputMode="url"
-                        value={connectionEndpoint}
-                        placeholder={
-                          settings.connection.customEndpointConfigured
-                            ? t('settings.connectionEndpointConfigured')
-                            : t('settings.connectionEndpointPlaceholder')
-                        }
-                        onChange={(event) => {
-                          setConnectionEndpoint(event.target.value)
-                          setConnectionError(undefined)
-                          setConnectionNotice(undefined)
-                        }}
-                      />
-                    </label>
-                    {settings.connection.customEndpointConfigured &&
-                    (editConnectionEndpoint !== undefined || openConnectionSettings !== undefined) ? (
-                      <>
-                        <p className="dsh-settings__note">{t('settings.connectionEndpointHidden')}</p>
-                        <div className="dsh-settings__document-action">
-                          {editConnectionEndpoint === undefined ? null : (
-                            <button
-                              className="dsh-button dsh-button--secondary dsh-button--compact"
-                              type="button"
-                              disabled={connectionEndpointBusy || connectionBusy}
-                              onClick={editConnectionEndpoint}
-                            >
-                              <Icon name="edit" />
-                              {connectionEndpointBusy
-                                ? t('settings.connectionEndpointOpening')
-                                : t('settings.connectionEndpointReveal')}
-                            </button>
-                          )}
-                          {openConnectionSettings === undefined ? null : (
-                            <button
-                              className="dsh-button dsh-button--ghost dsh-button--compact"
-                              type="button"
-                              disabled={connectionEndpointBusy || connectionBusy}
-                              onClick={openConnectionSettings}
-                            >
-                              <Icon name="settings" />
-                              {t('settings.connectionEndpointOpenSettings')}
-                            </button>
-                          )}
-                        </div>
-                      </>
-                    ) : null}
-                  </>
+                  <label className="dsh-settings__connection-endpoint">
+                    <span>{t('settings.connectionEndpoint')}</span>
+                    <input
+                      type="text"
+                      inputMode="url"
+                      value={connectionEndpoint}
+                      placeholder={t('settings.connectionEndpointPlaceholder')}
+                      onChange={(event) => {
+                        setConnectionEndpoint(event.target.value)
+                        setConnectionError(undefined)
+                        setConnectionNotice(undefined)
+                      }}
+                    />
+                  </label>
                 ) : null}
                 {connectionChoice === 'unchanged' ? (
                   <p className="dsh-settings__connection-notice">{t('settings.connectionUnchangedHint')}</p>
@@ -354,7 +310,7 @@ export function GeneralSettingsTab(input: GeneralSettingsTabProps): ReactElement
                   <button
                     className="dsh-button dsh-button--primary dsh-button--compact"
                     type="button"
-                    disabled={connectionBusy || connectionEndpointBusy || connectionChoice === 'unchanged'}
+                    disabled={connectionBusy || connectionChoice === 'unchanged'}
                     onClick={applyConnection}
                   >
                     {connectionBusy ? t('settings.connectionApplying') : t('settings.connectionApply')}
