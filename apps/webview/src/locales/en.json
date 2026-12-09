@@ -2135,5 +2135,10 @@
   "toolrow.unansweredQuestion.title": "Unanswered question",
   "toolrow.unansweredQuestion.hint": "You can review this question here. To answer it, ask the agent to repeat it.",
   "toolrow.unansweredQuestion.options": "Options",
-  "toolrow.unansweredQuestion.multiSelect": "Multiple selections were allowed."
+  "toolrow.unansweredQuestion.multiSelect": "Multiple selections were allowed.",
+  "settings.connectionEndpointHidden": "The configured address stays in the Extension Host.",
+  "settings.connectionEndpointReveal": "Show or edit address…",
+  "settings.connectionEndpointOpening": "Opening address and updating connection…",
+  "settings.connectionEndpointUpdated": "Address updated and reconnected.",
+  "settings.connectionEndpointOpenSettings": "Open connection settings"
 }

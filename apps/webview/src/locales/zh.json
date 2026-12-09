@@ -2135,5 +2135,10 @@
   "toolrow.unansweredQuestion.title": "未回答的问题",
   "toolrow.unansweredQuestion.hint": "可在此查看原问题。如需作答，请让智能体重新提问。",
   "toolrow.unansweredQuestion.options": "选项",
-  "toolrow.unansweredQuestion.multiSelect": "允许多选。"
+  "toolrow.unansweredQuestion.multiSelect": "允许多选。",
+  "settings.connectionEndpointHidden": "已配置的地址保存在 Extension Host 中。",
+  "settings.connectionEndpointReveal": "查看或编辑地址…",
+  "settings.connectionEndpointOpening": "正在打开地址并更新连接…",
+  "settings.connectionEndpointUpdated": "地址已更新并重新连接。",
+  "settings.connectionEndpointOpenSettings": "打开连接设置"
 }

@@ -38,6 +38,10 @@ export interface SettingsDrawerProps {
   /** The host's effective new-session default, shown when no explicit value is saved. */
   readonly permissionDefaultPreset?: string | undefined
   readonly onConfigureConnection: (mode: 'auto' | 'custom', endpoint?: string) => Promise<void>
+  /** Host-native reveal/edit of the configured external origin; never carries it. */
+  readonly onEditConnectionEndpoint?: () => Promise<boolean>
+  /** Open VS Code settings at the connection section, where the origin is visible. */
+  readonly onOpenConnectionSettings?: () => Promise<void>
   readonly dshUpdate?: DshUpdateSnapshot | undefined
   readonly dshUpdateProgress?: DshRuntimeUpdateProgress | undefined
   readonly onCheckDshUpdates?: (force?: boolean) => Promise<DshUpdateSnapshot | undefined>

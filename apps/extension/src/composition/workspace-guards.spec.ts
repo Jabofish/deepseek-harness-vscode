@@ -19,6 +19,7 @@ const routesAllowedWhileUntrusted = [
   'app.ready',
   'attachment.release',
   'connection.configure',
+  'connection.editEndpoint',
   'connection.retry',
   'diagnostics.show',
   'diagnostics.snapshot',

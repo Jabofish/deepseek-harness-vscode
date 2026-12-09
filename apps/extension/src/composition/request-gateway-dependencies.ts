@@ -62,6 +62,10 @@ export interface RequestGatewayDependencies {
     endpoint: string | undefined,
     signal?: AbortSignal,
   ) => Promise<unknown>
+  readonly editEndpoint: (
+    signal?: AbortSignal,
+    beforeCommit?: () => void,
+  ) => Promise<{ readonly changed: boolean }>
   readonly runtimeUseCases: RuntimeUseCases
   readonly runtimeLocator: DshRuntimeLocator
   readonly coordinator: DshConnectionCoordinator

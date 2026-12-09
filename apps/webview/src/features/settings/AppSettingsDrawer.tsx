@@ -132,6 +132,12 @@ export function AppSettingsDrawer({
       connected={state.backend.kind === 'connected'}
       connectedDshVersion={state.connectedDshVersion}
       onConfigureConnection={(mode, endpoint) => store.configureConnection(mode, endpoint)}
+      onEditConnectionEndpoint={() => store.editConnectionEndpoint()}
+      {...(store.openExtensionSettings === undefined
+        ? {}
+        : {
+            onOpenConnectionSettings: () => store.openExtensionSettings?.('connection') ?? Promise.resolve(),
+          })}
       dshUpdate={state.dshUpdate}
       dshUpdateProgress={state.dshUpdateProgress}
       onCheckDshUpdates={(force) => store.checkDshUpdates(force)}

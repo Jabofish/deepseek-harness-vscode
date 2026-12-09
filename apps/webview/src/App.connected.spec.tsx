@@ -297,6 +297,7 @@ function storeFor(state: AppState): AppStore {
     readDiagnostics: vi.fn().mockResolvedValue(undefined),
     showDiagnostics: vi.fn().mockResolvedValue(undefined),
     configureConnection: vi.fn().mockResolvedValue(undefined),
+    editConnectionEndpoint: vi.fn().mockResolvedValue(false),
     refreshSessions: vi.fn().mockResolvedValue(undefined),
     searchSessions: vi.fn().mockResolvedValue({ items: [] }),
     refreshCommands: vi.fn().mockResolvedValue(undefined),

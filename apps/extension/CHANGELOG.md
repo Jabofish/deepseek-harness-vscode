@@ -8,6 +8,7 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 ### Changes
 
+- The General settings connection card can reveal or edit the configured external address in a native VS Code input and open the connection section of VS Code settings. The address stays in the Extension Host, and applying custom mode with an empty field reuses it.
 - Restored sessions return to the active list when the Host confirms the archive change.
 - Add exact compatibility with DSH `0.2.3-alpha.3`, including Session V4 side-origin handling.
 - Update the bundled `ws` WebSocket dependency to 8.23.1 to close a denial-of-service advisory in the shipped graph.
@@ -17,6 +18,7 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 ### 更新内容
 
+- 常规设置的连接卡可通过 VS Code 原生输入框查看或编辑已配置的外部地址，并可直接打开 VS Code 设置中的连接部分。地址仍保存在 Extension Host 中；字段为空时应用自定义模式会复用该地址。
 - Host 确认取消归档后，会话重新出现在活动列表中。
 - 新增 DSH `0.2.3-alpha.3` 精确适配，支持 Session V4 的 `side` 来源字段。
 - 将内置 `ws` WebSocket 依赖升级到 8.23.1，修复已发布依赖图中的拒绝服务漏洞。

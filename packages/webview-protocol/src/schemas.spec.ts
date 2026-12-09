@@ -754,3 +754,19 @@ describe('editor surface request protocol', () => {
       expect(webviewRequestSchema.safeParse(rejected).success).toBe(false)
   })
 })
+
+describe('connection address edit Webview protocol', () => {
+  it('accepts only a payload-free edit request so the origin stays Host-side', () => {
+    expect(
+      webviewRequestSchema.safeParse({ type: 'connection.editEndpoint', requestId: 'address-edit-1' })
+        .success,
+    ).toBe(true)
+    expect(
+      webviewRequestSchema.safeParse({
+        type: 'connection.editEndpoint',
+        requestId: 'address-edit-2',
+        payload: { endpoint: 'https://private.example:443' },
+      }).success,
+    ).toBe(false)
+  })
+})

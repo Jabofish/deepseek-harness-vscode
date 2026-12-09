@@ -21,6 +21,9 @@ export const connectionRequestSchemas = [
     })
     .strict(),
   z.object({ type: z.literal('connection.retry'), ...requestBase }).strict(),
+  // The Host owns the configured origin and opens a native input for it, so
+  // this request deliberately carries no endpoint value.
+  z.object({ type: z.literal('connection.editEndpoint'), ...requestBase }).strict(),
   z
     .object({
       type: z.literal('connection.configure'),

@@ -73,6 +73,10 @@ describe('RPC diagnostic to Webview boundary', () => {
       protocolVersion: 1,
       message: { type: 'connection.configure', requestId: 'conn-url', payload: { mode: 'custom' } },
     })
+    await router.handle({
+      protocolVersion: 1,
+      message: { type: 'connection.editEndpoint', requestId: 'conn-edit' },
+    })
 
     expect(posted[0]).toMatchObject({
       type: 'response',
@@ -83,6 +87,14 @@ describe('RPC diagnostic to Webview boundary', () => {
       },
     })
     expect(posted[1]).toMatchObject({
+      type: 'response',
+      ok: false,
+      error: {
+        code: 'INVALID_ENDPOINT',
+        message: 'Enter a valid HTTP(S) DSH origin without path, query, or embedded credentials.',
+      },
+    })
+    expect(posted[2]).toMatchObject({
       type: 'response',
       ok: false,
       error: {

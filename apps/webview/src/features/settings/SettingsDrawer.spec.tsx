@@ -242,6 +242,129 @@ describe('SettingsDrawer', () => {
     await waitFor(() => expect(onConfigureConnection).toHaveBeenCalledWith('auto', undefined))
   })
 
+  it('reveals the configured external address through the Host instead of rendering it', async () => {
+    const onEditConnectionEndpoint = vi.fn().mockResolvedValue(true)
+    const onLoadSettings = vi.fn().mockResolvedValue({
+      ...settingsFixture(),
+      connection: { mode: 'custom', customEndpointConfigured: true },
+    })
+    renderDrawer({ onEditConnectionEndpoint, onLoadSettings })
+
+    await screen.findByRole('heading', { name: 'DSH connection' })
+    expect(screen.getByRole('radio', { name: /Custom connection/ })).toHaveProperty('checked', true)
+    expect(screen.getByText(/stays in the Extension Host/)).toBeDefined()
+    // The address is configured but deliberately absent from Webview state.
+    expect(screen.queryByDisplayValue(/https?:\/\//)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Show or edit address/ }))
+    await waitFor(() => expect(onEditConnectionEndpoint).toHaveBeenCalledTimes(1))
+    expect(await screen.findByText('Address updated and reconnected.')).toBeDefined()
+    await waitFor(() => expect(onLoadSettings).toHaveBeenCalledTimes(2))
+  })
+
+  it('applies custom mode with the Host-held address when the field is empty', async () => {
+    const onConfigureConnection = vi.fn().mockResolvedValue(undefined)
+    renderDrawer({
+      onConfigureConnection,
+      onLoadSettings: vi.fn().mockResolvedValue({
+        ...settingsFixture(),
+        connection: { mode: 'custom', customEndpointConfigured: true },
+      }),
+    })
+
+    await screen.findByRole('heading', { name: 'DSH connection' })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply and reconnect' }))
+    await waitFor(() => expect(onConfigureConnection).toHaveBeenCalledWith('custom', undefined))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('requires an address before applying custom mode when none is configured', async () => {
+    const onConfigureConnection = vi.fn()
+    renderDrawer({
+      onConfigureConnection,
+      onLoadSettings: vi.fn().mockResolvedValue({
+        ...settingsFixture(),
+        connection: { mode: 'auto', customEndpointConfigured: false },
+      }),
+    })
+
+    await screen.findByRole('heading', { name: 'DSH connection' })
+    fireEvent.click(screen.getByRole('radio', { name: /Custom connection/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply and reconnect' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('Enter a DSH service address first.')
+    expect(onConfigureConnection).not.toHaveBeenCalled()
+  })
+
+  it('opens the connection section of VS Code settings from the address row', async () => {
+    const onOpenConnectionSettings = vi.fn().mockResolvedValue(undefined)
+    renderDrawer({
+      onOpenConnectionSettings,
+      onLoadSettings: vi.fn().mockResolvedValue({
+        ...settingsFixture(),
+        connection: { mode: 'custom', customEndpointConfigured: true },
+      }),
+    })
+
+    await screen.findByRole('heading', { name: 'DSH connection' })
+    fireEvent.click(screen.getByRole('button', { name: 'Open connection settings' }))
+    await waitFor(() => expect(onOpenConnectionSettings).toHaveBeenCalledTimes(1))
+  })
+
+  it('disables Apply while the native address dialog is pending', async () => {
+    let resolveEdit: ((changed: boolean) => void) | undefined
+    const onEditConnectionEndpoint = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveEdit = resolve
+        }),
+    )
+    renderDrawer({
+      onEditConnectionEndpoint,
+      onLoadSettings: vi.fn().mockResolvedValue({
+        ...settingsFixture(),
+        connection: { mode: 'custom', customEndpointConfigured: true },
+      }),
+    })
+
+    await screen.findByRole('heading', { name: 'DSH connection' })
+    fireEvent.click(screen.getByRole('button', { name: /Show or edit address/ }))
+    expect(screen.getByRole('button', { name: 'Apply and reconnect' })).toHaveProperty('disabled', true)
+    resolveEdit?.(false)
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Apply and reconnect' })).toHaveProperty('disabled', false),
+    )
+  })
+
+  it('blocks the address editor while a connection change is applying', async () => {
+    let resolveApply: (() => void) | undefined
+    const onConfigureConnection = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveApply = resolve
+        }),
+    )
+    const onEditConnectionEndpoint = vi.fn().mockResolvedValue(false)
+    renderDrawer({
+      onConfigureConnection,
+      onEditConnectionEndpoint,
+      onLoadSettings: vi.fn().mockResolvedValue({
+        ...settingsFixture(),
+        connection: { mode: 'custom', customEndpointConfigured: true },
+      }),
+    })
+
+    await screen.findByRole('heading', { name: 'DSH connection' })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply and reconnect' }))
+    const reveal = screen.getByRole('button', { name: /Show or edit address/ })
+    expect(reveal).toHaveProperty('disabled', true)
+    fireEvent.click(reveal)
+    expect(onEditConnectionEndpoint).not.toHaveBeenCalled()
+    resolveApply?.()
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Show or edit address/ })).toHaveProperty('disabled', false),
+    )
+  })
+
   it('requires acknowledgement after cancelling and reopening full access', async () => {
     const onUpdateDshSetting = vi.fn().mockResolvedValue(undefined)
     renderDrawer({ onUpdateDshSetting })

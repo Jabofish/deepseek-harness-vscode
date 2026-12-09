@@ -360,18 +360,19 @@ export function createCompositionRoot(context: vscode.ExtensionContext): Composi
         if (state.kind === 'connected' && state.backend === backend.connection) publishState(state)
       },
     })
-  const { connect, reconnect, reconnectOnTransportChange, configureConnection } = createConnectionLifecycle({
-    context,
-    configuration,
-    coordinator,
-    currentWorkspaceFolders,
-    endpointLaunchUrls,
-    externalConnection,
-    attach,
-    publishState,
-    disposeAccountLifecycleHost,
-    detachSessionAdapters,
-  })
+  const { connect, reconnect, reconnectOnTransportChange, configureConnection, editEndpoint } =
+    createConnectionLifecycle({
+      context,
+      configuration,
+      coordinator,
+      currentWorkspaceFolders,
+      endpointLaunchUrls,
+      externalConnection,
+      attach,
+      publishState,
+      disposeAccountLifecycleHost,
+      detachSessionAdapters,
+    })
   const {
     featureContextOwner,
     currentFeatureSessionBinding,
@@ -439,6 +440,7 @@ export function createCompositionRoot(context: vscode.ExtensionContext): Composi
     connect,
     reconnect,
     configureConnection,
+    editEndpoint,
     runtimeUseCases,
     runtimeLocator,
     coordinator,

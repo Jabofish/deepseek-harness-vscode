@@ -111,6 +111,8 @@ On the Host side the Webview interface is the message router (`WebviewMessageRou
 
 Discovery runs **before** any start. An explicit endpoint or attach-port list restricts the targets; otherwise `auto` validates the last-known local endpoint first, then completes bounded discovery before launch. Every candidate is validated by the adapter Probe (a real protocol handshake) before attach; a candidate is never trusted on sight. Discovery is loopback-only for automatic modes, never scans arbitrary port ranges, and a recorded PID is a lookup hint only — never evidence of identity or ownership. A default port must not override the last-known endpoint.
 
+The external address is Host-owned configuration. The connection card reports only whether one is configured; **Show or edit address** asks the Host to open a native input pre-filled with the current origin, and **Open connection settings** reveals the same value in VS Code settings. Applying `custom` with an empty field reuses the configured origin instead of requiring a retype. The stored address never enters Webview state or messages, so the panel can neither display nor misrepresent the target the Host will actually use.
+
 Two ownership classes decide what "disconnect" means:
 
 | Ownership  | Meaning                                                     | On disconnect or deactivation                                              |
