@@ -87,7 +87,8 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
   let editorContextNavigation = 0
   let editorContextRelease: Promise<void> | undefined
   const editorContextCaptures = new Set<Promise<void>>()
-  let changesRefreshGeneration = 0
+  let changesRefresh:
+    { key: string; dirty: boolean; requestId: string | undefined; promise: Promise<void> } | undefined
   let tasksRefreshGeneration = 0
   let taskRefresh: { key: string; dirty: boolean; promise: Promise<void> } | undefined
   let checkpointsRefreshGeneration = 0
@@ -131,12 +132,22 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
         setState((current) => ({ ...current, editorContextLoading: false }))
     }
   }
+  const retireChangesRefresh = (): void => {
+    const targetRequestId = changesRefresh?.requestId
+    changesRefresh = undefined
+    if (targetRequestId !== undefined)
+      void client
+        .featureRequest({
+          type: 'feature.request.cancel',
+          requestId: requestId(),
+          payload: { targetRequestId },
+        })
+        .catch(() => undefined)
+  }
   const refreshChangesState = async (
     sessionId: string | undefined = readState().activeSessionId,
   ): Promise<void> => {
     if (typeof client.featureRequest !== 'function' || sessionId === undefined) return
-    // No folder is open for this session, so there is no workspace scope to
-    // read. Report it as nothing to show rather than as a failed refresh.
     const workspaceFolderId = sessionWorkspaceFolderId(sessionId)
     if (workspaceFolderId === undefined) {
       setState((current) =>
@@ -144,36 +155,57 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
       )
       return
     }
-    const generation = ++changesRefreshGeneration
-    setState((current) => ({ ...current, changesLoading: true }))
-    try {
-      const result = await client.featureRequest({
-        type: 'changes.list',
-        requestId: requestId(),
-        payload: { sessionId, workspaceFolderId, limit: 200 },
-      })
-      const changes = parseFeatureChangesResult(result)
-      if (changes !== undefined)
-        setState((current) =>
-          generation === changesRefreshGeneration && current.activeSessionId === sessionId
-            ? {
-                ...current,
-                changes,
-                changesRefreshFailed: (result as { refreshFailed?: boolean }).refreshFailed === true,
-              }
-            : current,
-        )
-      else throw new Error('Invalid Changes response')
-    } catch {
-      setState((current) =>
-        generation === changesRefreshGeneration && current.activeSessionId === sessionId
-          ? { ...current, changesRefreshFailed: true }
-          : current,
-      )
-    } finally {
-      if (generation === changesRefreshGeneration)
-        setState((current) => ({ ...current, changesLoading: false }))
+    const key = JSON.stringify([sessionId, workspaceFolderId])
+    if (changesRefresh?.key === key) {
+      changesRefresh.dirty = true
+      return changesRefresh.promise
     }
+    retireChangesRefresh()
+    const pending: NonNullable<typeof changesRefresh> = {
+      key,
+      dirty: false,
+      requestId: undefined,
+      // Register the refresh before sending a request that can publish changes.
+      promise: Promise.resolve()
+        .then(async () => {
+          while (changesRefresh === pending && readState().activeSessionId === sessionId) {
+            pending.dirty = false
+            pending.requestId = requestId()
+            try {
+              const result = await client.featureRequest<{ refreshFailed?: boolean }>({
+                type: 'changes.list',
+                requestId: pending.requestId,
+                payload: { sessionId, workspaceFolderId, limit: 200 },
+              })
+              const changes = parseFeatureChangesResult(result)
+              if (changes === undefined) throw new Error('Invalid Changes response')
+              setState((current) =>
+                changesRefresh === pending && current.activeSessionId === sessionId
+                  ? { ...current, changes, changesRefreshFailed: result.refreshFailed === true }
+                  : current,
+              )
+            } catch {
+              setState((current) =>
+                changesRefresh === pending && current.activeSessionId === sessionId
+                  ? { ...current, changesRefreshFailed: true }
+                  : current,
+              )
+            } finally {
+              pending.requestId = undefined
+            }
+            // One follow-up read is enough for all invalidations during the last scan.
+            if (!pending.dirty) break
+          }
+        })
+        .finally(() => {
+          if (changesRefresh !== pending) return
+          changesRefresh = undefined
+          setState((current) => ({ ...current, changesLoading: false }))
+        }),
+    }
+    changesRefresh = pending
+    setState((current) => ({ ...current, changesLoading: true }))
+    return pending.promise
   }
   const readTasksState = async (
     sessionId: string | undefined = readState().activeSessionId,
@@ -871,7 +903,7 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
     },
     retireForSessionSwitch: () => {
       editorContextRefreshGeneration += 1
-      changesRefreshGeneration += 1
+      retireChangesRefresh()
       tasksRefreshGeneration += 1
       taskRefresh = undefined
       checkpointsRefreshGeneration += 1

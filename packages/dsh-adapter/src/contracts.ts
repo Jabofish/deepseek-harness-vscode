@@ -157,6 +157,8 @@ export interface DshTransport {
   readonly promptRequestIdentity?: boolean
   /** Exact alpha/rc session-controller profile supports turn-aligned history pages. */
   readonly sessionHistoryTurnWindow?: boolean
+  /** An audited Session Controller supports passive history and projection reads. */
+  readonly sessionPassiveReads?: boolean
   request<TResponse>(method: string, params: unknown, signal?: AbortSignal): Promise<TResponse>
   /**
    * Call a pinned Typert Remote endpoint. The Loopback implementation

@@ -14,11 +14,19 @@ import { rc6Mapper } from '../src/versions/rc6/mapper.js'
 import { Rc6SettingsRepository } from '../src/repositories/settings-repository.js'
 import { Rc6ExportRepository, type ExportFileSystem } from '../src/repositories/export-repository.js'
 import {
+  rc225PassiveSessionPage,
+  rc225PassiveSessionProjections,
   rc225SearchRequestEvent,
   rc225SearchSessionSnapshot,
   rc225SettingsDescribe,
 } from './fixtures/rc225-contract.js'
-import { candidate, transportOptions } from './support/contract-harness.js'
+import {
+  bodyText,
+  candidate,
+  failureResponse,
+  transportOptions,
+  wrappedResponse,
+} from './support/contract-harness.js'
 import { ProbeFixtureTransport } from './support/probe-fixture.js'
 
 const tempRoots: string[] = []
@@ -66,6 +74,98 @@ describe('published rc225 consumed contracts', () => {
     expect(rc225Probe.closeCalls).toBe(1)
     expect(rc224Probe.closeCalls).toBe(0)
   })
+
+  it('reads an older page with its exclusive cursor and uses the passive model projection', async () => {
+    const calls: { path: string; request: unknown }[] = []
+    const fetch: typeof globalThis.fetch = (input, init) => {
+      const path = new URL(input instanceof Request ? input.url : input).pathname
+      const body = JSON.parse(bodyText(init)) as { payload: { args: { request?: unknown } } }
+      calls.push({ path, request: body.payload.args.request })
+      switch (path) {
+        case '/api/session/page':
+          return Promise.resolve(wrappedResponse(init, rc225PassiveSessionPage))
+        case '/api/session/modelCatalog':
+          return Promise.resolve(
+            wrappedResponse(init, {
+              default: { provider: 'deepseek', model: 'default-model' },
+              routableProviders: ['deepseek'],
+              groups: [],
+              failures: [],
+            }),
+          )
+        case '/api/session/projections':
+          return Promise.resolve(wrappedResponse(init, rc225PassiveSessionProjections))
+        default:
+          throw new Error('Unexpected RPC ' + path)
+      }
+    }
+    const target = candidate('0.2.2-rc.5').endpoint
+    const transport = new Rc225VersionAdapter(transportOptions(fetch)).createTransport(target)
+    try {
+      const page = await transport.request<{
+        result: { ok: boolean; value: { events: { event: { seq: number } }[]; hasMore: boolean } }
+      }>('session.history', {
+        sessionId: 'rc225-search-session',
+        beforeSeq: 3,
+        maxMessages: 50,
+      })
+      expect(page.result.ok).toBe(true)
+      expect(page.result.value.hasMore).toBe(false)
+      expect(page.result.value.events.map(({ event }) => event.seq)).toEqual([0, 1, 2])
+      await expect(
+        transport.request('session.models', {
+          sessionId: 'rc225-search-session',
+        }),
+      ).resolves.toMatchObject({
+        result: {
+          ok: true,
+          value: {
+            current: { provider: 'other-provider', model: 'saved-model', reasoningEffort: 'high' },
+            routable: false,
+          },
+        },
+      })
+      expect(calls).toEqual([
+        {
+          path: '/api/session/page',
+          request: {
+            address: { kind: 'session', sessionId: 'rc225-search-session' },
+            beforeSeq: 3,
+            maxMessages: 50,
+          },
+        },
+        { path: '/api/session/modelCatalog', request: undefined },
+        { path: '/api/session/projections', request: { sessionId: 'rc225-search-session' } },
+      ])
+    } finally {
+      await transport.close()
+    }
+  })
+
+  it.each([false, true])(
+    'surfaces passive history RPC failures and malformed replies (malformed %s)',
+    async (malformed) => {
+      const fetch: typeof globalThis.fetch = (_, init) =>
+        Promise.resolve(
+          malformed
+            ? wrappedResponse(init, { ...rc225PassiveSessionPage, records: false })
+            : failureResponse(init, 'session/not-found'),
+        )
+      const target = candidate('0.2.2-rc.5').endpoint
+      const transport = new Rc225VersionAdapter(transportOptions(fetch)).createTransport(target)
+      try {
+        await expect(
+          transport.request('session.history', {
+            sessionId: 'rc225-search-session',
+            maxMessages: 50,
+            rowsOnly: true,
+          }),
+        ).rejects.toMatchObject({ code: malformed ? 'PROTOCOL_ERROR' : 'BACKEND_UNREACHABLE' })
+      } finally {
+        await transport.close()
+      }
+    },
+  )
 
   it('validates web/deepseek-search-llm-request in V4 snapshots, redacts private fields, and omits it from Markdown export', async () => {
     expect(validAlpha171SessionSnapshot(rc225SearchSessionSnapshot, rc222SessionProfile)).toBe(true)

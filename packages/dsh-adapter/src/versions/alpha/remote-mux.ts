@@ -84,6 +84,8 @@ export interface AlphaLoopbackApiClientOptions {
   readonly presetWireVersion?: AlphaPresetWireVersion
   /** Alpha.2, rc.1, and rc.2 add the Session Controller turnWindow request field. */
   readonly sessionHistoryTurnWindow?: boolean
+  /** Exact profile supports passive pages with an omitted throughSeq and sequenced projections. */
+  readonly sessionPassiveReads?: boolean
   /** Exact newer hosts make follow passive unless activation is requested. */
   readonly activateSessionFollow?: boolean
   /**

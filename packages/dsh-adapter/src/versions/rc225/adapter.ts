@@ -1,4 +1,6 @@
+import type { BackendEndpoint } from '@dsh-vscode/domain'
 import type { VersionAdapterIdentity } from '../../adapter-base.js'
+import type { AlphaLoopbackApiClientOptions } from '../alpha/transport.js'
 import { Rc224VersionAdapter } from '../rc224/adapter.js'
 
 /**
@@ -15,5 +17,13 @@ export class Rc225VersionAdapter extends Rc224VersionAdapter {
     protocolVersion: 'rc225',
     compatibilityPriority: 420,
     fallback: false,
+  }
+
+  protected override createTransportOptions(endpoint: BackendEndpoint): AlphaLoopbackApiClientOptions {
+    return {
+      ...super.createTransportOptions(endpoint),
+      // Newer Alpha adapters inherit this class and retain their own history contract.
+      sessionPassiveReads: this.identity.protocolVersion === 'rc225',
+    }
   }
 }

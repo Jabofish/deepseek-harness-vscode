@@ -18,6 +18,7 @@ const host = vi.hoisted(() => {
     focusFails: false,
     deliveryFails: false,
     sessionGate: undefined as Promise<void> | undefined,
+    sessionSignal: undefined as AbortSignal | undefined,
     readyGate: undefined as Promise<void> | undefined,
     createGate: undefined as Promise<void> | undefined,
     createStarted: false,
@@ -169,6 +170,7 @@ function buildGateway(): Harness {
   host.focusFails = false
   host.deliveryFails = false
   host.sessionGate = undefined
+  host.sessionSignal = undefined
   host.readyGate = undefined
   host.createGate = undefined
   host.createStarted = false
@@ -275,11 +277,13 @@ function buildGateway(): Harness {
         return detail(host.reuseBlank ? (input.sessionId ?? 'created') : 'created')
       },
     },
-    requireCurrentWorkspaceSession: (sessionId: string) =>
-      Promise.resolve(host.sessionGate).then(() => {
+    requireCurrentWorkspaceSession: (sessionId: string, signal: AbortSignal) => {
+      host.sessionSignal = signal
+      return Promise.resolve(host.sessionGate).then(() => {
         if (rejected.has(sessionId)) throw new Error('the session is not owned by this workspace')
         return detail(sessionId)
-      }),
+      })
+    },
   } as never)
   const openSidebar = (): void => {
     let changed: (() => void) | undefined
@@ -726,6 +730,31 @@ describe('request gateway editor surface routes', () => {
       expect(harness.watchShown.at(-1)).toEqual({ surfaceId: latestSurfaceId, sessionId: 'session-3' })
     },
   )
+
+  it('cancels a superseded sidebar restore without replacing the new transcript', async () => {
+    const history = deferred()
+    host.sessionGate = history.promise
+    const delayed = harness.gateway.router.handle(
+      request('session.open', 'old-sidebar-history', { sessionId: 'session-1' }),
+      'sidebar',
+    )
+    const restoreSignal = host.sessionSignal
+    expect(restoreSignal?.aborted).toBe(false)
+    host.sessionGate = undefined
+    await harness.gateway.router.handle(
+      request('session.open', 'new-sidebar-history', { sessionId: 'session-2' }),
+      'sidebar',
+    )
+    expect(restoreSignal?.aborted).toBe(true)
+    history.resolve()
+    await delayed
+
+    expect(harness.sent.find((entry) => entry.requestId === 'old-sidebar-history')).toMatchObject({
+      ok: false,
+      error: { code: 'REQUEST_CANCELLED' },
+    })
+    expect(harness.transcript.forSurface('sidebar').activeSessionId()).toBe('session-2')
+  })
 
   it('does not install a delayed history read for the session an editor has replaced', async () => {
     await harness.gateway.router.handle(

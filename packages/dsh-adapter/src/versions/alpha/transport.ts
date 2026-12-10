@@ -100,10 +100,12 @@ export class AlphaLoopbackApiClient implements DshTransport {
   private isClosed = false
 
   public readonly sessionHistoryTurnWindow: boolean
+  public readonly sessionPassiveReads: boolean
 
   public constructor(private readonly options: AlphaLoopbackApiClientOptions) {
     assertValidEndpoint(options.endpoint)
     this.sessionHistoryTurnWindow = options.sessionHistoryTurnWindow === true
+    this.sessionPassiveReads = options.sessionPassiveReads === true
     this.remoteMux = new AlphaRemoteMux(options)
     this.legacyRpc = createAlphaLegacyRpc({
       options: this.options,

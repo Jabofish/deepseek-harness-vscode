@@ -64,6 +64,7 @@ describe('fork ownership without migration', () => {
 
 function scopeWith(overrides: {
   readonly archivedSessionIds?: readonly string[]
+  readonly listWithArchiveState?: DshBackend['workspaces']['listWithArchiveState']
   readonly get?: ReturnType<typeof vi.fn>
   readonly open?: ReturnType<typeof vi.fn>
   readonly interactionOwner?: string
@@ -71,6 +72,8 @@ function scopeWith(overrides: {
 }): {
   readonly scope: ReturnType<typeof createSessionScope>
   readonly get: ReturnType<typeof vi.fn>
+  readonly legacyArchiveRead: ReturnType<typeof vi.fn>
+  readonly listWorkspaces: ReturnType<typeof vi.fn>
   readonly gate: Promise<void>
   readonly release: () => void
 } {
@@ -81,27 +84,69 @@ function scopeWith(overrides: {
   const gate = new Promise<void>((resolve) => {
     resolveGate = resolve
   })
+  const legacyArchiveRead = vi.fn(() => Promise.resolve(overrides.archivedSessionIds ?? ['s1']))
+  const listWorkspaces = vi.fn(() => Promise.resolve([workspace]))
+  const backend = {
+    workspaces: {
+      listArchivedSessionIds: legacyArchiveRead,
+      listWithArchiveState: overrides.listWithArchiveState,
+    },
+    sessions: { get, open: overrides.open },
+    interactions: {
+      sessionForPermission: () => overrides.interactionOwner,
+      sessionForQuestion: overrides.questionOwner ?? (() => overrides.interactionOwner),
+    },
+    subagents: {},
+  }
   const scope = createSessionScope({
-    backendService: {
-      requireBackend: () => ({
-        workspaces: {
-          listArchivedSessionIds: () => Promise.resolve(overrides.archivedSessionIds ?? ['s1']),
-        },
-        sessions: { get, open: overrides.open },
-        interactions: {
-          sessionForPermission: () => overrides.interactionOwner,
-          sessionForQuestion: overrides.questionOwner ?? (() => overrides.interactionOwner),
-        },
-        subagents: {},
-      }),
-    } as never,
-    workspaceUseCases: { list: () => Promise.resolve([workspace]) } as never,
+    backendService: { requireBackend: () => backend } as never,
+    workspaceUseCases: { list: listWorkspaces } as never,
     temporaryWorkspaceManager: {} as never,
     currentWorkspaceFolders: () => [{ uri: { fsPath: '/project' } }] as never,
     currentWorkspaceFolder: () => ({ uri: { fsPath: '/project' } }) as never,
   })
-  return { scope, get, gate, release: () => resolveGate?.() }
+  return { scope, get, legacyArchiveRead, listWorkspaces, gate, release: () => resolveGate?.() }
 }
+
+describe('workspace snapshot on session open', () => {
+  it('uses one fresh snapshot per open and refuses an archived session before touching history', async () => {
+    const open = vi.fn(() => Promise.resolve({ id: 's1' }))
+    const listWithArchiveState = vi
+      .fn<NonNullable<DshBackend['workspaces']['listWithArchiveState']>>()
+      .mockResolvedValueOnce({ items: [workspace], archivedSessionIds: new Set() })
+      .mockResolvedValueOnce({ items: [workspace], archivedSessionIds: new Set(['s1']) })
+    const { scope, listWorkspaces, legacyArchiveRead } = scopeWith({ open, listWithArchiveState })
+    const signal = new AbortController().signal
+
+    await expect(
+      scope.requireCurrentWorkspaceSession('s1', signal, { refresh: 'open' }),
+    ).resolves.toMatchObject({ id: 's1' })
+    await expect(
+      scope.requireCurrentWorkspaceSession('s1', signal, { refresh: 'open' }),
+    ).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+      cause: { message: 'The requested session is archived.' },
+    })
+    expect(listWithArchiveState).toHaveBeenCalledTimes(2)
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(listWorkspaces).not.toHaveBeenCalled()
+    expect(legacyArchiveRead).not.toHaveBeenCalled()
+  })
+
+  it('rechecks archives when a workspace needs registration', async () => {
+    const open = vi.fn()
+    const listWithArchiveState = vi.fn(() =>
+      Promise.resolve({ items: [], archivedSessionIds: new Set<string>() }),
+    )
+    const { scope, legacyArchiveRead } = scopeWith({ open, listWithArchiveState, archivedSessionIds: ['s1'] })
+
+    await expect(
+      scope.requireCurrentWorkspaceSession('s1', new AbortController().signal, { refresh: 'open' }),
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+    expect(legacyArchiveRead).toHaveBeenCalledTimes(1)
+    expect(open).not.toHaveBeenCalled()
+  })
+})
 
 describe('session scope pending-load reuse', () => {
   it('reads uncached session details without opening the session or disturbing the shared baseline', async () => {

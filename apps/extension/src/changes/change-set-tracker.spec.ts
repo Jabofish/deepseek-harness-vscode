@@ -1,11 +1,14 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, type Mock } from 'vitest'
 import type {
   AsyncEventSource,
   BackendEvent,
   ChangeObservation,
   DshBackend,
   FeatureEventIdentity,
+  SessionHistoryEvent,
+  SessionHistoryPage,
   ToolCallView,
+  WorkspaceChangeSource,
 } from '@dsh-vscode/domain'
 import { rc6Mapper } from '@dsh-vscode/dsh-adapter/versions/rc6/mapper'
 
@@ -413,4 +416,145 @@ it('reports unavailable authoritative changes instead of a successful empty refr
   } finally {
     tracker.dispose()
   }
+})
+
+describe('Changes history refresh', () => {
+  function fixture(initialHead = 2): {
+    live: DshBackend
+    tracker: ChangeSetTracker
+    get: Mock
+    history: Mock<(sessionId: string, before: number | undefined) => Promise<SessionHistoryPage>>
+    summary: Mock<WorkspaceChangeSource['summary']>
+    next: () => void
+    refresh: (signal?: AbortSignal) => Promise<boolean>
+  } {
+    const announcement = (sequence: number): SessionHistoryEvent => ({
+      sequence,
+      time: '2026-12-07T00:00:00.000Z',
+      event: { type: 'unknown', name: 'workspace/changes', sessionId: 'session-1', sequence, payload: {} },
+    })
+    const page = (sequence: number, hasMore: boolean): SessionHistoryPage => ({
+      events: [announcement(sequence)],
+      hasMore,
+      beforeSequence: sequence,
+    })
+    let head = initialHead
+    const history = vi.fn((_sessionId: string, before: number | undefined) =>
+      Promise.resolve(before === undefined ? page(head, true) : page(before - 1, before > 2)),
+    )
+    const get = vi.fn()
+    const summary = vi.fn<WorkspaceChangeSource['summary']>((_sessionId, sequence) =>
+      Promise.resolve({
+        turn: sequence,
+        total: 1,
+        files: [{ path: 'file-' + sequence, additions: 1, deletions: 0, diffAvailable: true }],
+      }),
+    )
+    const live = {
+      ...backend(eventSource(), 1),
+      sessions: { get, history },
+      workspaceChanges: { summary },
+    } as unknown as DshBackend
+    const tracker = new ChangeSetTracker()
+    tracker.attach(live, () => 'workspace-1')
+    return {
+      live,
+      tracker,
+      get,
+      history,
+      summary,
+      next: () => {
+        head += 1
+      },
+      refresh: (signal?: AbortSignal) =>
+        tracker.refreshAuthoritative(live, 'session-1', 'workspace-1', signal, {}),
+    }
+  }
+
+  it('recovers old changes once and reads newly appended announcements on reopen', async () => {
+    const { tracker, refresh, history, summary, get, next } = fixture()
+    try {
+      await expect(refresh()).resolves.toBe(true)
+      expect(history.mock.calls.map((args) => args[1])).toEqual([undefined, 2])
+      expect(summary.mock.calls.map((args) => args[1])).toEqual([2, 1])
+      expect(get).not.toHaveBeenCalled()
+      const first = await tracker.list()
+      await tracker.markReviewed(first[0]!.changeId, 'viewed')
+
+      history.mockClear()
+      summary.mockClear()
+      await expect(refresh()).resolves.toBe(true)
+      expect(history.mock.calls.map((args) => args[1])).toEqual([undefined])
+      expect(summary).not.toHaveBeenCalled()
+
+      history.mockClear()
+      next()
+      next()
+      await expect(refresh()).resolves.toBe(true)
+      expect(history.mock.calls.map((args) => args[1])).toEqual([undefined, 4, 3])
+      expect(summary.mock.calls.map((args) => args[1])).toEqual([4, 3])
+      const changes = await tracker.list()
+      expect(changes.map((change) => change.relativePath).sort()).toEqual([
+        'file-1',
+        'file-2',
+        'file-3',
+        'file-4',
+      ])
+      expect(changes.find((change) => change.changeId === first[0]!.changeId)?.reviewState).toBe('viewed')
+    } finally {
+      tracker.dispose()
+    }
+  })
+
+  it('reuses an unchanged bounded window and rescans when the cut advances', async () => {
+    const { tracker, refresh, history, summary, next } = fixture(150)
+    try {
+      await expect(refresh()).resolves.toBe(true)
+      expect(history).toHaveBeenCalledTimes(100)
+      expect(summary).toHaveBeenCalledTimes(100)
+      const rows = await tracker.list()
+
+      history.mockClear()
+      summary.mockClear()
+      await expect(refresh()).resolves.toBe(true)
+      expect(history).toHaveBeenCalledTimes(1)
+      expect(summary).not.toHaveBeenCalled()
+      expect(await tracker.list()).toEqual(rows)
+
+      history.mockClear()
+      next()
+      await expect(refresh()).resolves.toBe(true)
+      expect(history).toHaveBeenCalledTimes(100)
+      expect(await tracker.list()).toContainEqual(expect.objectContaining({ relativePath: 'file-151' }))
+    } finally {
+      tracker.dispose()
+    }
+  })
+
+  it('retries incomplete scans and discards previous coverage on reconnect', async () => {
+    const { tracker, live, refresh, history, summary } = fixture()
+    try {
+      summary.mockRejectedValueOnce(new Error('summary temporarily unavailable'))
+      await expect(refresh()).resolves.toBe(false)
+
+      history.mockClear()
+      const control = new AbortController()
+      history.mockImplementationOnce(() => {
+        control.abort()
+        return Promise.resolve({ events: [], hasMore: false })
+      })
+      await expect(refresh(control.signal)).rejects.toBeDefined()
+
+      history.mockClear()
+      await expect(refresh()).resolves.toBe(true)
+      expect(history.mock.calls.map((args) => args[1])).toEqual([undefined, 2])
+
+      history.mockClear()
+      tracker.attach(live, () => 'workspace-1')
+      await expect(refresh()).resolves.toBe(true)
+      expect(history.mock.calls.map((args) => args[1])).toEqual([undefined, 2])
+    } finally {
+      tracker.dispose()
+    }
+  })
 })
