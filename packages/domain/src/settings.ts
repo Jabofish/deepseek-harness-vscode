@@ -1,6 +1,13 @@
 import type { AgentConfiguration, PermissionPreset } from './models.js'
 import type { ConnectionMode } from './runtime.js'
 
+export interface ConnectionConfigurationInput {
+  readonly mode: 'auto' | 'custom'
+  readonly endpoint?: string | undefined
+  /** Custom mode only. Empty selects detection; omitted preserves the saved value. */
+  readonly runtimeVersion?: string | undefined
+}
+
 export interface ConnectionSettings {
   readonly mode: ConnectionMode
   readonly serverUrl?: string
@@ -45,7 +52,7 @@ export interface ExtensionSettings {
 export interface ExtensionSettingsSummary {
   /** The installed VS Code extension version, sourced from its manifest. */
   readonly extensionVersion: string
-  readonly connection: Pick<ConnectionSettings, 'mode'> & {
+  readonly connection: Pick<ConnectionSettings, 'mode' | 'runtimeVersion'> & {
     /**
      * The user-configured external origin, normalized to an HTTP(S) origin.
      * It carries no path, query, credentials or launch token, and is never a

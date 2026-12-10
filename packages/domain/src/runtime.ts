@@ -136,3 +136,10 @@ export interface ManagedProcessHandle {
   readonly endpoint: BackendEndpoint
   readonly stop: (signal?: AbortSignal) => Promise<void>
 }
+
+const DSH_PACKAGE_VERSION_PATTERN =
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u
+
+export function isDshPackageVersion(value: string): boolean {
+  return DSH_PACKAGE_VERSION_PATTERN.test(value)
+}

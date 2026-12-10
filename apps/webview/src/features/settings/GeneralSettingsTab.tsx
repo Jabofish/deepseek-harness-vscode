@@ -53,6 +53,8 @@ interface GeneralSettingsTabProps {
   readonly setConnectionChoice: Dispatch<SetStateAction<'auto' | 'custom' | 'unchanged'>>
   readonly connectionEndpoint: string
   readonly setConnectionEndpoint: Dispatch<SetStateAction<string>>
+  readonly connectionRuntimeVersion: string
+  readonly setConnectionRuntimeVersion: Dispatch<SetStateAction<string>>
   readonly connectionBusy: boolean
   readonly connectionError: string | undefined
   readonly setConnectionError: Dispatch<SetStateAction<string | undefined>>
@@ -98,6 +100,8 @@ export function GeneralSettingsTab(input: GeneralSettingsTabProps): ReactElement
     setConnectionChoice,
     connectionEndpoint,
     setConnectionEndpoint,
+    connectionRuntimeVersion,
+    setConnectionRuntimeVersion,
     connectionBusy,
     connectionError,
     setConnectionError,
@@ -288,20 +292,41 @@ export function GeneralSettingsTab(input: GeneralSettingsTabProps): ReactElement
                   </label>
                 </div>
                 {connectionChoice === 'custom' ? (
-                  <label className="dsh-settings__connection-endpoint">
-                    <span>{t('settings.connectionEndpoint')}</span>
-                    <input
-                      type="text"
-                      inputMode="url"
-                      value={connectionEndpoint}
-                      placeholder={t('settings.connectionEndpointPlaceholder')}
-                      onChange={(event) => {
-                        setConnectionEndpoint(event.target.value)
-                        setConnectionError(undefined)
-                        setConnectionNotice(undefined)
-                      }}
-                    />
-                  </label>
+                  <>
+                    <label className="dsh-settings__connection-endpoint">
+                      <span>{t('settings.connectionEndpoint')}</span>
+                      <input
+                        type="text"
+                        inputMode="url"
+                        value={connectionEndpoint}
+                        placeholder={t('settings.connectionEndpointPlaceholder')}
+                        onChange={(event) => {
+                          setConnectionEndpoint(event.target.value)
+                          setConnectionError(undefined)
+                          setConnectionNotice(undefined)
+                        }}
+                      />
+                    </label>
+                    <label className="dsh-settings__connection-endpoint">
+                      <span>{t('settings.connectionRuntimeVersion')}</span>
+                      <input
+                        type="text"
+                        name="dsh-connection-runtime-version"
+                        value={connectionRuntimeVersion}
+                        maxLength={128}
+                        spellCheck={false}
+                        aria-describedby="dsh-connection-runtime-version-hint"
+                        onChange={(event) => {
+                          setConnectionRuntimeVersion(event.target.value)
+                          setConnectionError(undefined)
+                          setConnectionNotice(undefined)
+                        }}
+                      />
+                    </label>
+                    <small id="dsh-connection-runtime-version-hint">
+                      {t('settings.connectionRuntimeVersionHint')}
+                    </small>
+                  </>
                 ) : null}
                 {connectionChoice === 'unchanged' ? (
                   <p className="dsh-settings__connection-notice">{t('settings.connectionUnchangedHint')}</p>

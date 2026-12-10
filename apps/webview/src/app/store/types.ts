@@ -22,6 +22,7 @@ import type {
   CheckpointConflictPolicy,
   CheckpointPreview,
   CheckpointSummary,
+  ConnectionConfigurationInput,
   ConnectionPhase,
   ConnectionLogEntry,
   CustomProviderCreateResult,
@@ -446,7 +447,7 @@ export interface AppActions {
   openLink(href: string): Promise<void>
   showInFolder(href: string): Promise<void>
   runtimeAction(action: 'install' | 'select' | 'copy-command' | 'open-docs' | 'show-output'): Promise<void>
-  configureConnection(mode: 'auto' | 'custom', endpoint?: string): Promise<void>
+  configureConnection(input: ConnectionConfigurationInput): Promise<void>
   checkDshUpdates(force?: boolean): Promise<DshUpdateSnapshot | undefined>
   installDshVersion(version: string): Promise<DshUpdateSnapshot | undefined>
   readSettings(): Promise<ExtensionSettingsSummary | undefined>

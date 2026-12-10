@@ -1069,11 +1069,11 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
       client
         .request<unknown>({ type: 'runtime.action', requestId: requestId(), payload: { action } })
         .then(() => undefined),
-    configureConnection: async (mode, endpoint) => {
+    configureConnection: async (payload) => {
       await client.request<unknown>({
         type: 'connection.configure',
         requestId: requestId(),
-        payload: { mode, ...(endpoint === undefined ? {} : { endpoint }) },
+        payload,
       })
     },
     checkDshUpdates,

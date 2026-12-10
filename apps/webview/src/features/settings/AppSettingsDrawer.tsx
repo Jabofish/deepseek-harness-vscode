@@ -131,7 +131,7 @@ export function AppSettingsDrawer({
       onOpenChange={(open) => store.setDrawer(open ? 'settings' : undefined)}
       connected={state.backend.kind === 'connected'}
       connectedDshVersion={state.connectedDshVersion}
-      onConfigureConnection={(mode, endpoint) => store.configureConnection(mode, endpoint)}
+      onConfigureConnection={(input) => store.configureConnection(input)}
       dshUpdate={state.dshUpdate}
       dshUpdateProgress={state.dshUpdateProgress}
       onCheckDshUpdates={(force) => store.checkDshUpdates(force)}

@@ -7,6 +7,8 @@ vi.mock('vscode', () => ({
     getConfiguration: () => ({
       update: async (key: string, value: unknown): Promise<void> => {
         if (key === 'connection.serverUrl') harness.configuration.connection.serverUrl = String(value)
+        if (key === 'connection.runtimeVersion')
+          harness.configuration.connection.runtimeVersion = String(value)
         if (key === 'connection.mode') harness.configuration.connection.mode = value as 'auto' | 'custom'
         // VS Code fires the transport-change listener once per committed
         // write; the extension subscribes to it through
@@ -24,7 +26,7 @@ vi.mock('vscode', () => ({
 const harness = vi.hoisted(() => {
   const state = {
     configuration: {
-      connection: { mode: 'auto' as 'auto' | 'custom', serverUrl: '' },
+      connection: { mode: 'auto' as 'auto' | 'custom', serverUrl: '', runtimeVersion: '' },
       runtime: { autoStart: false },
     },
     connects: [] as Array<{
@@ -99,6 +101,7 @@ describe('connection.configure reconnect', () => {
     harness.transportListeners.length = 0
     harness.configuration.connection.mode = 'auto'
     harness.configuration.connection.serverUrl = ''
+    harness.configuration.connection.runtimeVersion = ''
     harness.afterWrite = undefined
     harness.configuration.runtime.autoStart = false
   })
@@ -111,7 +114,11 @@ describe('connection.configure reconnect', () => {
     await development.connect()
     expect(harness.connects.at(-1)).toMatchObject({ mode: 'new-isolated', autoStart: true })
     expect(harness.connects.at(-1)?.endpoint).toBeUndefined()
-    expect(harness.configuration.connection).toEqual({ mode: 'custom', serverUrl: 'http://127.0.0.1:3080' })
+    expect(harness.configuration.connection).toEqual({
+      mode: 'custom',
+      serverUrl: 'http://127.0.0.1:3080',
+      runtimeVersion: '',
+    })
     const production = lifecycle()
     await production.connect()
     expect(harness.connects.at(-1)).toMatchObject({ mode: 'custom', endpoint: { port: 3080 } })
@@ -129,6 +136,7 @@ describe('connection.configure reconnect', () => {
     harness.transportListeners.length = 0
     harness.configuration.connection.mode = 'auto'
     harness.configuration.connection.serverUrl = ''
+    harness.configuration.connection.runtimeVersion = ''
     const lifecycle = createConnectionLifecycle({
       context: { workspaceState: { update: () => Promise.resolve(undefined) } },
       configuration: { read: () => harness.configuration },
@@ -157,7 +165,11 @@ describe('connection.configure reconnect', () => {
     } as never)
     harness.transportListeners.push((signal) => lifecycle.reconnectOnTransportChange(signal))
 
-    await lifecycle.configureConnection('custom', 'http://127.0.0.1:3080')
+    await lifecycle.configureConnection({
+      mode: 'custom',
+      endpoint: 'http://127.0.0.1:3080',
+      runtimeVersion: '0.2.3-alpha.4',
+    })
 
     expect(harness.connects).toEqual([
       {
@@ -165,6 +177,7 @@ describe('connection.configure reconnect', () => {
         endpoint: { host: '127.0.0.1', port: 3080, baseUrl: 'http://127.0.0.1:3080' },
         autoStart: false,
         credentialRevision: 0,
+        runtimeVersion: '0.2.3-alpha.4',
       },
     ])
   })
@@ -175,21 +188,42 @@ describe('connection.configure reconnect', () => {
       return Promise.reject(new Error('Settings write failed'))
     }
     const subject = lifecycle()
-    await expect(subject.configureConnection('custom', 'http://127.0.0.1:3080')).rejects.toThrow(
-      'Settings write failed',
-    )
-    await subject.configureConnection('auto', undefined)
+    await expect(
+      subject.configureConnection({ mode: 'custom', endpoint: 'http://127.0.0.1:3080' }),
+    ).rejects.toThrow('Settings write failed')
+    await subject.configureConnection({ mode: 'auto' })
     await subject.reconnectOnTransportChange()
     expect(harness.connects.map((request) => request.mode)).toEqual(['auto', 'auto'])
+  })
+
+  it('preserves an omitted version, clears a blank one, and rejects a version range before writing', async () => {
+    const subject = lifecycle()
+    const connection = { mode: 'custom', endpoint: 'http://127.0.0.1:3080' } as const
+    harness.configuration.connection.runtimeVersion = '0.2.3-alpha.4'
+    await subject.configureConnection(connection)
+    expect(harness.connects.at(-1)).toMatchObject({ runtimeVersion: '0.2.3-alpha.4' })
+
+    await expect(
+      subject.configureConnection({ ...connection, runtimeVersion: '^0.2.3' }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_CONFIGURATION',
+    })
+    expect(harness.configuration.connection.runtimeVersion).toBe('0.2.3-alpha.4')
+    expect(harness.connects).toHaveLength(1)
+
+    await subject.configureConnection({ ...connection, runtimeVersion: '' })
+    expect(harness.configuration.connection.runtimeVersion).toBe('')
+    expect(harness.connects).toHaveLength(2)
+    expect(harness.connects.at(-1)).not.toHaveProperty('runtimeVersion')
   })
 
   it('does not write settings for an already-cancelled submission', async () => {
     const signal = AbortSignal.abort(new Error('Cancelled'))
     const subject = lifecycle()
-    await expect(subject.configureConnection('custom', 'http://127.0.0.1:3080', signal)).rejects.toThrow(
-      'Cancelled',
-    )
-    expect(harness.configuration.connection).toEqual({ mode: 'auto', serverUrl: '' })
+    await expect(
+      subject.configureConnection({ mode: 'custom', endpoint: 'http://127.0.0.1:3080' }, signal),
+    ).rejects.toThrow('Cancelled')
+    expect(harness.configuration.connection).toEqual({ mode: 'auto', serverUrl: '', runtimeVersion: '' })
     expect(harness.connects).toEqual([])
   })
 })

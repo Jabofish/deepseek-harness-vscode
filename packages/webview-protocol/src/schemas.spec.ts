@@ -7,6 +7,24 @@ import {
 } from './schemas.js'
 import { featureRequestSchema, featureResponseSchema } from './feature-schemas.js'
 
+describe('connection configuration', () => {
+  it.each([
+    ['0.2.3-alpha.4', true],
+    ['', true],
+    ['^0.2.3', false],
+    ['latest', false],
+    ['0.2.3+' + 'a'.repeat(128), false],
+  ])('validates runtime version %s', (runtimeVersion, valid) => {
+    expect(
+      webviewRequestSchema.safeParse({
+        type: 'connection.configure',
+        requestId: 'configure',
+        payload: { mode: 'custom', endpoint: 'http://127.0.0.1:3080', runtimeVersion },
+      }).success,
+    ).toBe(valid)
+  })
+})
+
 describe('change review requests', () => {
   it('accepts every review state, including resetting a mark to unreviewed', () => {
     for (const reviewState of ['unreviewed', 'viewed', 'accepted', 'rejected', 'needs-attention'])

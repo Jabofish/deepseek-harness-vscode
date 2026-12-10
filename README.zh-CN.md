@@ -109,7 +109,7 @@ DSH 进程重启后，尚未回答的阻塞式问题以只读卡片的形式留�
 ## 连接外部实例
 
 1. 选择 `custom`，将 `dsh.connection.serverUrl` 设为服务端 HTTP(S) 地址，不带路径、查询参数或凭据。
-2. 将 `dsh.connection.runtimeVersion` 设为服务端实际运行的受支持精确版本。
+2. 在 **JaboDSH 设置 → 常规 → 连接** 中填写服务端实际运行的受支持 **DSH 协议版本**。可以自动检测时留空。
 3. 执行 **JaboDSH: Authorize External Connection**，在原生密码框输入启动 token；无需认证的实例可留空，然后连接。
 
 HTTPS 要求可信证书。远程 HTTP 必须确认明文传输，DNS 地址变化后需重新授权。服务端也需接受配置的主机地址；支持时可用 DSH 的 `--trusted-host host:port` 允许代理地址。远程连接不授予本地工作区文件或本地检查器访问权限。

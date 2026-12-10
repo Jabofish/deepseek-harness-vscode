@@ -3,6 +3,7 @@ import type {
   AgentPresetDocument,
   AgentPresetLocation,
   AgentPresetRoster,
+  ConnectionConfigurationInput,
   CustomProviderCreateResult,
   CustomProviderDraft,
   DshRuntimeUpdateProgress,
@@ -37,7 +38,7 @@ export interface SettingsDrawerProps {
   readonly permissionDefaultOptions?: readonly string[] | undefined
   /** The host's effective new-session default, shown when no explicit value is saved. */
   readonly permissionDefaultPreset?: string | undefined
-  readonly onConfigureConnection: (mode: 'auto' | 'custom', endpoint?: string) => Promise<void>
+  readonly onConfigureConnection: (input: ConnectionConfigurationInput) => Promise<void>
   readonly dshUpdate?: DshUpdateSnapshot | undefined
   readonly dshUpdateProgress?: DshRuntimeUpdateProgress | undefined
   readonly onCheckDshUpdates?: (force?: boolean) => Promise<DshUpdateSnapshot | undefined>

@@ -239,7 +239,7 @@ describe('SettingsDrawer', () => {
     fireEvent.click(automatic)
     expect(screen.getByRole('button', { name: 'Apply and reconnect' })).toHaveProperty('disabled', false)
     fireEvent.click(screen.getByRole('button', { name: 'Apply and reconnect' }))
-    await waitFor(() => expect(onConfigureConnection).toHaveBeenCalledWith('auto', undefined))
+    await waitFor(() => expect(onConfigureConnection).toHaveBeenCalledWith({ mode: 'auto' }))
   })
 
   it('shows the configured external address by default and applies it without retyping', async () => {
@@ -257,7 +257,44 @@ describe('SettingsDrawer', () => {
     expect(address.value).toBe('https://dsh.example:443')
     fireEvent.click(screen.getByRole('button', { name: 'Apply and reconnect' }))
     await waitFor(() =>
-      expect(onConfigureConnection).toHaveBeenCalledWith('custom', 'https://dsh.example:443'),
+      expect(onConfigureConnection).toHaveBeenCalledWith({
+        mode: 'custom',
+        endpoint: 'https://dsh.example:443',
+        runtimeVersion: '',
+      }),
+    )
+  })
+
+  it('prefills the saved protocol version, rejects ranges and clears it for detection', async () => {
+    const onConfigureConnection = vi.fn().mockResolvedValue(undefined)
+    renderDrawer({
+      onConfigureConnection,
+      onLoadSettings: vi.fn().mockResolvedValue({
+        ...settingsFixture(),
+        connection: {
+          mode: 'custom',
+          configuredEndpoint: 'https://dsh.example:443',
+          runtimeVersion: '0.2.3-alpha.4',
+        },
+      }),
+    })
+
+    const version = await screen.findByRole<HTMLInputElement>('textbox', { name: 'DSH protocol version' })
+    const apply = screen.getByRole('button', { name: 'Apply and reconnect' })
+    expect(version.value).toBe('0.2.3-alpha.4')
+    fireEvent.change(version, { target: { value: '^0.2.3' } })
+    fireEvent.click(apply)
+    expect((await screen.findByRole('alert')).textContent).toContain('Enter an exact DSH version')
+    expect(onConfigureConnection).not.toHaveBeenCalled()
+
+    fireEvent.change(version, { target: { value: '' } })
+    fireEvent.click(apply)
+    await waitFor(() =>
+      expect(onConfigureConnection).toHaveBeenCalledWith({
+        mode: 'custom',
+        endpoint: 'https://dsh.example:443',
+        runtimeVersion: '',
+      }),
     )
   })
 

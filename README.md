@@ -109,7 +109,7 @@ On Windows, the installer verifies the new CLI in a separate directory before sw
 ## Connect to an external instance
 
 1. Select `custom` mode and set `dsh.connection.serverUrl` to the server's HTTP(S) origin, with no path, query, or embedded credentials.
-2. Set `dsh.connection.runtimeVersion` to the server's exact supported version.
+2. In **JaboDSH Settings → General → Connection**, enter the server’s exact supported **DSH protocol version**. Leave it blank if the runtime can be detected automatically.
 3. Run **JaboDSH: Authorize External Connection** and enter its launch token in the native password prompt. Leave it empty for an anonymous instance, then connect.
 
 HTTPS requires a trusted certificate. Remote HTTP requires confirmation of plaintext transport and renewed authorization after DNS address changes. The server must accept the configured host; where supported, use DSH's `--trusted-host host:port` for a proxy. Remote connections do not grant access to local workspace files or the local inspector.

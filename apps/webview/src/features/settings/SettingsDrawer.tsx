@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
-import type { ExtensionSettingsSummary, ModelDescriptor } from '@dsh-vscode/domain'
+import { isDshPackageVersion, type ExtensionSettingsSummary, type ModelDescriptor } from '@dsh-vscode/domain'
 import { dshUiPreferences as readDshUiPreferences, isThemePreference } from '../../app/ui-preferences.js'
 import { ModalWrapper } from '../../components/common/PopoverCard.js'
 import { useDismissibleLayer } from '../../components/common/useDismissibleLayer.js'
@@ -104,6 +104,7 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
   const [removingProviderId, setRemovingProviderId] = useState<string | undefined>(undefined)
   const [connectionChoice, setConnectionChoice] = useState<ConnectionChoice>('unchanged')
   const [connectionEndpoint, setConnectionEndpoint] = useState('')
+  const [connectionRuntimeVersion, setConnectionRuntimeVersion] = useState('')
   const [connectionBusy, setConnectionBusy] = useState(false)
   const [connectionError, setConnectionError] = useState<string | undefined>(undefined)
   const [connectionNotice, setConnectionNotice] = useState<string | undefined>(undefined)
@@ -185,6 +186,7 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
               : 'unchanged',
           )
           setConnectionEndpoint(value.connection.configuredEndpoint ?? '')
+          setConnectionRuntimeVersion(value.connection.runtimeVersion ?? '')
           setConnectionError(undefined)
           setConnectionNotice(undefined)
         }
@@ -352,8 +354,14 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
   const applyConnection = useStableCallback((): void => {
     if (connectionBusy || connectionChoice === 'unchanged') return
     const endpoint = connectionEndpoint.trim()
+    const runtimeVersion = connectionRuntimeVersion.trim()
     if (connectionChoice === 'custom' && endpoint === '') {
       setConnectionError(t('settings.connectionEndpointRequired'))
+      setConnectionNotice(undefined)
+      return
+    }
+    if (connectionChoice === 'custom' && runtimeVersion !== '' && !isDshPackageVersion(runtimeVersion)) {
+      setConnectionError(t('settings.connectionRuntimeVersionInvalid'))
       setConnectionNotice(undefined)
       return
     }
@@ -362,13 +370,18 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
     setConnectionNotice(undefined)
     const epoch = openEpochRef.current
     void props
-      .onConfigureConnection(connectionChoice, connectionChoice === 'custom' ? endpoint : undefined)
+      .onConfigureConnection(
+        connectionChoice === 'custom'
+          ? { mode: connectionChoice, endpoint, runtimeVersion }
+          : { mode: connectionChoice },
+      )
       .then(async () => {
         const value = await onLoadSettings().catch(() => undefined)
         if (openEpochRef.current !== epoch) return
         if (value !== undefined) {
           setSettingsState({ value })
           setConnectionEndpoint(value.connection.configuredEndpoint ?? '')
+          setConnectionRuntimeVersion(value.connection.runtimeVersion ?? '')
         }
         setConnectionNotice(t('settings.connectionApplied'))
       })
@@ -552,6 +565,8 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
     setConnectionChoice,
     connectionEndpoint,
     setConnectionEndpoint,
+    connectionRuntimeVersion,
+    setConnectionRuntimeVersion,
     connectionBusy,
     connectionError,
     setConnectionError,

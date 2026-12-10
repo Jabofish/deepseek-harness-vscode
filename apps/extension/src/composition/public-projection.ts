@@ -2,6 +2,7 @@ import type * as vscode from 'vscode'
 import path from 'node:path'
 import {
   parseServerOrigin,
+  isDshPackageVersion,
   type BackendState,
   type ConnectionLogEntry,
   type DiagnosticsSnapshot,
@@ -119,6 +120,11 @@ export function publicExtensionSettings(
     extensionVersion,
     connection: {
       mode: connection.mode,
+      ...(connection.runtimeVersion !== undefined &&
+      connection.runtimeVersion.length <= 128 &&
+      isDshPackageVersion(connection.runtimeVersion)
+        ? { runtimeVersion: connection.runtimeVersion }
+        : {}),
       // Only extensionSettings.read sends this dedicated projection.
       ...(configuredEndpoint === undefined || configuredEndpoint.length > 512 ? {} : { configuredEndpoint }),
     },
