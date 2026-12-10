@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { FeatureHostEvent, FeatureRequest, HostMessage } from '@dsh-vscode/webview-protocol'
 import type { ProtocolClient } from './protocol-client.js'
 import {
@@ -13,6 +13,7 @@ const WORKSPACE_FOLDER_ID = 'folder-change-open'
 
 interface RecordedFeatureRequest {
   readonly type: string
+  readonly requestId: string
   readonly payload: unknown
 }
 
@@ -20,6 +21,7 @@ class RecordingClient {
   public emptyChanges = false
   public refreshFailed = false
   public requestFails = false
+  public changesGate: Promise<void> | undefined
   public firstChangeLocations:
     readonly { readonly relativePath: string; readonly line?: number }[] | undefined
   private readonly featureListeners = new Set<(message: FeatureHostEvent) => void>()
@@ -40,9 +42,12 @@ class RecordingClient {
   public featureRequest<T>(request: FeatureRequest): Promise<T> {
     this.featureRequests.push({
       type: request.type,
+      requestId: request.requestId,
       payload: 'payload' in request ? request.payload : undefined,
     })
     if (request.type === 'changes.list' && this.requestFails) return Promise.reject(new Error('Offline'))
+    if (request.type === 'changes.list')
+      return Promise.resolve(this.changesGate).then(() => this.featureResponse(request) as T)
     return Promise.resolve(this.featureResponse(request) as T)
   }
 
@@ -211,3 +216,55 @@ it.each(['fallback', 'request'] as const)(
     }
   },
 )
+
+it('coalesces overlapping Changes reads and requests a single fresh list afterwards', async () => {
+  const { client, store } = await openFixture()
+  let release!: () => void
+  client.changesGate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const count = (): number => client.featureRequests.filter((entry) => entry.type === 'changes.list').length
+  const initial = count()
+  try {
+    const first = store.refreshChanges(SESSION_ID)
+    await vi.waitFor(() => expect(count()).toBe(initial + 1))
+    const concurrent = [store.refreshChanges(SESSION_ID), store.refreshChanges(SESSION_ID)]
+    expect(count()).toBe(initial + 1)
+    release()
+    await Promise.all([first, ...concurrent])
+    expect(count()).toBe(initial + 2)
+    expect(store.changes).toHaveLength(2)
+    expect(store.changesLoading).toBe(false)
+  } finally {
+    release()
+    store.dispose()
+  }
+})
+
+it('cancels an in-flight Changes request when reopening a session', async () => {
+  const { client, store } = await openFixture()
+  let release!: () => void
+  client.changesGate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  try {
+    const oldRefresh = store.refreshChanges(SESSION_ID)
+    await Promise.resolve()
+    const oldRequest = client.featureRequests.filter((entry) => entry.type === 'changes.list').at(-1)
+    expect(oldRequest).toBeDefined()
+    await store.openSession(SESSION_ID)
+    expect(client.featureRequests).toContainEqual(
+      expect.objectContaining({
+        type: 'feature.request.cancel',
+        payload: { targetRequestId: oldRequest?.requestId },
+      }),
+    )
+    release()
+    await oldRefresh
+    await store.refreshChanges(SESSION_ID)
+    expect(store.changes).toHaveLength(2)
+  } finally {
+    release()
+    store.dispose()
+  }
+})

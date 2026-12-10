@@ -209,6 +209,8 @@ rc.3 到 rc.4 的源码核对确认，消费的 Gateway/Connection、typed Remot
 
 `0.2.2-rc.5` 固定到 [tag `dsh-v0.2.2-rc.5`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.2.2-rc.5)，提交 `9c2670d3bce5275e0d1610272958121af87787bb`。独立 `rc225` Adapter 继承经核对的 rc.4 wire，只接纳这一精确版本，不参与未知版本回退。Node 要求为 **>=24.9.0**。引导安装默认使用此版本。
 
+对 rc.5，Adapter 使用 `session/page` 的排他 `beforeSeq` 游标直接读取旧历史，「变更」也使用被动分页。模型路由读取 `session/projections` 的带序号结果，遇到缺失结果或仅供迁移的提示时改用 `session/follow`。打开会话先读取权威历史快照，随后启动实时订阅或恢复其基线。
+
 rc.4 到 rc.5 的源码核对确认，消费的 Gateway/Connection、typed Remote、Session V4 codec/历史/控制流、Workspace、Job、Schedule、Account、提问、子代理/Team、Plugin Manager、Settings 和 CLI 启动契约保持不变。上游移除了基础组合中固定的 `web.searchProvider`。显式设置或环境变量优先。缺省时，`deepseek-official` 和 `deepseek-account` 模型路由优先选择 `deepseek-official` 搜索，其他情况优先选择 `deepseek-search-api`。首选提供方不可用时，DSH 要求只有一个可用提供方。`web-search-deepseek` 现支持条目内嵌摘要。Messages 搜索沿用已有的 `web/deepseek-search-llm-request` 会话事件。继承的 Session profile 可以读取该记录，实时投影脱敏 `endpoint` 与 `body`，Markdown 导出跳过该行，JSON/ZIP 导出保留原始日志记录。`settings.describe` 将缺省的 `web.searchProvider` 显示为未覆写，支持实时 `set`/`unset` 往返。
 
 脱敏 rc225 fixture 与测试覆盖精确准入、相邻版本拒绝、V4 `web/deepseek-search-llm-request` 校验/脱敏/导出及 `web` 设置写入与清除恢复。隔离的官方 npm `0.2.2-rc.5` 覆盖受管连接、缺省 `web.searchProvider` 读取及 `set`/`unset` 往返、工作区/空白会话复用、计费、官方插件目录、导入与 ZIP 导出、受限工具图片和原生 Schedule 投递（均不发出模型请求）。Windows 上的 VS Code 1.147.0 已验证使用空的 npm 全局前缀引导安装、连接及重连。真实模型触发的网页搜索、已认证 OAuth/通知及人工可访问性验收仍未完成，相关能力保持 `PARTIAL`。

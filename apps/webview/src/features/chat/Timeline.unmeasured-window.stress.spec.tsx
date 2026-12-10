@@ -103,11 +103,26 @@ describe('Timeline unmeasured window', { tags: ['stress'] }, () => {
       const rows = Array.from(view.container.querySelectorAll<HTMLElement>('.dsh-timeline__row'))
       // No viewport rect in jsdom, so this is the fallback frame: the newest
       // rows, each still indexed against the whole conversation.
-      expect(rows).toHaveLength(DEFAULT_UNMEASURED_ROW_WINDOW)
-      expect(rows[0]?.dataset.index).toBe(String(nodes.length - DEFAULT_UNMEASURED_ROW_WINDOW))
+      expect(rows.length).toBeGreaterThan(0)
+      expect(rows.length).toBeLessThanOrEqual(DEFAULT_UNMEASURED_ROW_WINDOW)
+      expect(rows[0]?.dataset.index).toBe(String(nodes.length - rows.length))
       expect(rows[rows.length - 1]?.dataset.index).toBe(String(nodes.length - 1))
       expect(rows[rows.length - 1]?.dataset.nodeId).toBe(nodes[nodes.length - 1]?.id)
       expect(view.container.textContent).toContain('Answer 499')
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('mounts fewer offscreen rows when the newest replies already fill the viewport', () => {
+    const nodes = sessionNodes(100).map((node): TimelineNode =>
+      node.kind === 'assistant-message' ? { ...node, markdown: 'Long reply. '.repeat(1500) } : node,
+    )
+    const view = render(<Timeline sessionId="session-dense" nodes={nodes} streaming={false} />)
+    try {
+      const rows = Array.from(view.container.querySelectorAll<HTMLElement>('.dsh-timeline__row'))
+      expect(rows.length).toBeLessThanOrEqual(4)
+      expect(rows.at(-1)?.dataset.nodeId).toBe('assistant-99')
     } finally {
       view.unmount()
     }

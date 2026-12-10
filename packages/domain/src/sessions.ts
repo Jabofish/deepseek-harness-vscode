@@ -109,8 +109,8 @@ export interface SessionHistoryPage {
 export interface SessionHistoryQueryOptions {
   /** Minimum transcript messages desired in a page when the runtime supports it. */
   readonly pageSize?: number
-  /** Conversation pages can align to turns; gap recovery needs exact cursor coverage. */
-  readonly pagePurpose?: 'transcript' | 'gap-recovery'
+  /** Change recovery only needs durable rows. Transcript pages may align to turns. */
+  readonly pagePurpose?: 'transcript' | 'gap-recovery' | 'changes'
 }
 
 export interface SubagentHistoryPage {

@@ -832,11 +832,28 @@ const SessionTimeline = memo(function SessionTimeline(props: TimelineProps): Rea
     row.tabIndex = -1
     row.focus({ preventScroll: true })
   }, [props.revealTarget, revealIndex, scrollRef, userScrollToOffset, virtualized])
-  // Until the virtualizer owns a measured viewport the rows come from the
-  // plain list. Anchor that frame at the tail and keep it a constant: it still
-  // has to cover a viewport for the measurement to be meaningful, and the
-  // reader of a reopened long session is looking at the newest rows.
-  const unmeasuredRowStart = Math.max(0, displayNodes.length - DEFAULT_UNMEASURED_ROW_WINDOW)
+  // Before the virtualizer has a viewport, fill from the newest row using
+  // the same height estimates. Two Webview heights leave room for estimates
+  // that overshoot individual rows. Readers restoring a position keep the
+  // full fallback so history prepends and explicit reveals can anchor there.
+  let unmeasuredRowStart = Math.max(0, displayNodes.length - DEFAULT_UNMEASURED_ROW_WINDOW)
+  if (
+    !virtualizedReady &&
+    isPinnedToBottom &&
+    revealIndex < 0 &&
+    anchorIndex < 0 &&
+    props.loadingOlderHistory !== true &&
+    unmeasuredRowStart > 0 &&
+    window.innerHeight > 0
+  ) {
+    const firstAllowedRow = unmeasuredRowStart
+    unmeasuredRowStart = displayNodes.length
+    let height = 0
+    while (unmeasuredRowStart > firstAllowedRow && height < window.innerHeight * 2) {
+      unmeasuredRowStart -= 1
+      height += heightEstimator(displayNodes[unmeasuredRowStart]!, conversationLayout)
+    }
+  }
   // Confirming or rolling back an optimistic send replaces the tail id in place;
   // re-arming entrance here flashes the already-visible bubble again.
   const isOptimisticTailHandoff = useCallback(

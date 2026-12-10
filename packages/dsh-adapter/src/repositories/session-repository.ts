@@ -270,6 +270,10 @@ export class Rc6SessionRepository implements SessionRepository {
 
   public async get(sessionId: string, signal?: AbortSignal): Promise<SessionDetail> {
     this.onSessionAccess?.(sessionId)
+    return this.readDetail(sessionId, signal)
+  }
+
+  private async readDetail(sessionId: string, signal?: AbortSignal): Promise<SessionDetail> {
     // Do not turn session.open into session.list + session.history. The
     // upstream history endpoint is the authoritative read path, and the list
     // projection is already cached when the switcher has loaded it.
@@ -345,7 +349,13 @@ export class Rc6SessionRepository implements SessionRepository {
   }
 
   public async open(sessionId: string, signal?: AbortSignal): Promise<SessionDetail> {
-    const detail = await this.get(sessionId, signal)
+    // Start the live follow after the passive read on hosts that support it.
+    // Both opening snapshots otherwise compete to restore the same cold log.
+    const detail =
+      this.transport.sessionPassiveReads === true && this.onSessionOpen !== undefined
+        ? await this.readDetail(sessionId, signal)
+        : await this.get(sessionId, signal)
+    signal?.throwIfAborted()
     // Re-baseline after the authoritative history read. This ensures a
     // process-local alpha13 assistant snapshot cannot predate the durable cut
     // returned by session.open, while still restoring transient chunks that
@@ -422,6 +432,9 @@ export class Rc6SessionRepository implements SessionRepository {
         maxMessages: useTurnWindow ? 500 : requestedPageSize,
         ...(useTurnWindow ? { turnWindow: { minMessages: requestedPageSize, minTurns: 2 } } : {}),
         ...(beforeSequence === undefined ? {} : { beforeSeq: beforeSequence }),
+        ...(options.pagePurpose === 'changes' && this.transport.sessionPassiveReads === true
+          ? { rowsOnly: true }
+          : {}),
       },
       signal,
     )

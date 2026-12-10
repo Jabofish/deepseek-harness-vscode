@@ -24,6 +24,9 @@ import {
   type ToolLocationView,
 } from '@dsh-vscode/domain'
 
+const MAX_HISTORY_CURSORS = 32
+const MAX_HISTORY_PAGES = 100
+
 const HASH_PATTERN = /^[a-f0-9]{64}$/u
 
 /**
@@ -71,6 +74,8 @@ export class ChangeSetTracker {
     { backend: DshBackend; sessionId: string; sequence: number; index: number }
   >()
   private readonly entries = new Map<string, ChangeSetFile>()
+  private readonly historyCursors = new Map<string, { readonly head: number; readonly complete: boolean }>()
+  private historyCursorGeneration = 0
   private readonly seenEvents = new Set<string>()
   private readonly sessionWorkspaceResolutions = new Map<string, Promise<string | undefined>>()
   private readonly now: () => number
@@ -124,6 +129,7 @@ export class ChangeSetTracker {
     this.entries.clear()
     this.seenEvents.clear()
     this.sessionWorkspaceResolutions.clear()
+    this.invalidateHistoryCursors()
     this.localSequence = 0
   }
 
@@ -178,24 +184,57 @@ export class ChangeSetTracker {
     this.trim()
   }
 
-  /** Recover authoritative turn summaries from durable announcements on explicit review. */
+  /** Recover authoritative turn summaries from durable announcements. */
   public async refreshAuthoritative(
     backend: DshBackend,
     sessionId: string,
     workspaceFolderId: string,
     signal?: AbortSignal,
+    ownedSession?: { readonly cwd?: string },
   ): Promise<boolean> {
     if (backend.workspaceChanges === undefined) return false
     try {
       const generation = this.attachmentGeneration
-      const session = await backend.sessions.get(sessionId, signal)
+      const cursorGeneration = this.historyCursorGeneration
+      // Only the Changes list reuses a successful scan. Callers such as
+      // checkpoint creation retain their independent full recovery.
+      const reuseHistory = ownedSession !== undefined && backend.connection === this.backend
+      const cacheKey = JSON.stringify([workspaceFolderId, sessionId])
+      const cached = reuseHistory ? this.historyCursors.get(cacheKey) : undefined
+      let knownThrough = cached?.complete === true ? cached.head : undefined
+      const session = ownedSession ?? (await backend.sessions.get(sessionId, signal))
       let before: number | undefined
-      for (let pageIndex = 0; pageIndex < 100; pageIndex += 1) {
+      let head: number | undefined
+      let summariesRead = true
+      let complete = false
+      let exhaustedBudget = false
+      for (let pageIndex = 0; pageIndex < MAX_HISTORY_PAGES; pageIndex += 1) {
         throwIfAborted(signal)
-        const page = await backend.sessions.history(sessionId, before, signal)
+        if (generation !== this.attachmentGeneration) return false
+        const page = await backend.sessions.history(sessionId, before, signal, { pagePurpose: 'changes' })
+        throwIfAborted(signal)
+        if (generation !== this.attachmentGeneration) return false
+        if (pageIndex === 0) {
+          head = page.coveredSequenceRanges?.at(-1)?.to ?? page.events.at(-1)?.sequence
+          if (cached !== undefined && (head === undefined || head < cached.head)) {
+            this.historyCursors.delete(cacheKey)
+            knownThrough = undefined
+          } else if (
+            cached?.complete === false &&
+            head === cached.head &&
+            cursorGeneration === this.historyCursorGeneration
+          ) {
+            // The same durable cut produces the same bounded window.
+            return true
+          }
+        }
         for (const entry of page.events) {
-          if (entry.event.type === 'unknown' && entry.event.name === 'workspace/changes')
-            await this.readSummary(
+          if (
+            (knownThrough === undefined || entry.sequence > knownThrough) &&
+            entry.event.type === 'unknown' &&
+            entry.event.name === 'workspace/changes'
+          ) {
+            const read = await this.readSummary(
               backend,
               sessionId,
               workspaceFolderId,
@@ -204,11 +243,32 @@ export class ChangeSetTracker {
               generation,
               signal,
             )
+            summariesRead &&= read
+          }
         }
-        if (!page.hasMore) break
         const next = page.beforeSequence ?? page.events[0]?.sequence
+        if (!page.hasMore || (knownThrough !== undefined && next !== undefined && next <= knownThrough)) {
+          complete = true
+          break
+        }
         if (next === undefined || (before !== undefined && next >= before)) break
         before = next
+        exhaustedBudget = pageIndex + 1 === MAX_HISTORY_PAGES
+      }
+      const latest = this.historyCursors.get(cacheKey)
+      if (
+        reuseHistory &&
+        (complete || exhaustedBudget) &&
+        summariesRead &&
+        head !== undefined &&
+        (latest === undefined || head > latest.head || (head === latest.head && complete)) &&
+        generation === this.attachmentGeneration &&
+        cursorGeneration === this.historyCursorGeneration
+      ) {
+        this.historyCursors.delete(cacheKey)
+        this.historyCursors.set(cacheKey, { head, complete })
+        while (this.historyCursors.size > MAX_HISTORY_CURSORS)
+          this.historyCursors.delete(this.historyCursors.keys().next().value!)
       }
       return true
     } catch (error) {
@@ -232,13 +292,14 @@ export class ChangeSetTracker {
     sequence: number,
     generation: number,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const summary = await backend.workspaceChanges?.summary(sessionId, sequence, signal)
-    if (summary === undefined || generation !== this.attachmentGeneration) return
+    throwIfAborted(signal)
+    if (summary === undefined || generation !== this.attachmentGeneration) return false
     const identity = backend.connection
-    if (identity.backendInstanceId === undefined || identity.connectionGeneration === undefined) return
+    if (identity.backendInstanceId === undefined || identity.connectionGeneration === undefined) return false
     const turnKey = `${sessionId}:${summary.turn}`
-    if ((this.turnCuts.get(turnKey) ?? -1) >= sequence) return
+    if ((this.turnCuts.get(turnKey) ?? -1) >= sequence) return true
     this.turnCuts.set(turnKey, sequence)
     for (const [id, source] of this.upstream) {
       if (id.startsWith(`upstream:${sessionId}:${summary.turn}:`) && source.sequence < sequence) {
@@ -289,11 +350,14 @@ export class ChangeSetTracker {
     }
     this.trim()
     for (const id of this.upstream.keys()) if (!this.entries.has(id)) this.upstream.delete(id)
-    while (this.turnCuts.size > CHANGE_LIMITS.maxFiles * 2)
+    while (this.turnCuts.size > CHANGE_LIMITS.maxFiles * 2) {
       this.turnCuts.delete(this.turnCuts.keys().next().value as string)
+      this.invalidateHistoryCursors()
+    }
     // A new cut may only remove rows or suppress local evidence. Invalidate
     // after committing the whole snapshot even when no file survived filtering.
     this.onInvalidate?.(sessionId)
+    return true
   }
 
   public list(query: ChangeListQuery = {}, signal?: AbortSignal): Promise<readonly ChangeSetFile[]> {
@@ -590,14 +654,21 @@ export class ChangeSetTracker {
     this.onChange?.(this.entries.get(changeId)!)
   }
 
+  private invalidateHistoryCursors(): void {
+    this.historyCursors.clear()
+    this.historyCursorGeneration += 1
+  }
+
   private trim(): void {
     let totalBytes = 0
     const entries = [...this.entries.values()].sort((left, right) => right.lastSeenAt - left.lastSeenAt)
     for (let index = 0; index < entries.length; index++) {
       const entry = entries[index]!
       totalBytes += entry.diffs === undefined ? 0 : changeDiffsBytes(entry.diffs)
-      if (index >= CHANGE_LIMITS.maxFiles || totalBytes > CHANGE_LIMITS.maxTotalBytes)
+      if (index >= CHANGE_LIMITS.maxFiles || totalBytes > CHANGE_LIMITS.maxTotalBytes) {
         this.entries.delete(entry.changeId)
+        if (this.upstream.has(entry.changeId)) this.invalidateHistoryCursors()
+      }
     }
   }
 }

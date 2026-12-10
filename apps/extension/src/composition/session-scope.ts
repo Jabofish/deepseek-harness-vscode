@@ -109,20 +109,24 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
   const currentWorkspaceFolders = deps.currentWorkspaceFolders
   const currentWorkspaceFolder = deps.currentWorkspaceFolder
 
-  const listCurrentWorkspaces = async (signal?: AbortSignal): Promise<readonly WorkspaceSummary[]> => {
-    const folders = currentWorkspaceFolders()
-    const workspaces = await workspaceUseCases.list(signal)
-    if (folders.length === 0) {
-      return [await temporaryWorkspaceManager.resolve(workspaces, signal)]
-    }
+  const resolveCurrentWorkspaces = async (
+    paths: readonly string[],
+    workspaces: readonly WorkspaceSummary[],
+    signal?: AbortSignal,
+  ): Promise<readonly WorkspaceSummary[]> => {
+    if (paths.length === 0) return [await temporaryWorkspaceManager.resolve(workspaces, signal)]
     return registerWorkspaceFolders(
-      folders.map((folder) => folder.uri.fsPath),
+      paths,
       workspaces,
       (input, requestSignal) => workspaceUseCases.create(input, requestSignal),
       sameWorkspacePath,
       vscode.workspace.isTrusted,
       signal,
     )
+  }
+  const listCurrentWorkspaces = async (signal?: AbortSignal): Promise<readonly WorkspaceSummary[]> => {
+    const paths = currentWorkspaceFolders().map((folder) => folder.uri.fsPath)
+    return resolveCurrentWorkspaces(paths, await workspaceUseCases.list(signal), signal)
   }
   // Opening one session fans out into several advisory reads (queue, goals,
   // jobs, feedback, subagents, commands, and model settings). They all need
@@ -255,21 +259,54 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
     const loadSignal = controller.signal
     const load = (async (): Promise<SessionDetail> => {
       let workspaces: readonly WorkspaceSummary[]
+      let archiveSnapshot: ReadonlySet<string> | undefined
       try {
-        workspaces = await listCurrentWorkspaces(loadSignal)
+        const paths = currentWorkspaceFolders().map((folder) => folder.uri.fsPath)
+        const snapshot =
+          options.refresh === 'open' && options.allowArchived !== true && paths.length > 0
+            ? await authorityBackend.workspaces.listWithArchiveState?.(loadSignal)
+            : undefined
+        loadSignal.throwIfAborted()
+        if (
+          snapshot === undefined ||
+          backendService.requireBackend() !== authorityBackend ||
+          controlRoots() !== authorityRoots
+        ) {
+          workspaces = await listCurrentWorkspaces(loadSignal)
+        } else {
+          const registered = snapshot.items.filter(
+            (workspace) =>
+              workspace.path !== undefined &&
+              paths.some((folder) => sameWorkspacePath(folder, workspace.path!)),
+          )
+          if (
+            paths.every((folder) =>
+              registered.some((workspace) => sameWorkspacePath(folder, workspace.path!)),
+            )
+          ) {
+            workspaces = registered
+            archiveSnapshot = snapshot.archivedSessionIds
+          } else {
+            // Registration can change the registry. Recheck archives afterwards
+            // in that case, as the separate discovery path does.
+            workspaces = await resolveCurrentWorkspaces(paths, snapshot.items, loadSignal)
+          }
+        }
       } catch (error) {
         throw sessionOpenFailure('workspace discovery', error)
       }
 
-      let archivedSessionIds: readonly string[]
+      let archived: boolean
       try {
-        archivedSessionIds = await backendService
-          .requireBackend()
-          .workspaces.listArchivedSessionIds(loadSignal)
+        archived =
+          archiveSnapshot?.has(sessionId) ??
+          (await backendService.requireBackend().workspaces.listArchivedSessionIds(loadSignal)).includes(
+            sessionId,
+          )
       } catch (error) {
         throw sessionOpenFailure('archive state lookup', error)
       }
-      if (archivedSessionIds.includes(sessionId) && options.allowArchived !== true)
+      if (archived && options.allowArchived !== true)
         throw sessionOpenFailure(
           'archive state lookup',
           new AppError({
