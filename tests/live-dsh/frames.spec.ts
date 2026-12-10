@@ -237,9 +237,19 @@ async function absentIdentityFrames(
   steps: string[],
 ): Promise<void> {
   if (
-    ['alpha222', 'alpha223', 'rc221', 'rc222', 'rc223', 'rc224', 'rc225', 'alpha231', 'alpha232'].includes(
-      backend.connection.capabilities.protocolVersion,
-    )
+    [
+      'alpha222',
+      'alpha223',
+      'rc221',
+      'rc222',
+      'rc223',
+      'rc224',
+      'rc225',
+      'alpha231',
+      'alpha232',
+      'alpha233',
+      'alpha234',
+    ].includes(backend.connection.capabilities.protocolVersion)
   ) {
     // These hosts read a full image reference without checking log ownership.
     // The adapter must refuse an absent reference before calling that Remote.

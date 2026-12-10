@@ -15,6 +15,7 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 - The session archive filter now reads **Active**, **All** and **Archived**, so every option states what the list shows.
 - Filter credential-named variables before launching managed DSH. The default `DEEPSEEK_API_KEY` and names explicitly selected through `DSH_VSCODE_FORWARD_ENV` pass through.
 - Show a blocking question that a DSH restart interrupted as a read-only card with the recorded question and options, instead of only a failed tool call.
+- Support DSH `0.2.3-alpha.4` with its model catalog, default-model initialization, and desktop file Remotes.
 
 ### 更新内容
 
@@ -25,6 +26,7 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 - 会话归档筛选改为 **活跃**、**全部** 和 **已归档**，每个选项都说明列表显示的内容。
 - 启动托管 DSH 前过滤名称匹配凭据规则的变量。默认的 `DEEPSEEK_API_KEY` 和通过 `DSH_VSCODE_FORWARD_ENV` 显式指定的变量会传给 DSH。
 - DSH 重启中断的阻塞式提问显示为带问题和选项的只读卡片，不再只是失败的工具调用。
+- 支持 DSH `0.2.3-alpha.4`，适配模型目录、默认模型初始化和桌面文件 Remote。
 
 ## 0.4.11
 

@@ -229,6 +229,7 @@ export const ALPHA_IDEMPOTENT_METHODS = new Set([
   'session/search',
   'session.attachment',
   'session/modelCatalog',
+  'models/catalog',
   'session/page',
   'session/follow',
   'workspace/follow',
