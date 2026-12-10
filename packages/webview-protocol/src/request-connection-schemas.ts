@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isDshPackageVersion } from '@dsh-vscode/domain'
 import { requestBase } from './request-common.js'
 
 export const connectionRequestSchemas = [
@@ -29,6 +30,11 @@ export const connectionRequestSchemas = [
         .object({
           mode: z.enum(['auto', 'custom']),
           endpoint: z.string().max(512).optional(),
+          runtimeVersion: z
+            .string()
+            .max(128)
+            .refine((value) => value === '' || isDshPackageVersion(value))
+            .optional(),
         })
         .strict(),
     })

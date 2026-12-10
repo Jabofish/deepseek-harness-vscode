@@ -1,8 +1,9 @@
-import type {
-  DshRuntimeUpdateProgress,
-  DshSettingsSchema,
-  DshUpdateSnapshot,
-  ExtensionSettingsSummary,
+import {
+  isDshPackageVersion,
+  type DshRuntimeUpdateProgress,
+  type DshSettingsSchema,
+  type DshUpdateSnapshot,
+  type ExtensionSettingsSummary,
 } from '@dsh-vscode/domain'
 import { isAgentConfiguration, isPermissionPreset } from './model-catalog.js'
 import type { DshSettingsSnapshot } from './types.js'
@@ -31,6 +32,7 @@ export function parseExtensionSettings(value: unknown): ExtensionSettingsSummary
   const settings = object(value)
   const extensionVersion = settings?.extensionVersion
   const connection = object(settings?.connection)
+  const runtimeVersion = connection?.runtimeVersion
   const runtime = object(settings?.runtime)
   const security = object(settings?.security)
   const defaultAgent = object(settings?.defaultAgent)
@@ -46,6 +48,10 @@ export function parseExtensionSettings(value: unknown): ExtensionSettingsSummary
       connection.mode !== 'attach-only' &&
       connection.mode !== 'new-isolated') ||
     (connection.configuredEndpoint !== undefined && !isConfiguredEndpoint(connection.configuredEndpoint)) ||
+    (runtimeVersion !== undefined &&
+      (typeof runtimeVersion !== 'string' ||
+        runtimeVersion.length > 128 ||
+        !isDshPackageVersion(runtimeVersion))) ||
     typeof runtime.customExecutableConfigured !== 'boolean' ||
     typeof runtime.autoStart !== 'boolean' ||
     !isPermissionPreset(security.defaultPermissionPreset) ||
@@ -59,6 +65,7 @@ export function parseExtensionSettings(value: unknown): ExtensionSettingsSummary
     extensionVersion,
     connection: {
       mode: connection.mode,
+      ...(runtimeVersion === undefined ? {} : { runtimeVersion }),
       ...(configuredEndpoint === undefined ? {} : { configuredEndpoint }),
     },
     runtime: {

@@ -460,7 +460,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     if (request.type === 'connection.configure') {
       openingConnection?.abort.abort()
       openingConnection = undefined
-      return configureConnection(request.payload.mode, request.payload.endpoint, signal)
+      return configureConnection(request.payload, signal)
     }
     if (request.type === 'connection.retry') {
       openingConnection?.abort.abort()

@@ -1,5 +1,6 @@
 import type * as vscode from 'vscode'
 import type {
+  ConnectionConfigurationInput,
   EditorContextOwner,
   SessionDetail,
   SessionSummary,
@@ -58,8 +59,7 @@ export interface RequestGatewayDependencies {
   readonly connect: (signal?: AbortSignal) => Promise<unknown>
   readonly reconnect: (signal?: AbortSignal) => Promise<unknown>
   readonly configureConnection: (
-    mode: 'auto' | 'custom',
-    endpoint: string | undefined,
+    input: ConnectionConfigurationInput,
     signal?: AbortSignal,
   ) => Promise<unknown>
   readonly runtimeUseCases: RuntimeUseCases

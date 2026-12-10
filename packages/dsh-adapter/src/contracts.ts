@@ -1,10 +1,13 @@
-import type {
-  BackendCandidate,
-  BackendCapabilities,
-  BackendEndpoint,
-  ConnectedBackend,
-  DshBackend,
+import {
+  isDshPackageVersion,
+  type BackendCandidate,
+  type BackendCapabilities,
+  type BackendEndpoint,
+  type ConnectedBackend,
+  type DshBackend,
 } from '@dsh-vscode/domain'
+
+export { isDshPackageVersion } from '@dsh-vscode/domain'
 
 export const SUPPORTED_DSH_VERSIONS = [
   // Published 0.0.1 history. rc.1/rc.2 use the pre-Remote command API;
@@ -103,13 +106,6 @@ export const LATEST_COMPATIBILITY_FALLBACK_DSH_VERSION = '0.1.2-alpha.5' as cons
 
 export function isKnownDshVersion(version: string): boolean {
   return (SUPPORTED_DSH_VERSIONS as readonly string[]).includes(version)
-}
-
-const DSH_PACKAGE_VERSION_PATTERN =
-  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u
-
-export function isDshPackageVersion(value: string): boolean {
-  return DSH_PACKAGE_VERSION_PATTERN.test(value)
 }
 
 /** A SemVer-looking fragment inside a non-SemVer label is not exact identity evidence. */

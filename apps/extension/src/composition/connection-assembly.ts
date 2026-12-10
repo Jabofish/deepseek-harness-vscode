@@ -6,6 +6,8 @@ import { homedir } from 'node:os'
 import { stripVTControlCharacters } from 'node:util'
 import {
   AppError,
+  isDshPackageVersion,
+  type ConnectionConfigurationInput,
   type BackendEndpoint,
   type BackendState,
   type DshBackend,
@@ -619,8 +621,7 @@ export interface ConnectionLifecycle {
    */
   readonly reconnectOnTransportChange: (signal?: AbortSignal) => Promise<unknown>
   readonly configureConnection: (
-    mode: 'auto' | 'custom',
-    endpoint: string | undefined,
+    input: ConnectionConfigurationInput,
     signal?: AbortSignal,
   ) => Promise<unknown>
 }
@@ -746,11 +747,11 @@ export function createConnectionLifecycle(deps: ConnectionLifecycleDependencies)
     return reconnect(signal, true)
   }
   const configureConnection = async (
-    mode: 'auto' | 'custom',
-    endpoint: string | undefined,
+    input: ConnectionConfigurationInput,
     signal?: AbortSignal,
   ): Promise<unknown> => {
     signal?.throwIfAborted()
+    const { mode, endpoint, runtimeVersion } = input
     let writes: readonly (readonly [string, unknown])[]
     if (mode === 'custom') {
       const normalized = normalizeServerUrl(endpoint ?? '')
@@ -760,7 +761,18 @@ export function createConnectionLifecycle(deps: ConnectionLifecycleDependencies)
           message: 'Enter an HTTP(S) endpoint such as http://127.0.0.1:3080.',
           retryable: false,
         })
+      if (
+        runtimeVersion !== undefined &&
+        runtimeVersion !== '' &&
+        (runtimeVersion.length > 128 || !isDshPackageVersion(runtimeVersion))
+      )
+        throw new AppError({
+          code: 'INVALID_CONFIGURATION',
+          message: 'Enter an exact DSH version or leave it blank to detect it automatically.',
+          retryable: false,
+        })
       writes = [
+        ...(runtimeVersion === undefined ? [] : [['connection.runtimeVersion', runtimeVersion] as const]),
         // Write the endpoint before switching modes so the configuration is
         // never observed in a transient custom-without-endpoint state.
         ['connection.serverUrl', normalized],
