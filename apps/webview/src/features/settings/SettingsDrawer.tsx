@@ -184,7 +184,7 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
               ? value.connection.mode
               : 'unchanged',
           )
-          setConnectionEndpoint('')
+          setConnectionEndpoint(value.connection.configuredEndpoint ?? '')
           setConnectionError(undefined)
           setConnectionNotice(undefined)
         }
@@ -366,8 +366,10 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
       .then(async () => {
         const value = await onLoadSettings().catch(() => undefined)
         if (openEpochRef.current !== epoch) return
-        if (value !== undefined) setSettingsState({ value })
-        setConnectionEndpoint('')
+        if (value !== undefined) {
+          setSettingsState({ value })
+          setConnectionEndpoint(value.connection.configuredEndpoint ?? '')
+        }
         setConnectionNotice(t('settings.connectionApplied'))
       })
       .catch((reason: unknown) => {

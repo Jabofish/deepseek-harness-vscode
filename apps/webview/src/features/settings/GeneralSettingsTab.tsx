@@ -294,11 +294,7 @@ export function GeneralSettingsTab(input: GeneralSettingsTabProps): ReactElement
                       type="text"
                       inputMode="url"
                       value={connectionEndpoint}
-                      placeholder={
-                        settings.connection.customEndpointConfigured
-                          ? t('settings.connectionEndpointConfigured')
-                          : t('settings.connectionEndpointPlaceholder')
-                      }
+                      placeholder={t('settings.connectionEndpointPlaceholder')}
                       onChange={(event) => {
                         setConnectionEndpoint(event.target.value)
                         setConnectionError(undefined)
