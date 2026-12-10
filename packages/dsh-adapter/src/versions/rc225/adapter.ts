@@ -20,6 +20,10 @@ export class Rc225VersionAdapter extends Rc224VersionAdapter {
   }
 
   protected override createTransportOptions(endpoint: BackendEndpoint): AlphaLoopbackApiClientOptions {
-    return { ...super.createTransportOptions(endpoint), sessionPassiveReads: true }
+    return {
+      ...super.createTransportOptions(endpoint),
+      // Newer Alpha adapters inherit this class and retain their own history contract.
+      sessionPassiveReads: this.identity.protocolVersion === 'rc225',
+    }
   }
 }
