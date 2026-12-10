@@ -254,7 +254,11 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
   // Assigned after the router exists (the manager routes panel messages through
   // it); no request can arrive before the gateway has finished composing.
   const editorChatSurfaces: { current?: EditorChatSurfaceManager } = {}
-  const selectionRequests = new Map<string, object>()
+  const selectionRequests = new Map<string, { readonly read?: AbortController }>()
+  const retireSelection = (surfaceId: string): void => {
+    selectionRequests.get(surfaceId)?.read?.abort()
+    selectionRequests.delete(surfaceId)
+  }
   const editorOpenRequests = new Map<string, object>()
   const syncSessionDisplay = (surfaceId: string): void => {
     const surface = surfaces.get(surfaceId)
@@ -534,7 +538,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
           const previousSessionId = editor.sessionId
           const surface = manager.bind(editor.surfaceId, sessionId, editorTabTitle(title))
           const rebound = surface === editor
-          if (rebound && previousSessionId !== sessionId) selectionRequests.delete(editor.surfaceId)
+          if (rebound && previousSessionId !== sessionId) retireSelection(editor.surfaceId)
           selectDisplayedSession(surface.surfaceId, sessionId)
           sessionNavigation.select(sessionId)
           return { surface: 'editor' as const, rebound }
@@ -555,24 +559,28 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       const targetSurface = surfaceId ?? SIDEBAR_SURFACE_ID
       const editor = surfaces.get(targetSurface)?.kind === 'editor'
       const selection =
-        request.type === 'session.open' ||
-        (!editor && (request.type === 'session.create' || request.type === 'session.fork'))
-          ? {}
-          : undefined
-      if (selection !== undefined) selectionRequests.set(targetSurface, selection)
+        request.type === 'session.open'
+          ? { read: new AbortController() }
+          : !editor && (request.type === 'session.create' || request.type === 'session.fork')
+            ? {}
+            : undefined
+      if (selection !== undefined) {
+        retireSelection(targetSurface)
+        selectionRequests.set(targetSurface, selection)
+      }
+      const requestSignal =
+        selection?.read === undefined ? signal : AbortSignal.any([signal, selection.read.signal])
       const currentSelection = (): boolean =>
         selection !== undefined &&
         selectionRequests.get(targetSurface) === selection &&
         !signal.aborted &&
         surfaces.get(targetSurface) !== undefined
       const assertOpenCurrent = (sessionId: string): void => {
-        if (editor) {
-          const binding = surfaces.get(targetSurface)?.sessionId
-          if (!currentSelection() || (binding !== undefined && binding !== sessionId))
-            throw editorNavigationCancelled()
-        }
+        const binding = editor ? surfaces.get(targetSurface)?.sessionId : undefined
+        if (!currentSelection() || (binding !== undefined && binding !== sessionId))
+          throw editorNavigationCancelled()
       }
-      const result = await sessionRequestFor(surfaceId)(request, signal, assertOpenCurrent)
+      const result = await sessionRequestFor(surfaceId)(request, requestSignal, assertOpenCurrent)
       // A rename is the one session mutation that changes a tab label while the
       // tab is open; the Host applies the accepted title so a second Webview
       // (the editor tab) does not have to observe the catalog change.
@@ -1075,7 +1083,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     editorContextProvider.dispose()
   }
   const onSurfaceWorkCancelled = (disposedSurfaceId: string): void => {
-    selectionRequests.delete(disposedSurfaceId)
+    retireSelection(disposedSurfaceId)
     editorOpenRequests.delete(disposedSurfaceId)
     surfaceFocus.delete(disposedSurfaceId)
     sessionWatch.surfaceReleased(disposedSurfaceId)

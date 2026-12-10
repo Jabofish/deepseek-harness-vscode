@@ -419,7 +419,7 @@ it('reports unavailable authoritative changes instead of a successful empty refr
 })
 
 describe('Changes history refresh', () => {
-  function fixture(): {
+  function fixture(initialHead = 2): {
     live: DshBackend
     tracker: ChangeSetTracker
     get: Mock
@@ -438,7 +438,7 @@ describe('Changes history refresh', () => {
       hasMore,
       beforeSequence: sequence,
     })
-    let head = 2
+    let head = initialHead
     const history = vi.fn((_sessionId: string, before: number | undefined) =>
       Promise.resolve(before === undefined ? page(head, true) : page(before - 1, before > 2)),
     )
@@ -501,6 +501,31 @@ describe('Changes history refresh', () => {
         'file-4',
       ])
       expect(changes.find((change) => change.changeId === first[0]!.changeId)?.reviewState).toBe('viewed')
+    } finally {
+      tracker.dispose()
+    }
+  })
+
+  it('reuses an unchanged bounded window and rescans when the cut advances', async () => {
+    const { tracker, refresh, history, summary, next } = fixture(150)
+    try {
+      await expect(refresh()).resolves.toBe(true)
+      expect(history).toHaveBeenCalledTimes(100)
+      expect(summary).toHaveBeenCalledTimes(100)
+      const rows = await tracker.list()
+
+      history.mockClear()
+      summary.mockClear()
+      await expect(refresh()).resolves.toBe(true)
+      expect(history).toHaveBeenCalledTimes(1)
+      expect(summary).not.toHaveBeenCalled()
+      expect(await tracker.list()).toEqual(rows)
+
+      history.mockClear()
+      next()
+      await expect(refresh()).resolves.toBe(true)
+      expect(history).toHaveBeenCalledTimes(100)
+      expect(await tracker.list()).toContainEqual(expect.objectContaining({ relativePath: 'file-151' }))
     } finally {
       tracker.dispose()
     }

@@ -135,8 +135,11 @@ export class AlphaEventSource implements AsyncEventSource<BackendEvent> {
   /** Re-baseline a watched session so process-local assistant chunks are replayed. */
   public async refreshSession(sessionId: string): Promise<void> {
     if (this.closed || sessionId.trim() === '' || this.archivedSessions.has(sessionId)) return
+    const session = this.sessions.get(sessionId)
+    const jobs = this.jobSessions.get(sessionId)
     this.watchSession(sessionId)
-    await Promise.all([this.sessions.get(sessionId)?.restart(), this.jobSessions.get(sessionId)?.restart()])
+    // A follow created here already starts after the caller's history read.
+    await Promise.all([session?.restart(), jobs?.restart()])
   }
 
   public async close(): Promise<void> {

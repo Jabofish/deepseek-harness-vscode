@@ -121,6 +121,11 @@ export interface SessionRepository {
 
 export interface WorkspaceRepository {
   list(signal?: AbortSignal): Promise<readonly WorkspaceSummary[]>
+  /** One fresh registry read when the Host provides workspaces and archive state together. */
+  listWithArchiveState?(signal?: AbortSignal): Promise<{
+    readonly items: readonly WorkspaceSummary[]
+    readonly archivedSessionIds: ReadonlySet<string>
+  }>
   /** Return the host's authoritative archive set for the current DSH registry. */
   listArchivedSessionIds(signal?: AbortSignal): Promise<readonly string[]>
   create(input: WorkspaceCreateInput, signal?: AbortSignal): Promise<WorkspaceSummary>

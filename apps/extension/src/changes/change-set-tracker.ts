@@ -25,6 +25,7 @@ import {
 } from '@dsh-vscode/domain'
 
 const MAX_HISTORY_CURSORS = 32
+const MAX_HISTORY_PAGES = 100
 
 const HASH_PATTERN = /^[a-f0-9]{64}$/u
 
@@ -73,7 +74,7 @@ export class ChangeSetTracker {
     { backend: DshBackend; sessionId: string; sequence: number; index: number }
   >()
   private readonly entries = new Map<string, ChangeSetFile>()
-  private readonly historyCursors = new Map<string, number>()
+  private readonly historyCursors = new Map<string, { readonly head: number; readonly complete: boolean }>()
   private historyCursorGeneration = 0
   private readonly seenEvents = new Set<string>()
   private readonly sessionWorkspaceResolutions = new Map<string, Promise<string | undefined>>()
@@ -195,26 +196,36 @@ export class ChangeSetTracker {
     try {
       const generation = this.attachmentGeneration
       const cursorGeneration = this.historyCursorGeneration
-      // Only the Changes list reuses a completed scan. Callers such as
+      // Only the Changes list reuses a successful scan. Callers such as
       // checkpoint creation retain their independent full recovery.
       const reuseHistory = ownedSession !== undefined && backend.connection === this.backend
       const cacheKey = JSON.stringify([workspaceFolderId, sessionId])
-      let knownThrough = reuseHistory ? this.historyCursors.get(cacheKey) : undefined
+      const cached = reuseHistory ? this.historyCursors.get(cacheKey) : undefined
+      let knownThrough = cached?.complete === true ? cached.head : undefined
       const session = ownedSession ?? (await backend.sessions.get(sessionId, signal))
       let before: number | undefined
       let head: number | undefined
       let summariesRead = true
-      for (let pageIndex = 0; pageIndex < 100; pageIndex += 1) {
+      let complete = false
+      let exhaustedBudget = false
+      for (let pageIndex = 0; pageIndex < MAX_HISTORY_PAGES; pageIndex += 1) {
         throwIfAborted(signal)
         if (generation !== this.attachmentGeneration) return false
-        const page = await backend.sessions.history(sessionId, before, signal)
+        const page = await backend.sessions.history(sessionId, before, signal, { pagePurpose: 'changes' })
         throwIfAborted(signal)
         if (generation !== this.attachmentGeneration) return false
         if (pageIndex === 0) {
           head = page.coveredSequenceRanges?.at(-1)?.to ?? page.events.at(-1)?.sequence
-          if (knownThrough !== undefined && (head === undefined || head < knownThrough)) {
+          if (cached !== undefined && (head === undefined || head < cached.head)) {
             this.historyCursors.delete(cacheKey)
             knownThrough = undefined
+          } else if (
+            cached?.complete === false &&
+            head === cached.head &&
+            cursorGeneration === this.historyCursorGeneration
+          ) {
+            // The same durable cut produces the same bounded window.
+            return true
           }
         }
         for (const entry of page.events) {
@@ -237,23 +248,27 @@ export class ChangeSetTracker {
         }
         const next = page.beforeSequence ?? page.events[0]?.sequence
         if (!page.hasMore || (knownThrough !== undefined && next !== undefined && next <= knownThrough)) {
-          if (
-            reuseHistory &&
-            summariesRead &&
-            head !== undefined &&
-            generation === this.attachmentGeneration &&
-            cursorGeneration === this.historyCursorGeneration
-          ) {
-            const through = Math.max(head, this.historyCursors.get(cacheKey) ?? -1)
-            this.historyCursors.delete(cacheKey)
-            this.historyCursors.set(cacheKey, through)
-            while (this.historyCursors.size > MAX_HISTORY_CURSORS)
-              this.historyCursors.delete(this.historyCursors.keys().next().value!)
-          }
+          complete = true
           break
         }
         if (next === undefined || (before !== undefined && next >= before)) break
         before = next
+        exhaustedBudget = pageIndex + 1 === MAX_HISTORY_PAGES
+      }
+      const latest = this.historyCursors.get(cacheKey)
+      if (
+        reuseHistory &&
+        (complete || exhaustedBudget) &&
+        summariesRead &&
+        head !== undefined &&
+        (latest === undefined || head > latest.head || (head === latest.head && complete)) &&
+        generation === this.attachmentGeneration &&
+        cursorGeneration === this.historyCursorGeneration
+      ) {
+        this.historyCursors.delete(cacheKey)
+        this.historyCursors.set(cacheKey, { head, complete })
+        while (this.historyCursors.size > MAX_HISTORY_CURSORS)
+          this.historyCursors.delete(this.historyCursors.keys().next().value!)
       }
       return true
     } catch (error) {

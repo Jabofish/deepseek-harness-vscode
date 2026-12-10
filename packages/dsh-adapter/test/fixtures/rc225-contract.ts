@@ -201,3 +201,21 @@ export const rc225SettingsDescribe = {
     },
   ],
 } as const
+
+/** Passive SessionController responses from rc.5, with sanitised content. */
+export const rc225PassiveSessionPage = {
+  cursor: 8,
+  records: rc225SearchSessionSnapshot.records.slice(0, 3),
+  hasMore: false,
+} as const
+
+export const rc225PassiveSessionProjections = {
+  kind: 'sequenced',
+  asOfSeq: 8,
+  values: {
+    modelSelection: {
+      lastUsed: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      next: { provider: 'other-provider', model: 'saved-model', reasoningEffort: 'high' },
+    },
+  },
+} as const
