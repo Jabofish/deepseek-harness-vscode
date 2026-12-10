@@ -114,11 +114,6 @@ function isSensitivePublicField(
   // that structural flag while continuing to redact secret-bearing values.
   if (normalizedKey === 'secret' && typeof value === 'boolean') return false
 
-  // The connection summary is the one sanctioned place for the user's own
-  // normalized external origin. Any other `configuredEndpoint` from an
-  // arbitrary payload stays denied.
-  if (normalizedParent === 'connection' && normalizedKey === 'configuredendpoint') return false
-
   // The `commandLine` deny-list entry exists for process-discovery data, which
   // is Host-only. An approval request uses the same field name for the command
   // the user is about to authorize, which the approval card must render or the
@@ -158,9 +153,6 @@ function isExactSensitiveField(key: string): boolean {
   return SENSITIVE_PUBLIC_FIELDS.has(key)
 }
 
-// Endpoint-ish keys from arbitrary payloads stay denied. The connection
-// summary's `configuredEndpoint` is the one scoped exception above; no raw
-// endpoint field is forwarded.
 const SENSITIVE_PUBLIC_FIELDS = new Set([
   'endpoint',
   'configuredendpoint',

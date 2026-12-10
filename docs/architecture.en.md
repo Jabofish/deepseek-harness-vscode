@@ -111,7 +111,7 @@ On the Host side the Webview interface is the message router (`WebviewMessageRou
 
 Discovery runs **before** any start. An explicit endpoint or attach-port list restricts the targets; otherwise `auto` validates the last-known local endpoint first, then completes bounded discovery before launch. Every candidate is validated by the adapter Probe (a real protocol handshake) before attach; a candidate is never trusted on sight. Discovery is loopback-only for automatic modes, never scans arbitrary port ranges, and a recorded PID is a lookup hint only — never evidence of identity or ownership. A default port must not override the last-known endpoint.
 
-The connection setting shows the user's configured external origin in its address field. This is the only endpoint allowed across the Host/Webview boundary: the Host normalizes it to an HTTP(S) origin with no path, query, credentials or launch token before projection. Discovered and managed endpoints, port lists, PIDs, executable paths and launch URLs remain Host-only; diagnostics continue to publish only the endpoint kind.
+The connection setting shows the user's configured external origin in its address field. The Host normalizes it to an HTTP(S) origin and exposes it through the dedicated `extensionSettings.read` response. Generic payloads redact the address field. Discovered and managed endpoints, port lists, PIDs, executable paths and launch URLs remain Host-only; diagnostics continue to publish only the endpoint kind.
 
 Two ownership classes decide what "disconnect" means:
 

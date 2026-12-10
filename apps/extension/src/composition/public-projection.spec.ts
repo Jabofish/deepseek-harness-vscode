@@ -59,7 +59,7 @@ describe('public connection progress', () => {
 
 describe('public extension settings', () => {
   it('projects only the user-configured external origin for the connection setting', () => {
-    const projected = publicExtensionSettings(extensionSettings('https://dsh.example:443'), '0.4.12')
+    const projected = publicExtensionSettings(extensionSettings('https://DSH.example/'), '0.4.12')
     expect(projected.connection).toEqual({
       mode: 'custom',
       configuredEndpoint: 'https://dsh.example:443',
@@ -73,17 +73,32 @@ describe('public extension settings', () => {
     })
   })
 
-  it('keeps the projected origin while the generic sanitizer still denies raw endpoint fields', () => {
-    expect(
-      publicValue(publicExtensionSettings(extensionSettings('https://dsh.example:443'), '0.4.12')),
-    ).toMatchObject({ connection: { configuredEndpoint: 'https://dsh.example:443' } })
+  it.each([
+    'https://user:password@dsh.example',
+    'https://dsh.example/private',
+    'https://dsh.example/?token=private',
+    'https://dsh.example/#private',
+    'file:///private',
+  ])('omits an address outside the settings DTO boundary', (address) => {
+    expect(publicExtensionSettings(extensionSettings(address), '0.4.12').connection).toEqual({
+      mode: 'custom',
+    })
+  })
+
+  it('redacts endpoint fields inside any generic connection payload', () => {
     expect(
       publicValue({
-        endpoint: 'https://private.example:443',
-        serverUrl: 'https://private.example:443',
-        baseUrl: 'https://private.example:443',
         configuredEndpoint: 'https://private.example:443',
+        result: {
+          connection: {
+            mode: 'custom',
+            endpoint: 'https://private.example:443',
+            serverUrl: 'https://private.example:443',
+            baseUrl: 'https://private.example:443',
+            configuredEndpoint: 'https://private.example:443',
+          },
+        },
       }),
-    ).toEqual({})
+    ).toEqual({ result: { connection: { mode: 'custom' } } })
   })
 })

@@ -38,7 +38,7 @@ Read the [English architecture overview](docs/architecture.en.md) and [detailed 
 
 ## Trust and lifecycle rules
 
-- The Webview never receives discovered or managed endpoints, PIDs, command lines, cookies, API keys, secrets, absolute workspace paths or raw diagnostic bodies. It may receive the user-configured external origin, normalized to an HTTP(S) origin, so the connection setting can display and edit it. The Host revalidates IDs, enum values, lengths, paths, ownership and workspace trust after schema validation.
+- The Webview never receives discovered or managed endpoints, PIDs, command lines, cookies, API keys, secrets, absolute workspace paths or raw diagnostic bodies. The dedicated `extensionSettings.read` response may include the normalized user-configured HTTP(S) origin for editing. Generic payloads redact that field. The Host revalidates IDs, enum values, lengths, paths, ownership and workspace trust after schema validation.
 - Secrets enter through native VS Code password input or SecretStorage; the Webview sees configured/missing state only. Logs use an allowlist and redact prompts, bodies, tool input/output and credentials.
 - In `auto` mode, discovery finishes before launch. Stop/restart only a process created and still held by this extension; never take over an external DSH or use its PID as proof of ownership.
 - Automatic discovery is bounded and loopback-only, without arbitrary port scans. Remote access requires the user's explicit `custom` endpoint and native authorisation: origin-scoped credentials, no redirects, HTTPS certificate validation and consent for remote plaintext HTTP. Do not concatenate untrusted input into shell commands.
