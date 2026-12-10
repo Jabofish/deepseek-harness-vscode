@@ -1,6 +1,28 @@
 import { describe, expect, it } from 'vitest'
-import { CONNECTION_PHASES } from '@dsh-vscode/domain'
-import { publicState } from './public-projection.js'
+import { CONNECTION_PHASES, type ExtensionSettings } from '@dsh-vscode/domain'
+import { publicExtensionSettings, publicState, publicValue } from './public-projection.js'
+
+function extensionSettings(serverUrl?: string): ExtensionSettings {
+  return {
+    connection: {
+      mode: 'custom',
+      ...(serverUrl === undefined ? {} : { serverUrl }),
+      managedPort: 0,
+      attachPorts: [3080],
+      discoveryTimeoutMs: 1500,
+      requestTimeoutMs: 30_000,
+    },
+    runtime: { executablePath: undefined, autoStart: true, installPackage: '@deepseek-ai/dsh' },
+    security: { defaultPermissionPreset: 'workspace-write', redactDiagnostics: true },
+    defaultAgent: {
+      preset: 'standard',
+      toolMode: 'native',
+      permissionPreset: 'workspace-write',
+      planMode: false,
+      model: { providerId: '', modelId: '' },
+    },
+  }
+}
 
 describe('public connection progress', () => {
   it.each(CONNECTION_PHASES)('projects only the safe phase for %s', (phase) => {
@@ -32,5 +54,51 @@ describe('public connection progress', () => {
         },
       }),
     ).toEqual({ kind: 'starting' })
+  })
+})
+
+describe('public extension settings', () => {
+  it('projects only the user-configured external origin for the connection setting', () => {
+    const projected = publicExtensionSettings(extensionSettings('https://DSH.example/'), '0.4.12')
+    expect(projected.connection).toEqual({
+      mode: 'custom',
+      configuredEndpoint: 'https://dsh.example:443',
+    })
+    expect(projected).not.toHaveProperty('connection.serverUrl')
+  })
+
+  it('omits the origin when no external address is configured', () => {
+    expect(publicExtensionSettings(extensionSettings(), '0.4.12').connection).toEqual({
+      mode: 'custom',
+    })
+  })
+
+  it.each([
+    'https://user:password@dsh.example',
+    'https://dsh.example/private',
+    'https://dsh.example/?token=private',
+    'https://dsh.example/#private',
+    'file:///private',
+  ])('omits an address outside the settings DTO boundary', (address) => {
+    expect(publicExtensionSettings(extensionSettings(address), '0.4.12').connection).toEqual({
+      mode: 'custom',
+    })
+  })
+
+  it('redacts endpoint fields inside any generic connection payload', () => {
+    expect(
+      publicValue({
+        configuredEndpoint: 'https://private.example:443',
+        result: {
+          connection: {
+            mode: 'custom',
+            endpoint: 'https://private.example:443',
+            serverUrl: 'https://private.example:443',
+            baseUrl: 'https://private.example:443',
+            configuredEndpoint: 'https://private.example:443',
+          },
+        },
+      }),
+    ).toEqual({ result: { connection: { mode: 'custom' } } })
   })
 })

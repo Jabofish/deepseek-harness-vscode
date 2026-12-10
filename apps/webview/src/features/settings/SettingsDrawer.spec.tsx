@@ -49,7 +49,7 @@ const models: readonly ModelDescriptor[] = [
 function settingsFixture(): ExtensionSettingsSummary {
   return {
     extensionVersion: '0.1.3',
-    connection: { mode: 'new-isolated', customEndpointConfigured: false },
+    connection: { mode: 'new-isolated' },
     runtime: { customExecutableConfigured: false, autoStart: true },
     security: { defaultPermissionPreset: 'workspace-write' },
     defaultAgent: {
@@ -220,7 +220,7 @@ describe('SettingsDrawer', () => {
       onConfigureConnection,
       onLoadSettings: vi.fn().mockResolvedValue({
         ...settingsFixture(),
-        connection: { mode: 'attach-only', customEndpointConfigured: false },
+        connection: { mode: 'attach-only' },
       }),
     })
 
@@ -240,6 +240,58 @@ describe('SettingsDrawer', () => {
     expect(screen.getByRole('button', { name: 'Apply and reconnect' })).toHaveProperty('disabled', false)
     fireEvent.click(screen.getByRole('button', { name: 'Apply and reconnect' }))
     await waitFor(() => expect(onConfigureConnection).toHaveBeenCalledWith('auto', undefined))
+  })
+
+  it('shows the configured external address by default and applies it without retyping', async () => {
+    const onConfigureConnection = vi.fn().mockResolvedValue(undefined)
+    renderDrawer({
+      onConfigureConnection,
+      onLoadSettings: vi.fn().mockResolvedValue({
+        ...settingsFixture(),
+        connection: { mode: 'custom', configuredEndpoint: 'https://dsh.example:443' },
+      }),
+    })
+
+    await screen.findByRole('heading', { name: 'DSH connection' })
+    const address = screen.getByRole<HTMLInputElement>('textbox', { name: 'DSH service address' })
+    expect(address.value).toBe('https://dsh.example:443')
+    fireEvent.click(screen.getByRole('button', { name: 'Apply and reconnect' }))
+    await waitFor(() =>
+      expect(onConfigureConnection).toHaveBeenCalledWith('custom', 'https://dsh.example:443'),
+    )
+  })
+
+  it('prefills the configured address when switching to custom mode', async () => {
+    renderDrawer({
+      onLoadSettings: vi.fn().mockResolvedValue({
+        ...settingsFixture(),
+        connection: { mode: 'auto', configuredEndpoint: 'https://dsh.example:443' },
+      }),
+    })
+
+    await screen.findByRole('heading', { name: 'DSH connection' })
+    expect(screen.getByRole('radio', { name: /Automatic/ })).toHaveProperty('checked', true)
+    fireEvent.click(screen.getByRole('radio', { name: /Custom connection/ }))
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'DSH service address' }).value).toBe(
+      'https://dsh.example:443',
+    )
+  })
+
+  it('requires an address before applying custom mode when none is configured', async () => {
+    const onConfigureConnection = vi.fn()
+    renderDrawer({
+      onConfigureConnection,
+      onLoadSettings: vi.fn().mockResolvedValue({
+        ...settingsFixture(),
+        connection: { mode: 'auto' },
+      }),
+    })
+
+    await screen.findByRole('heading', { name: 'DSH connection' })
+    fireEvent.click(screen.getByRole('radio', { name: /Custom connection/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply and reconnect' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('Enter a DSH service address first.')
+    expect(onConfigureConnection).not.toHaveBeenCalled()
   })
 
   it('requires acknowledgement after cancelling and reopening full access', async () => {

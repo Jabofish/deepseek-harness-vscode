@@ -8,6 +8,7 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 ### Changes
 
+- The General settings connection card shows the configured external address in its address field and applies that value without retyping. Only this normalized user-configured origin is sent to the Webview; discovered and managed endpoints, ports and launch URLs stay in the Extension Host.
 - Restored sessions return to the active list when the Host confirms the archive change.
 - Add exact compatibility with DSH `0.2.3-alpha.3`, including Session V4 side-origin handling.
 - Update the bundled `ws` WebSocket dependency to 8.23.1 to close a denial-of-service advisory in the shipped graph.
@@ -17,6 +18,7 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 ### 更新内容
 
+- 常规设置的连接卡直接在地址栏显示已配置的外部地址，应用时无需重新输入。只有这个经规范化的用户配置 origin 会发送到 Webview；发现或托管的 endpoint、端口和 launch URL 仍保留在 Extension Host。
 - Host 确认取消归档后，会话重新出现在活动列表中。
 - 新增 DSH `0.2.3-alpha.3` 精确适配，支持 Session V4 的 `side` 来源字段。
 - 将内置 `ws` WebSocket 依赖升级到 8.23.1，修复已发布依赖图中的拒绝服务漏洞。
