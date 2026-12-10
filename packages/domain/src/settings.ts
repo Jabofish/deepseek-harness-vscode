@@ -3,9 +3,9 @@ import type { ConnectionMode } from './runtime.js'
 
 export interface ConnectionConfigurationInput {
   readonly mode: 'auto' | 'custom'
-  readonly endpoint?: string
+  readonly endpoint?: string | undefined
   /** Custom mode only. Empty selects detection; omitted preserves the saved value. */
-  readonly runtimeVersion?: string
+  readonly runtimeVersion?: string | undefined
 }
 
 export interface ConnectionSettings {

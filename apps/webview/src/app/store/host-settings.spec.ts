@@ -27,7 +27,8 @@ describe('extension settings summary parsing', () => {
   })
 
   it('accepts an exact saved protocol version but rejects a range', () => {
-    const value = (runtimeVersion: string) => summary({ connection: { mode: 'custom', runtimeVersion } })
+    const value = (runtimeVersion: string): Record<string, unknown> =>
+      summary({ connection: { mode: 'custom', runtimeVersion } })
     expect(parseExtensionSettings(value('0.2.3-alpha.4'))?.connection.runtimeVersion).toBe('0.2.3-alpha.4')
     expect(parseExtensionSettings(value('^0.2.3'))).toBeUndefined()
   })
