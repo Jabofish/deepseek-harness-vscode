@@ -52,6 +52,8 @@ DSH 版本身份及版本间契约差异位于 `packages/dsh-adapter/src/version
 
 未指定连接目标时，`auto` 优先针对上次成功的本机端点核对当前监听进程、命令行和包版本；记录中的 PID 只用于缩小查询，不能作为身份或所有权证据。成功即可附加，否则完成官方默认、经校验的 companion registry 和受限进程发现，全部不可用后才允许启动本机 DSH。手动设置服务地址时按单目标 `custom` 连接，显式附加端口列表则严格限制候选；失败不改连其他目标或自动启动，用户仍可改设置、重试或切回 auto。`attach-only` 不启动；`new-isolated` 只创建扩展持有的实例。候选有界并行校验，按优先级选定一个连接；不扫描任意端口范围。修改设置取消旧连接尝试，设置写入保持串行，旧结果不得回填新连接。
 
+连接设置页在地址栏显示用户配置的外部 origin。Host 将它规范化为 HTTP(S) origin，通过专用的 `extensionSettings.read` 响应返回。通用消息会过滤该地址字段。发现或托管的 endpoint、端口列表、PID、可执行文件路径和 launch URL 仍只留在 Host；诊断仍只发布 endpoint 类别。
+
 | 来源                                 | 所有权     | 断开或停用时                                       |
 | ------------------------------------ | ---------- | -------------------------------------------------- |
 | 设置、已知实例、进程发现或 companion | `external` | 只关闭客户端和流；可重连，绝不停止、重启或接管进程 |
@@ -69,7 +71,7 @@ Remote SSH、WSL 和 Dev Container 中，Extension Host 与 DSH 位于工作区�
 
 `packages/webview-protocol/src/schemas.ts` 是请求名和字段的代码事实来源。消息经过严格 discriminated union 校验，由对应类型、Host router 和 ProtocolClient 处理。禁止通用 `{ action: string, payload: any }`。Webview 请求有唯一 `requestId`，Host 最多返回一次终态；长期事件有递增 `sequence`，Store 忽略重复和旧序号。协议只传可序列化 Domain DTO，不传 Error、Map、Set、AbortSignal、VS Code 对象或上游类型。
 
-Webview 不接收 endpoint、PID、命令行、Cookie、launch token、Secret、绝对工作区路径、系统提示词或原始诊断 body。文件与变更卡片可显示相对文件标识，但不能据此推断文件夹归属。路径作用域操作只接受 Host 从会话 `cwd` 解析的 VS Code `workspaceFolderId`；它与 DSH workspace id 属于不同命名空间。编辑器配套通过独立协议访问当前窗口的受信根，不接收 Webview 指定的根。没有打开 VS Code 文件夹时，本地能力不读取文件；编辑器请求可触发文件夹选择，不把未读取显示成空列表。Host 对 enum、id、端口、路径、长度和权限再次验证。
+Webview 不接收发现或托管的 endpoint、PID、命令行、Cookie、launch token、Secret、绝对工作区路径、系统提示词或原始诊断 body；连接设置页例外地显示用户显式配置并已规范化的外部 HTTP(S) origin，该值不含路径、查询、凭据或 launch token。文件与变更卡片可显示相对文件标识，但不能据此推断文件夹归属。路径作用域操作只接受 Host 从会话 `cwd` 解析的 VS Code `workspaceFolderId`；它与 DSH workspace id 属于不同命名空间。编辑器配套通过独立协议访问当前窗口的受信根，不接收 Webview 指定的根。没有打开 VS Code 文件夹时，本地能力不读取文件；编辑器请求可触发文件夹选择，不把未读取显示成空列表。Host 对 enum、id、端口、路径、长度和权限再次验证。
 
 错误响应只含稳定 code、脱敏 message 和 retryable。空闲时立即投递，忙碌时由 Webview 安装后的消费确认推进，不引入定时合批或绘制帧等待；控制事件按面板独立保序，不等待其他面板。一个 backend 共享上游连接，历史分页传输。Webview 隐藏时可暂停昂贵渲染，不得丢失审批、问题或连接状态。断线恢复按服务器序号重新订阅、补齐缺口、去重并提交 reducer，不能只按时间戳排序。
 
@@ -125,7 +127,7 @@ Job 输出的 `at`/`next` 是 UTF-8 字节偏移，首次数据帧可合法重�
 - DSH 网络目标仅限经规范化校验的 HTTP(S) origin 和合法端口：本机发现默认只接受 `127.0.0.1`/`localhost`，`custom` 模式允许用户显式配置的远程地址；Webview 不直接联网、读文件或启动进程。
 - Webview CSP 使用 nonce，禁止远程脚本、`unsafe-eval`、内联事件和任意 frame；模型 Markdown 禁止原始 HTML，链接只接受安全 scheme 并由 Host 打开。
 - Secret 经 VS Code 密码输入或 SecretStorage 交给 Extension Host 和本机 DSH；Webview 只见 configured/missing，Secret 不进入日志、状态、fixture 或剪贴板。
-- 日志以字段 allowlist 为准，对 prompt、body、response、工具输入输出、token、authorization、password、secret 和路径做递归脱敏；诊断只发布有界的版本、状态、来源类别、可重连标志及脱敏日志。完整 endpoint、PID、环境变量和堆栈不外传。
+- 日志以字段 allowlist 为准，对 prompt、body、response、工具输入输出、token、authorization、password、secret 和路径做递归脱敏；诊断只发布有界的版本、状态、来源类别、可重连标志及脱敏日志。发现或托管的完整 endpoint、PID、环境变量和堆栈不外传；连接设置页仅显示用户显式配置并已规范化的外部 origin。
 - 子进程直接 spawn 固定 executable 与参数数组，不使用 shell。附件、导出、文件打开和选择经用户操作与 VS Code API，由 Host 校验 Uri、工作区信任、路径穿越、符号链接、Zip Slip 和覆盖意图。
 - Permission、Plugin、安装、重启、删除、导出等副作用须由用户显式触发；未授予 Workspace Trust 时不自动启动高权限 Agent。
 - Webview 不允许 WebAssembly 编译，代码高亮使用 JavaScript 引擎；仅受控高亮与控件可使用 CSP 放行的内联样式属性，脚本仍受 nonce 限制。

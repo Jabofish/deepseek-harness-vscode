@@ -1,11 +1,12 @@
 import type * as vscode from 'vscode'
 import path from 'node:path'
-import type {
-  BackendState,
-  ConnectionLogEntry,
-  DiagnosticsSnapshot,
-  ExtensionSettings,
-  ExtensionSettingsSummary,
+import {
+  parseServerOrigin,
+  type BackendState,
+  type ConnectionLogEntry,
+  type DiagnosticsSnapshot,
+  type ExtensionSettings,
+  type ExtensionSettingsSummary,
 } from '@dsh-vscode/domain'
 import { redactText } from '@dsh-vscode/dsh-adapter/redaction'
 import { sanitizePublicValue } from '../view/public-value.js'
@@ -111,17 +112,33 @@ export function publicExtensionSettings(
   settings: ExtensionSettings,
   extensionVersion: string,
 ): ExtensionSettingsSummary {
+  const { connection, defaultAgent } = settings
+  const configuredEndpoint =
+    connection.serverUrl === undefined ? undefined : parseServerOrigin(connection.serverUrl)?.baseUrl
   return {
     extensionVersion,
     connection: {
-      mode: settings.connection.mode,
-      customEndpointConfigured: settings.connection.serverUrl !== undefined,
+      mode: connection.mode,
+      // Only extensionSettings.read sends this dedicated projection.
+      ...(configuredEndpoint === undefined || configuredEndpoint.length > 512 ? {} : { configuredEndpoint }),
     },
     runtime: {
       customExecutableConfigured: settings.runtime.executablePath !== undefined,
       autoStart: settings.runtime.autoStart,
     },
     security: { defaultPermissionPreset: settings.security.defaultPermissionPreset },
-    defaultAgent: settings.defaultAgent,
+    defaultAgent: {
+      preset: defaultAgent.preset,
+      toolMode: defaultAgent.toolMode,
+      permissionPreset: defaultAgent.permissionPreset,
+      planMode: defaultAgent.planMode,
+      model: {
+        providerId: defaultAgent.model.providerId,
+        modelId: defaultAgent.model.modelId,
+        ...(defaultAgent.model.reasoningLevel === undefined
+          ? {}
+          : { reasoningLevel: defaultAgent.model.reasoningLevel }),
+      },
+    },
   }
 }

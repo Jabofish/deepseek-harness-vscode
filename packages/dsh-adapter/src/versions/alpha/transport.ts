@@ -126,11 +126,15 @@ export class AlphaLoopbackApiClient implements DshTransport {
     signal?: AbortSignal,
   ): Promise<TResponse> {
     if (this.isClosed) return Promise.reject(closedError())
-    assertRemoteEndpoint(endpoint)
+    const remote =
+      endpoint === 'session/initializeDefaultModel'
+        ? (this.options.hostRemotes?.initializeDefaultModel ?? endpoint)
+        : endpoint
+    assertRemoteEndpoint(remote)
     return this.withRetry(
-      endpoint,
+      remote,
       async () => {
-        const response = await this.post(endpoint, { args }, signal)
+        const response = await this.post(remote, { args }, signal)
         return response.result as TResponse
       },
       signal,
@@ -430,7 +434,11 @@ export class AlphaLoopbackApiClient implements DshTransport {
           (result) => ({ path: result }),
         )
       case 'host.openPath':
-        return this.legacyRpc.legacy('session/openWorkspacePath', { request: { path: value.path } }, signal)
+        return this.legacyRpc.legacy(
+          this.options.hostRemotes?.openDesktopPath ?? 'session/openWorkspacePath',
+          { request: { path: value.path } },
+          signal,
+        )
       case 'workspace.list':
         return this.legacyRpc.workspaceList(signal)
       case 'workspace.create':
@@ -566,7 +574,12 @@ export class AlphaLoopbackApiClient implements DshTransport {
       case 'llm.providers':
         return this.legacyRpc.providers(signal)
       case 'llm.models':
-        return this.legacyRpc.legacy('session/modelCatalog', {}, signal, modelCatalog)
+        return this.legacyRpc.legacy(
+          this.options.hostRemotes?.modelCatalog ?? 'session/modelCatalog',
+          {},
+          signal,
+          modelCatalog,
+        )
       case 'llm.discoverModels':
         return this.legacyRpc.legacy(
           'llm/discoverModels',

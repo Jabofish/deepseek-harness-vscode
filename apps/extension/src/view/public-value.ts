@@ -155,6 +155,7 @@ function isExactSensitiveField(key: string): boolean {
 
 const SENSITIVE_PUBLIC_FIELDS = new Set([
   'endpoint',
+  'configuredendpoint',
   'baseurl',
   'apikey',
   'api_key',

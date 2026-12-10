@@ -8,6 +8,25 @@ import { isAgentConfiguration, isPermissionPreset } from './model-catalog.js'
 import type { DshSettingsSnapshot } from './types.js'
 import { object } from './unknown-record.js'
 
+/** The Host normalizes the configured origin; accept only that bounded shape. */
+function isConfiguredEndpoint(value: unknown): value is string {
+  if (typeof value !== 'string' || value === '' || value.length > 512 || value.trim() !== value) return false
+  try {
+    const url = new URL(value)
+    return (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      url.hostname !== '' &&
+      url.username === '' &&
+      url.password === '' &&
+      (url.pathname === '' || url.pathname === '/') &&
+      url.search === '' &&
+      url.hash === ''
+    )
+  } catch {
+    return false
+  }
+}
+
 export function parseExtensionSettings(value: unknown): ExtensionSettingsSummary | undefined {
   const settings = object(value)
   const extensionVersion = settings?.extensionVersion
@@ -26,18 +45,21 @@ export function parseExtensionSettings(value: unknown): ExtensionSettingsSummary
       connection.mode !== 'custom' &&
       connection.mode !== 'attach-only' &&
       connection.mode !== 'new-isolated') ||
-    typeof connection.customEndpointConfigured !== 'boolean' ||
+    (connection.configuredEndpoint !== undefined && !isConfiguredEndpoint(connection.configuredEndpoint)) ||
     typeof runtime.customExecutableConfigured !== 'boolean' ||
     typeof runtime.autoStart !== 'boolean' ||
     !isPermissionPreset(security.defaultPermissionPreset) ||
     !isAgentConfiguration(defaultAgent)
   )
     return undefined
+  const configuredEndpoint = isConfiguredEndpoint(connection.configuredEndpoint)
+    ? connection.configuredEndpoint
+    : undefined
   return {
     extensionVersion,
     connection: {
       mode: connection.mode,
-      customEndpointConfigured: connection.customEndpointConfigured,
+      ...(configuredEndpoint === undefined ? {} : { configuredEndpoint }),
     },
     runtime: {
       customExecutableConfigured: runtime.customExecutableConfigured,

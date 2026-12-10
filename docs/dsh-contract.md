@@ -12,7 +12,7 @@
 
 ## 上游来源与安装默认
 
-本仓库记录的最新发布包为 `@deepseek-ai/dsh@0.2.3-alpha.3`。扩展引导安装默认包为 `@deepseek-ai/dsh@0.2.2-rc.5`，即最新已验证的 RC。两个值分别由 `LATEST_PUBLISHED_DSH_VERSION` 和 `DEFAULT_INSTALL_DSH_VERSION` 维护。npm 的实时 dist-tag 需另行查询。安装和更新检查所选包的 Node 版本要求，并验证 npm 全局启动器报告的精确版本，独立于用户配置和 PATH 中的运行时。启动器验证失败时，可在设置中重装该包。隔离运行方法见[质量流程](quality.md)，验收状态见[能力矩阵](capability-matrix.md)。
+本仓库记录的最新发布包为 `@deepseek-ai/dsh@0.2.3-alpha.4`。扩展引导安装默认包为 `@deepseek-ai/dsh@0.2.2-rc.5`，即最新已验证的 RC。两个值分别由 `LATEST_PUBLISHED_DSH_VERSION` 和 `DEFAULT_INSTALL_DSH_VERSION` 维护。npm 的实时 dist-tag 需另行查询。安装和更新检查所选包的 Node 版本要求，并验证 npm 全局启动器报告的精确版本，独立于用户配置和 PATH 中的运行时。启动器验证失败时，可在设置中重装该包。隔离运行方法见[质量流程](quality.md)，验收状态见[能力矩阵](capability-matrix.md)。
 
 历史 Host API 的固定基线是提交 [`47f943859bef60e4160492346772ded9b24f765a`](https://github.com/deepseek-ai/deepseek-harness/tree/47f943859bef60e4160492346772ded9b24f765a)：[RPC map](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/packages/host/apiproxy/src/api/rpc-map.ts)、[events](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/packages/host/apiproxy/src/api/events.ts)、[tool catalog](https://github.com/deepseek-ai/deepseek-harness/tree/47f943859bef60e4160492346772ded9b24f765a/packages/core/tools)。它只证明该 Host API 家族；较新的 Connection/Gateway、typed Remote 和 Session Controller 必须从**目标版本自己的 tag/commit 和实际存在的接口文件**核对。尤其 `0.1.5-rc.2` 与 `0.1.5-rc.3` 的 wire 比较不能引用上述已不存在的旧 RPC 文件；两者被适配器消费的 Session Controller、typed Remote、Connection/Gateway 与工具运行时源码相同，仍保留各自精确身份。
 
@@ -56,6 +56,7 @@
 | `0.2.3-alpha.1`                                                                     | `alpha231`                                      | 精确 Session V4；支持 Host 的 `workspace-root/change`，将旧工作目录记录及动作卡决策保留为序号。                                                                   |
 | `0.2.3-alpha.2`                                                                     | `alpha232`                                      | 精确继承 `alpha231` 的 Web Host 与 Session V4 契约；官方 npm 包可启动，Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                    |
 | `0.2.3-alpha.3`                                                                     | `alpha233`                                      | 精确支持 V4 侧会话头及普通会话目录过滤。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                                                   |
+| `0.2.3-alpha.4`                                                                     | `alpha234`                                      | 精确支持 Host 模型与桌面文件 Remote 的新命名空间，沿用 Session V4。                                                                                               |
 
 `0.1.7-rc.2` 的固定源码是 [tag `dsh-v0.1.7-rc.2`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.1.7-rc.2)，提交 `477b4f420553e8a52c2fbccc464d7561b239c443`。其他新增版本也必须在 fixture 注明 tag、commit、文件和类型；版本身份、schema、错误词汇、启动参数与能力声明一起核对。
 
@@ -230,11 +231,19 @@ rc.4 到 rc.5 的源码核对确认，消费的 Gateway/Connection、typed Remot
 
 ### `0.2.3-alpha.3`
 
-`0.2.3-alpha.3` 固定到 [tag `dsh-v0.2.3-alpha.3`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.2.3-alpha.3)，提交 `841f76d3c51966375ebed9b25512ebce4ac02079`。`alpha233` 使用独立的精确身份。npm `alpha` 指向 Alpha.3，要求 Node `^24.22.3 || >=26.13.1`。`latest`、`next` 和引导安装均使用 `0.2.2-rc.5`。
+`0.2.3-alpha.3` 固定到 [tag `dsh-v0.2.3-alpha.3`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.2.3-alpha.3)，提交 `841f76d3c51966375ebed9b25512ebce4ac02079`。`alpha233` 使用独立的精确身份。适配时 npm `alpha` 指向 Alpha.3，该版本要求 Node `^24.22.3 || >=26.13.1`。`latest`、`next` 和引导安装均使用 `0.2.2-rc.5`。
 
 [Session Controller](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/api/session-controller/src/types.ts) 在会话摘要与 V4 会话头中加入 `origin: 'side'`。精确 Adapter 从普通会话目录中过滤 Sidechat 分支，按[上游编解码器对侧会话来源的处理](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/session/session-format-v3-to-v4/src/codec.ts)复用共享 V4 字段校验。子代理路由及现有分支请求沿用各自契约。Sidechat 操作、语音、连接器和桌面预览由上游客户端与插件提供。
 
 官方 npm 包在 Windows 隔离环境通过 Web Host 握手、归档和恢复、工作目录变更、原生定时任务和问答生命周期检查。VS Code 1.148.0 完成受管连接和重连。Sidechat 目录与会话头校验使用脱敏 fixture。相关能力保持 `PARTIAL`。
+
+### `0.2.3-alpha.4`
+
+`0.2.3-alpha.4` 固定到 [tag `dsh-v0.2.3-alpha.4`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.2.3-alpha.4)，提交 `da0d9842537f4ce472691d53ad9467eaa5a0b0a8`。`alpha234` 使用独立的精确身份，要求 Node `^24.22.3 || >=26.13.1`。npm `alpha` 指向 Alpha.4。`latest`、`next` 和引导安装均使用 `0.2.2-rc.5`。
+
+[模型控制器](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/api/settings-controller/src/models.ts) 提供 `models/catalog` 和 `models/initializeDefaultModel`。Adapter 分别读取会话持久化模型选择与 Host 默认值，保留供应商错误，并映射新的初始化错误；初始化写入仅发出一次。[桌面文件接口](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/api/workspace-files/src/desktop-files.ts) 提供 `desktopFiles/open`。早期版本继续使用 Session Controller 路由。
+
+SessionStore 与 SessionData 的内部拆分保留了扩展读取的 V4 记录，Adapter 沿用侧会话头的处理。官方 npm 包隔离验证覆盖 Web Host 握手、工作目录历史、原生定时任务、模型目录及 DSH 重启后的阻塞提问历史。探针未调用模型。实验性环境、自动会话续跑及上游客户端控件暂无对应扩展能力。相关能力保持 `PARTIAL`。
 
 ### 历史 master 预适配
 

@@ -861,7 +861,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       return undefined
     }
     if (request.type === 'extensionSettings.read')
-      return publicValue(publicExtensionSettings(configuration.read(), extensionVersion))
+      return publicExtensionSettings(configuration.read(), extensionVersion)
     if (request.type === 'settings.update')
       return settingsUseCases.update(
         request.payload.path,
