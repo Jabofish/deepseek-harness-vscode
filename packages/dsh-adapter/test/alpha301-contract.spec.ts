@@ -9,6 +9,7 @@ import { alpha301SessionProfile } from '../src/versions/alpha301/session-wire.js
 import { normalizeAlphaEvent, readAlphaWireSnapshot } from '../src/versions/alpha/session-wire.js'
 import { readAlpha171SessionSnapshot } from '../src/versions/alpha171/session-wire.js'
 import { mapEmit } from '../src/versions/alpha/transport-support.js'
+import { setSessionConfiguration } from '../src/repositories/session/set-configuration.js'
 import { callRpc } from '../src/versions/rc6/rpc.js'
 import { rc6Mapper } from '../src/versions/rc6/mapper.js'
 import { alpha234Catalog } from './fixtures/alpha234-contract.js'
@@ -310,5 +311,115 @@ describe('published DSH 0.3.0-alpha.1 contract', () => {
     expect(new Alpha234VersionAdapter(transportOptions(globalThis.fetch)).supportedVersion).toBe(
       '0.2.3-alpha.4',
     )
+  })
+
+  it('honors agentPresetSelectable in setSessionConfiguration and falls back to blank when absent', async () => {
+    const transport = new Alpha301VersionAdapter(transportOptions(globalThis.fetch)).createTransport(endpoint)
+    const baseConfiguration = {
+      preset: '',
+      toolMode: 'native' as const,
+      permissionPreset: 'workspace-write',
+      planMode: false,
+      model: { providerId: 'deepseek', modelId: 'deepseek-chat' },
+    }
+    const baseSession = {
+      id: 'imported-session',
+      workspaceId: 'workspace',
+      title: 'Imported',
+      blank: false,
+      status: 'idle' as const,
+      createdAt: '2026-12-12T00:00:00.000Z',
+      updatedAt: '2026-12-12T00:00:00.000Z',
+      configuration: baseConfiguration,
+    }
+    try {
+      const selected: Array<readonly [string, string]> = []
+      const selectAgentPreset = (sessionId: string, presetId: string): Promise<void> => {
+        selected.push([sessionId, presetId])
+        return Promise.resolve()
+      }
+
+      // Non-blank idle session with agentPresetSelectable: true is allowed to select a preset.
+      await setSessionConfiguration(
+        {
+          transport,
+          commandAttachmentWire: 'none',
+          readPermissionPresets: undefined,
+          selectAgentPreset,
+          executeSessionConfigurationCommand: undefined,
+          get: () =>
+            Promise.resolve({
+              ...baseSession,
+              blank: false,
+              projection: { asOfSequence: 1, values: { agentPresetSelectable: true } },
+            }),
+        },
+        'imported-session',
+        { ...baseConfiguration, preset: 'chat' },
+      )
+      expect(selected).toEqual([['imported-session', 'chat']])
+
+      // Explicit agentPresetSelectable: false blocks selection even on a blank session.
+      await expect(
+        setSessionConfiguration(
+          {
+            transport,
+            commandAttachmentWire: 'none',
+            readPermissionPresets: undefined,
+            selectAgentPreset,
+            executeSessionConfigurationCommand: undefined,
+            get: () =>
+              Promise.resolve({
+                ...baseSession,
+                blank: true,
+                projection: { asOfSequence: 1, values: { agentPresetSelectable: false } },
+              }),
+          },
+          'imported-session',
+          { ...baseConfiguration, preset: 'chat' },
+        ),
+      ).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' })
+
+      // Older runtime without agentPresetSelectable falls back to blank.
+      await expect(
+        setSessionConfiguration(
+          {
+            transport,
+            commandAttachmentWire: 'none',
+            readPermissionPresets: undefined,
+            selectAgentPreset,
+            executeSessionConfigurationCommand: undefined,
+            get: () => Promise.resolve({ ...baseSession, blank: false }),
+          },
+          'imported-session',
+          { ...baseConfiguration, preset: 'chat' },
+        ),
+      ).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' })
+
+      // Running session still refuses preset changes even when agentPresetSelectable is true.
+      await expect(
+        setSessionConfiguration(
+          {
+            transport,
+            commandAttachmentWire: 'none',
+            readPermissionPresets: undefined,
+            selectAgentPreset,
+            executeSessionConfigurationCommand: undefined,
+            get: () =>
+              Promise.resolve({
+                ...baseSession,
+                status: 'running',
+                projection: { asOfSequence: 1, values: { agentPresetSelectable: true } },
+              }),
+          },
+          'imported-session',
+          { ...baseConfiguration, preset: 'chat' },
+        ),
+      ).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' })
+
+      expect(selected).toHaveLength(1)
+    } finally {
+      await transport.close()
+    }
   })
 })
