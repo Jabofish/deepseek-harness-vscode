@@ -157,3 +157,45 @@ it.each([
     }),
   ).toBe(allowed)
 })
+
+describe('workflow dependency lifecycle script guardrails', () => {
+  it.each([
+    ['.github/workflows/ci.yml', 6],
+    ['.github/workflows/build-vsix.yml', 3],
+  ])('%s disables lifecycle scripts on every pnpm install (%i jobs)', (relativePath, expectedInstalls) => {
+    const content = readFileSync(new URL(`../${relativePath}`, import.meta.url), 'utf8').replace(
+      /\r\n/gu,
+      '\n',
+    )
+    const installLines = content
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => !line.startsWith('#') && /\bpnpm\s+install\b/u.test(line))
+
+    expect(installLines).toHaveLength(expectedInstalls)
+    for (const line of installLines) {
+      expect(line).toContain('--frozen-lockfile')
+      expect(line).toContain('--ignore-scripts')
+    }
+    expect(content).not.toMatch(/^\s*(?:-\s+)?(?:run:\s*)?pnpm\s+rebuild\b/mu)
+  })
+
+  it('pnpm-workspace.yaml keeps every allowBuilds entry disabled', () => {
+    const workspace = readFileSync(new URL('../pnpm-workspace.yaml', import.meta.url), 'utf8').replace(
+      /\r\n/gu,
+      '\n',
+    )
+    const match = workspace.match(/^allowBuilds:\n((?: {2}.+\n?)+)/mu)
+    expect(match).not.toBeNull()
+    const entries = match![1]!
+      .trim()
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith('#'))
+
+    expect(entries.length).toBeGreaterThan(0)
+    for (const entry of entries) {
+      expect(entry).toMatch(/:\s*false$/u)
+    }
+  })
+})
