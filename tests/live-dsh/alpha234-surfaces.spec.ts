@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest'
 
 import { canConnect, LIVE_TIMEOUT_MS, startManagedRuntime } from './harness.js'
 
-const enabled = process.env.DSH_LIVE_SMOKE === '1' && process.env.DSH_LIVE_RUNTIME_VERSION === '0.2.3-alpha.4'
+const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
+const protocols: Readonly<Record<string, string>> = {
+  '0.2.3-alpha.4': 'alpha234',
+  '0.3.0-alpha.1': 'alpha301',
+}
+const enabled = process.env.DSH_LIVE_SMOKE === '1' && protocols[version] !== undefined
 
 describe.skipIf(!enabled)('native Alpha.4 model Remotes', () => {
   it(
@@ -11,7 +16,7 @@ describe.skipIf(!enabled)('native Alpha.4 model Remotes', () => {
       const runtime = await startManagedRuntime()
       try {
         const { backend } = runtime
-        expect(backend.connection.capabilities.protocolVersion).toBe('alpha234')
+        expect(backend.connection.capabilities.protocolVersion).toBe(protocols[version])
         const workspace = await backend.workspaces.create({
           name: 'Alpha.4 catalog fixture',
           path: runtime.snapshot.workspace,

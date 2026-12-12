@@ -10,6 +10,7 @@ import { featureRequestSchema, featureResponseSchema } from './feature-schemas.j
 describe('connection configuration', () => {
   it.each([
     ['0.2.3-alpha.4', true],
+    ['0.3.0-alpha.1', true],
     ['', true],
     ['^0.2.3', false],
     ['latest', false],

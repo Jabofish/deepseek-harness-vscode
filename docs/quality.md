@@ -59,7 +59,7 @@ Keep browser stability cases tied to reader behaviour:
 
 The [daily UI inventory](ui-scenarios.en.md) lists behavior coverage and gaps. The browser runner also mounts the production App, Store and protocol client against a controlled Host fixture. These controlled browser scenarios do not replace real VS Code/DSH or assistive-technology acceptance.
 
-[CI](../.github/workflows/ci.yml) runs lint, static checks and tests on Linux, and builds on Linux, Windows and macOS. PRs use `pnpm test:changed` against their base branch; pushes to `main` and manual workflow runs execute the default suite in shards. The [release workflow](../.github/workflows/build-vsix.yml) runs `pnpm check` before packaging. Do not require contributors to run three operating systems locally.
+[CI](../.github/workflows/ci.yml) runs lint, static checks and tests on Linux, and builds on Linux, Windows and macOS. PRs use `pnpm test:changed` against their base branch; pushes to `main` and manual workflow runs execute the default suite in shards. The [release workflow](../.github/workflows/build-vsix.yml) runs `pnpm check` before packaging. All CI and release jobs install dependencies with `--ignore-scripts`. Do not require contributors to run three operating systems locally.
 
 ### Regression tests
 

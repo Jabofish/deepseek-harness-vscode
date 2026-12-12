@@ -16,6 +16,7 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 - Filter credential-named variables before launching managed DSH. The default `DEEPSEEK_API_KEY` and names explicitly selected through `DSH_VSCODE_FORWARD_ENV` pass through.
 - Show a blocking question that a DSH restart interrupted as a read-only card with the recorded question and options, instead of only a failed tool call.
 - Support DSH `0.2.3-alpha.4` with its model catalog, default-model initialization, and desktop file Remotes.
+- Support DSH `0.3.0-alpha.1` with Session V4 `rewind` origins, `workspace-root/change` `host` metadata and `workingDirectoryHost` redaction, paired blocking-approval `remember` actions, `agentPresetSelectable`, and localized fallback copy for the built-in `chat` preset.
 
 ### 更新内容
 
@@ -27,6 +28,7 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 - 启动托管 DSH 前过滤名称匹配凭据规则的变量。默认的 `DEEPSEEK_API_KEY` 和通过 `DSH_VSCODE_FORWARD_ENV` 显式指定的变量会传给 DSH。
 - DSH 重启中断的阻塞式提问显示为带问题和选项的只读卡片，不再只是失败的工具调用。
 - 支持 DSH `0.2.3-alpha.4`，适配模型目录、默认模型初始化和桌面文件 Remote。
+- 支持 DSH `0.3.0-alpha.1`，适配 Session V4 `rewind` 来源、`workspace-root/change` `host` 元数据及 `workingDirectoryHost` 脱敏、成对 `remember` 阻塞授权、`agentPresetSelectable` 投影与内置 `chat` 预设本地化回退文案。
 
 ## 0.4.11
 

@@ -9,9 +9,12 @@ packageExtensions:
     dependencies:
       '@deepseek-ai/dsh-typert-protocol': '0.2.1-rc.2'
 
+# Platform-specific esbuild binaries arrive via optionalDependencies and resolve
+# without running esbuild's postinstall script; keep all dependency build
+# scripts disabled.
 allowBuilds:
   '@vscode/vsce-sign': false
-  esbuild: true
+  esbuild: false
   keytar: false
 
 # Supply-chain policy: refuse packages published less than 1 day ago (value is

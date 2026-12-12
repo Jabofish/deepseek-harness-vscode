@@ -81,7 +81,13 @@ export function sanitizePublicValue(
   const result: Record<string, unknown> = {}
   for (const [key, entry] of Object.entries(source)) {
     if (isSensitivePublicField(parentKey, key, entry, source)) continue
-    if (source.type === 'session.projection' && source.key === 'workingDirectory' && key === 'value') {
+    if (
+      source.type === 'session.projection' &&
+      (source.key === 'workingDirectory' ||
+        source.key === 'workingDirectoryHost' ||
+        source.key === 'workingDirectoryEnvironment') &&
+      key === 'value'
+    ) {
       result[key] = null
       continue
     }
@@ -189,6 +195,8 @@ const SENSITIVE_PUBLIC_FIELDS = new Set([
   // particular, do not let a tool presentation reintroduce an absolute cwd.
   'cwd',
   'workingdirectory',
+  'workingdirectoryhost',
+  'workingdirectoryenvironment',
   'installtarget',
   'home',
 ])

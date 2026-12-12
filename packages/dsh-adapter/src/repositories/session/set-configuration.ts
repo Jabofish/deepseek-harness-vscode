@@ -142,8 +142,11 @@ async function applySessionConfiguration(
 
   const requestedPreset = configuration.preset.trim()
   const currentPreset = current.configuration.preset.trim()
+  const projectedPresetSelectable = current.projection?.values.agentPresetSelectable
+  const presetSelectable =
+    typeof projectedPresetSelectable === 'boolean' ? projectedPresetSelectable : current.blank
   const presetSelectionUnavailable =
-    current.status !== 'idle' || (deps.selectAgentPreset !== undefined && !current.blank)
+    current.status !== 'idle' || (deps.selectAgentPreset !== undefined && !presetSelectable)
   if (requestedPreset !== '' && requestedPreset !== currentPreset && presetSelectionUnavailable)
     throw unavailable('changing the agent preset of an existing session')
 

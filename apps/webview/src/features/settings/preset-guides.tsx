@@ -18,6 +18,11 @@ const presetGuides = {
     explanation: 'presets.guide.standardExplanation',
     usage: 'presets.guide.standardUsage',
   },
+  chat: {
+    intro: 'presets.guide.chatIntro',
+    explanation: 'presets.guide.chatExplanation',
+    usage: 'presets.guide.chatUsage',
+  },
   ptc: {
     intro: 'presets.guide.ptcIntro',
     explanation: 'presets.guide.ptcExplanation',
