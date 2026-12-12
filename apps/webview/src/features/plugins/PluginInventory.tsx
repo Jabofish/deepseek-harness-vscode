@@ -58,6 +58,8 @@ function presetName(preset: AgentPresetPluginGroup, t: Translate): string {
   switch (preset.id) {
     case 'standard':
       return t('presets.builtin.standard.name')
+    case 'chat':
+      return t('presets.builtin.chat.name')
     case 'ptc':
       return t('presets.builtin.ptc.name')
     case 'minimal':

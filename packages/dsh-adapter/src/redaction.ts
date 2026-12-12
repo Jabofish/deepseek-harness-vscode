@@ -207,6 +207,8 @@ const TOOL_PRIVATE_FIELDS = new Set([
   'baseurl',
   'cwd',
   'workingdirectory',
+  'workingdirectoryhost',
+  'workingdirectoryenvironment',
   'home',
   'executable',
   'executablepath',

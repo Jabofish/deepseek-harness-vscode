@@ -7,6 +7,7 @@ import { RuntimeMissingView } from './features/runtime/RuntimeMissingView.js'
 import { RuntimeConnectionView } from './features/runtime/RuntimeConnectionView.js'
 import { EmptySessionPosture } from './features/sessions/EmptySessionPosture.js'
 import { ConnectedComposer } from './features/composer/ConnectedComposer.js'
+import { isSessionPresetMutable } from './features/composer/SessionControls.js'
 import { useRecentPrompts } from './features/composer/prompt-history.js'
 import { ModsBand } from './features/mods/ModsBand.js'
 import { SessionInspector } from './features/inspector/SessionInspector.js'
@@ -1004,9 +1005,14 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
                             : { contextBreakdown: contextPressure.breakdown })}
                           promptMode={state.promptMode}
                           configurationDisabled={backend.kind !== 'connected'}
-                          presetMutable={
-                            activeSubagent === undefined && active.blank && active.status === 'idle'
-                          }
+                          presetMutable={isSessionPresetMutable({
+                            activeSubagent,
+                            blank: active.blank,
+                            status: active.status,
+                            ...(state.projections[active.id] === undefined
+                              ? {}
+                              : { projection: state.projections[active.id] }),
+                          })}
                           onConfigurationChange={composerOnConfigurationChange}
                           onPromptModeChange={composerOnPromptModeChange}
                           onCommand={composerOnCommand}
