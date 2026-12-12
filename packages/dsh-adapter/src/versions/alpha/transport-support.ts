@@ -1,5 +1,6 @@
 import { AppError } from '@dsh-vscode/domain'
 
+import type { AlphaV4SessionProfile } from '../alpha171/session-wire.js'
 import {
   isNonEmptyString,
   isNonEmptyStringArray,
@@ -22,22 +23,37 @@ export type AlphaResult = AlphaSuccess | AlphaFailure
 export type AlphaResponse = { readonly rpcId: string; readonly result: AlphaResult }
 export type LegacyResponse = { readonly rpcId: string; readonly result: AlphaResult }
 
-export function mapEmit(event: unknown, args: readonly unknown[]): readonly unknown[] {
+export function mapEmit(
+  event: unknown,
+  args: readonly unknown[],
+  profile?: AlphaV4SessionProfile,
+): readonly unknown[] {
   switch (event) {
     case 'api-session/added': {
       const summary = recordOrUndefined(args[0])
+      const originHandling =
+        summary === undefined
+          ? 'reject'
+          : profile?.normalizeAddedSessionOrigin !== undefined
+            ? profile.normalizeAddedSessionOrigin(summary.origin)
+            : summary.origin === undefined
+              ? 'ordinary'
+              : summary.origin === 'subagent'
+                ? 'subagent'
+                : 'reject'
       if (
         args.length !== 1 ||
         summary === undefined ||
         !isNonEmptyString(summary.sessionId) ||
         typeof summary.blank !== 'boolean' ||
         (summary.parentSessionId !== undefined && !isNonEmptyString(summary.parentSessionId)) ||
-        (summary.origin !== undefined && summary.origin !== 'subagent') ||
+        originHandling === 'reject' ||
         (summary.agentAvailable !== undefined && typeof summary.agentAvailable !== 'boolean') ||
         (summary.cwd !== undefined && typeof summary.cwd !== 'string') ||
         (summary.agentPreset !== undefined && typeof summary.agentPreset !== 'string')
       )
         throw malformedResponse('$events api-session/added')
+      if (originHandling === 'ignore') return []
       return [
         {
           type: 'host/session-added',
@@ -45,7 +61,7 @@ export function mapEmit(event: unknown, args: readonly unknown[]): readonly unkn
           blank: summary.blank,
           ...(summary.agentAvailable === undefined ? {} : { agentAvailable: summary.agentAvailable }),
           ...(summary.parentSessionId === undefined ? {} : { parentSessionId: summary.parentSessionId }),
-          ...(summary.origin === undefined ? {} : { origin: summary.origin }),
+          ...(originHandling === 'subagent' ? { origin: 'subagent' } : {}),
           ...(summary.cwd === undefined ? {} : { cwd: summary.cwd }),
           ...(summary.agentPreset === undefined ? {} : { agentPreset: summary.agentPreset }),
         },

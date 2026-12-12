@@ -507,7 +507,7 @@ function presetTranslationKey(id: string, name: string | undefined): string | un
     ['deep-research', 'controls.mode.research'],
     ['reasoning', 'controls.mode.research'],
     ['analysis', 'controls.mode.research'],
-    ['chat', 'controls.mode.chat'],
+    ['chat', 'presets.builtin.chat.name'],
     ['general', 'controls.mode.chat'],
     ['agent', 'controls.mode.agent'],
     ['subagent', 'controls.mode.subagent'],
@@ -521,6 +521,17 @@ function presetTranslationKey(id: string, name: string | undefined): string | un
     if (key !== undefined) return key
   }
   return undefined
+}
+
+export function isSessionPresetMutable(input: {
+  readonly activeSubagent: unknown
+  readonly blank: boolean
+  readonly status: string
+  readonly projection?: Readonly<Record<string, unknown>>
+}): boolean {
+  if (input.activeSubagent !== undefined || input.status !== 'idle') return false
+  const selectable = input.projection?.agentPresetSelectable
+  return typeof selectable === 'boolean' ? selectable : input.blank
 }
 
 export function permissionOptions(current: string, projected: readonly string[]): readonly string[] {

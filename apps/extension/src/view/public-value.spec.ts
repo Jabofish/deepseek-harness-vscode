@@ -10,7 +10,14 @@ describe('public Webview value projection', () => {
     const operationPath = path.join(root, 'next', 'file.ts')
     const outside = path.resolve('fixture-outside', 'secret.ts')
     const payload = {
-      projection: { values: { workingDirectory: path.join(root, 'next'), title: 'Fixture' } },
+      projection: {
+        values: {
+          workingDirectory: path.join(root, 'next'),
+          workingDirectoryHost: { id: 'ssh-fixture', cwd: outside },
+          workingDirectoryEnvironment: { id: 'env-fixture', cwd: outside },
+          title: 'Fixture',
+        },
+      },
       tool: { locations: [{ path: operationPath }, { path: outside }], presentation: { cwd: root } },
       installTarget: { spec: outside, version: '0.2.1-alpha.2' },
     }
@@ -22,7 +29,17 @@ describe('public Webview value projection', () => {
     expect(
       sanitizePublicValue({ type: 'session.projection', key: 'workingDirectory', value: root, sequence: 4 }),
     ).toEqual({ type: 'session.projection', key: 'workingDirectory', value: null, sequence: 4 })
+    expect(
+      sanitizePublicValue({
+        type: 'session.projection',
+        key: 'workingDirectoryHost',
+        value: { id: 'ssh-fixture', cwd: outside },
+        sequence: 5,
+      }),
+    ).toEqual({ type: 'session.projection', key: 'workingDirectoryHost', value: null, sequence: 5 })
     expect(JSON.stringify(result)).not.toContain(root)
+    expect(JSON.stringify(result)).not.toContain('ssh-fixture')
+    expect(JSON.stringify(result)).not.toContain('env-fixture')
   })
 
   it('retains the bounded session-search signal for the Webview', () => {

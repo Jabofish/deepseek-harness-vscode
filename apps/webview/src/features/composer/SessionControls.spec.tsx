@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentConfiguration, ModelDescriptor } from '@dsh-vscode/domain'
 import { I18nProvider } from '../../i18n.js'
-import { SessionControls } from './SessionControls.js'
+import { isSessionPresetMutable, SessionControls } from './SessionControls.js'
 
 const REASONER: readonly ModelDescriptor[] = [
   {
@@ -205,5 +205,49 @@ describe('permission catalog lifecycle', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Enable Auto' }).disabled).toBe(true)
     expect(onCommand).not.toHaveBeenCalled()
     cleanup()
+  })
+})
+
+describe('session preset mutability', () => {
+  it('prefers the authoritative agentPresetSelectable projection when present and falls back to blank', () => {
+    expect(
+      isSessionPresetMutable({
+        activeSubagent: undefined,
+        blank: false,
+        status: 'idle',
+        projection: { agentPresetSelectable: true },
+      }),
+    ).toBe(true)
+    expect(
+      isSessionPresetMutable({
+        activeSubagent: undefined,
+        blank: true,
+        status: 'idle',
+        projection: { agentPresetSelectable: false },
+      }),
+    ).toBe(false)
+    expect(
+      isSessionPresetMutable({
+        activeSubagent: undefined,
+        blank: true,
+        status: 'idle',
+      }),
+    ).toBe(true)
+    expect(
+      isSessionPresetMutable({
+        activeSubagent: undefined,
+        blank: false,
+        status: 'running',
+        projection: { agentPresetSelectable: true },
+      }),
+    ).toBe(false)
+    expect(
+      isSessionPresetMutable({
+        activeSubagent: { id: 'child' },
+        blank: true,
+        status: 'idle',
+        projection: { agentPresetSelectable: true },
+      }),
+    ).toBe(false)
   })
 })

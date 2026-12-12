@@ -1,12 +1,13 @@
 import type { AgentPresetDescriptor } from '@dsh-vscode/domain'
 import type { Translate } from '../../i18n.js'
 
-export type BuiltInPresetId = 'standard' | 'ptc' | 'minimal' | 'cordis'
+export type BuiltInPresetId = 'standard' | 'chat' | 'ptc' | 'minimal' | 'cordis'
 
 export function builtInPresetId(row: AgentPresetDescriptor): BuiltInPresetId | undefined {
   if (row.trust !== 'system') return undefined
   switch (row.id) {
     case 'standard':
+    case 'chat':
     case 'ptc':
     case 'minimal':
     case 'cordis':
