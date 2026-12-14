@@ -60,6 +60,7 @@ export interface SessionOpenHost {
   readonly nextSessionModelDirectoryGeneration: () => number
   readonly getSessionModelDirectoryGeneration: () => number
   readonly getGoalReadGeneration: () => number
+  readonly getJobActivityRevision?: (sessionId: string) => number
   readonly nextQueueReadGeneration: () => number
   readonly getQueueReadGeneration: () => number
   readonly setGoalActivationAvailable: () => void
@@ -68,6 +69,7 @@ export interface SessionOpenHost {
 
 interface SessionAdvisoryReads {
   readonly goalGeneration: number
+  readonly jobActivityRevision: number
   readonly queueGeneration: number
   readonly queue: Promise<readonly QueuedInput[] | undefined>
   readonly goals: Promise<readonly GoalView[] | undefined>
@@ -107,6 +109,7 @@ export function createSessionOpenController(host: SessionOpenHost): {
   const { requestFeedbackSnapshot } = feedbackCache
   const readAdvisoryData = (sessionId: string): SessionAdvisoryReads => ({
     goalGeneration: host.getGoalReadGeneration(),
+    jobActivityRevision: host.getJobActivityRevision?.(sessionId) ?? 0,
     queueGeneration: host.nextQueueReadGeneration(),
     queue: safeList<QueuedInput>(
       client,
@@ -160,7 +163,11 @@ export function createSessionOpenController(host: SessionOpenHost): {
           },
         )
         let sessions = current.sessions
-        if (key === 'jobs' && items !== undefined) {
+        if (
+          key === 'jobs' &&
+          items !== undefined &&
+          (host.getJobActivityRevision?.(sessionId) ?? 0) === reads.jobActivityRevision
+        ) {
           const running = replayed.jobs.some((job) => job.status === 'running' || job.status === 'stopping')
           sessions = updateSessionById(sessions, sessionId, (session) => {
             if ((session.hasRunningJobs === true) === running) return session

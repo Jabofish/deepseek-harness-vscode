@@ -1,5 +1,5 @@
 import type { PluginInstallProgressView, SubagentCatalog, QuestionSettlements } from '@dsh-vscode/domain'
-import { PLAY_COMPLETION_CUE_EVENT } from '@dsh-vscode/webview-protocol'
+import { PLAY_COMPLETION_CUE_EVENT, sessionJobsActivitySchema } from '@dsh-vscode/webview-protocol'
 import type { ProtocolClient } from '../protocol-client.js'
 import type { PluginInstallRecoveryController } from '../plugin-install-recovery.js'
 import type { AppState, StateSetter } from './types.js'
@@ -38,6 +38,7 @@ export interface HostEventSubscriptionLifecycle {
   readonly clearStartupRestorePending: () => void
   readonly getOpenVersion: () => number
   readonly incrementGoalReadGeneration: () => void
+  readonly advanceJobActivityRevision: (sessionId?: string) => void
   readonly isDisposed: () => boolean
   readonly setGoalActivationAvailable: (available: boolean) => void
 }
@@ -183,6 +184,7 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
       (message.name === 'connection.lost' || (message.name === 'connection.snapshot' && !sameConnection))
     ) {
       permissionCatalogGeneration += 1
+      lifecycle.advanceJobActivityRevision()
       lifecycle.invalidateGlobalCatalogs()
     }
     if (
@@ -228,6 +230,11 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
     }
     if (parsedEvent?.type === 'goal.updated' && parsedEvent.sessionId === getState().activeSessionId)
       lifecycle.incrementGoalReadGeneration()
+    if (parsedEvent?.type === 'jobs.updated') lifecycle.advanceJobActivityRevision(parsedEvent.sessionId)
+    if (message.type === 'event' && message.name === 'session.jobs.activity') {
+      const parsed = sessionJobsActivitySchema.safeParse(message.payload)
+      if (parsed.success) lifecycle.advanceJobActivityRevision(parsed.data.sessionId)
+    }
     if (parsedEvent?.type === 'turn.started' || parsedEvent?.type === 'turn.ended')
       turnWatchers.notify(parsedEvent)
     const messageSessionId =

@@ -12,6 +12,7 @@ export interface JobActionHost {
   readonly client: ProtocolClient
   readonly getState: () => AppState
   readonly setState: StateSetter
+  readonly getJobActivityRevision?: (sessionId: string) => number
 }
 
 export interface JobActions {
@@ -157,6 +158,8 @@ export function createJobActions(host: JobActionHost): JobActions {
       const sessionId = readState().activeSessionId
       if (sessionId === undefined || !readState().jobControllerAvailable)
         throw new Error(translate('jobs.unavailable'))
+      const activityBeforeKill = host.getJobActivityRevision?.(sessionId) ?? 0
+      const jobsBeforeKill = readState().jobs
       const result = object(
         await host.client.request<unknown>({
           type: 'job.kill',
@@ -175,14 +178,21 @@ export function createJobActions(host: JobActionHost): JobActions {
         const running = rows.some((job) => job.status === 'running' || job.status === 'stopping')
         setState((current) => {
           if (current.activeSessionId !== sessionId) return current
-          const sessions = updateSessionById(current.sessions, sessionId, (session) => {
-            if ((session.hasRunningJobs === true) === running) return session
-            if (running) return { ...session, hasRunningJobs: true }
-            const { hasRunningJobs: _removed, ...rest } = session
-            void _removed
-            return rest
-          })
-          return { ...current, jobs: rows, sessions }
+          const liveActivityAdvanced = (host.getJobActivityRevision?.(sessionId) ?? 0) !== activityBeforeKill
+          const sessions = liveActivityAdvanced
+            ? current.sessions
+            : updateSessionById(current.sessions, sessionId, (session) => {
+                if ((session.hasRunningJobs === true) === running) return session
+                if (running) return { ...session, hasRunningJobs: true }
+                const { hasRunningJobs: _removed, ...rest } = session
+                void _removed
+                return rest
+              })
+          return {
+            ...current,
+            jobs: current.jobs !== jobsBeforeKill ? current.jobs : rows,
+            sessions,
+          }
         })
       }
       return result.outcome

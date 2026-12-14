@@ -33,7 +33,7 @@ class JobClient {
     | {
         readonly type: WebviewRequest['type']
         readonly promise: Promise<unknown>
-        readonly resolve: () => void
+        readonly resolve: (value?: unknown) => void
         readonly reject: (reason: unknown) => void
       }
     | undefined
@@ -50,12 +50,12 @@ class JobClient {
   }
 
   public deferNextRequest(type: WebviewRequest['type']): {
-    readonly resolve: () => void
+    readonly resolve: (value?: unknown) => void
     readonly reject: (reason: unknown) => void
   } {
-    let resolve!: () => void
+    let resolve!: (value?: unknown) => void
     let reject!: (reason: unknown) => void
-    const promise = new Promise<void>((resolvePromise, rejectPromise) => {
+    const promise = new Promise<unknown>((resolvePromise, rejectPromise) => {
       resolve = resolvePromise
       reject = rejectPromise
     })
@@ -107,6 +107,8 @@ class JobClient {
         }
       case 'job.list':
         return [job]
+      case 'job.kill':
+        return { outcome: 'requested' }
       case 'job.follow.start':
         if (this.rejectJobFollowStart) throw new Error('job follow start unavailable')
         return undefined
@@ -313,6 +315,44 @@ describe('AppStore Job follow', () => {
 
       expect(store.jobFollow?.job?.status).toBe('completed')
       expect(store.jobFollow?.chunks.map((chunk) => chunk.text)).toEqual(['finished'])
+    } finally {
+      store.dispose()
+    }
+  })
+
+  it('preserves live session.jobs.activity when a post-kill job.list resolves with a stale stopping row', async () => {
+    const { client, store } = await openJobStore()
+
+    try {
+      client.emit('session.jobs.activity', { sessionId: SESSION_ID, running: true })
+      expect(store.getState().sessions.find((row) => row.id === SESSION_ID)?.hasRunningJobs).toBe(true)
+
+      const listCountBefore = client.requests.filter((request) => request.type === 'job.list').length
+      const listDeferred = client.deferNextRequest('job.list')
+      const killPromise = store.killJob(job.id)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(client.requests.filter((request) => request.type === 'job.list').length).toBe(
+        listCountBefore + 1,
+      )
+
+      // The job finishes while the post-kill advisory job.list is still in flight.
+      client.emit('session.jobs.activity', { sessionId: SESSION_ID, running: false })
+      expect(store.getState().sessions.find((row) => row.id === SESSION_ID)?.hasRunningJobs).toBeUndefined()
+
+      listDeferred.resolve([{ ...job, status: 'stopping' }])
+      await expect(killPromise).resolves.toBe('requested')
+
+      expect(store.getState().sessions.find((row) => row.id === SESSION_ID)?.hasRunningJobs).toBeUndefined()
+
+      // Without an intervening live event, a settled post-kill job.list still clears hasRunningJobs.
+      client.emit('session.jobs.activity', { sessionId: SESSION_ID, running: true })
+      expect(store.getState().sessions.find((row) => row.id === SESSION_ID)?.hasRunningJobs).toBe(true)
+      const settledDeferred = client.deferNextRequest('job.list')
+      const secondKill = store.killJob(job.id)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      settledDeferred.resolve([settledJob])
+      await expect(secondKill).resolves.toBe('requested')
+      expect(store.getState().sessions.find((row) => row.id === SESSION_ID)?.hasRunningJobs).toBeUndefined()
     } finally {
       store.dispose()
     }

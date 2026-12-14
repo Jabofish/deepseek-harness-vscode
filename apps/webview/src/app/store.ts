@@ -205,8 +205,32 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     return state.sessions.find((candidate) => candidate.id === subagent.entry.parentSessionId)
       ?.workspaceFolderId
   }
+  let jobActivityCounter = 0
+  let jobActivityBaseline = 0
+  const jobActivityRevisionBySession = new Map<string, number>()
+  const getJobActivityRevision = (sessionId: string): number =>
+    jobActivityRevisionBySession.get(sessionId) ?? jobActivityBaseline
+  const advanceJobActivityRevision = (sessionId?: string): void => {
+    if (sessionId === undefined) {
+      jobActivityBaseline = ++jobActivityCounter
+      jobActivityRevisionBySession.clear()
+      return
+    }
+    const next = ++jobActivityCounter
+    if (jobActivityRevisionBySession.has(sessionId)) jobActivityRevisionBySession.delete(sessionId)
+    else if (jobActivityRevisionBySession.size >= 1_024) {
+      const oldest = jobActivityRevisionBySession.keys().next().value
+      if (oldest !== undefined) jobActivityRevisionBySession.delete(oldest)
+    }
+    jobActivityRevisionBySession.set(sessionId, next)
+  }
   const accountActions = createAccountActions({ client, getState: () => state, setState })
-  const jobActions = createJobActions({ client, getState: () => state, setState })
+  const jobActions = createJobActions({
+    client,
+    getState: () => state,
+    setState,
+    getJobActivityRevision,
+  })
   const featureActions = createFeatureActions({
     client,
     getState: () => state,
@@ -527,6 +551,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     nextSessionModelDirectoryGeneration: () => ++sessionModelDirectoryGeneration,
     getSessionModelDirectoryGeneration: () => sessionModelDirectoryGeneration,
     getGoalReadGeneration: () => goalReadGeneration,
+    getJobActivityRevision,
     nextQueueReadGeneration: () => ++queueReadGeneration,
     getQueueReadGeneration: () => queueReadGeneration,
     setGoalActivationAvailable: () => {
@@ -723,6 +748,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
       incrementGoalReadGeneration: () => {
         goalReadGeneration += 1
       },
+      advanceJobActivityRevision,
       isDisposed: () => disposed,
       setGoalActivationAvailable: (available) => {
         goalActivationAvailable = available
