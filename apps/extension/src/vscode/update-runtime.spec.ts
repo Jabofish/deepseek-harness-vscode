@@ -43,15 +43,15 @@ function updater(
 
 describe('DshRuntimeUpdater', () => {
   it.each([
-    { next: '0.3.0-rc.1', expectedNext: '0.3.0-rc.1' },
+    { next: '0.3.0-rc.2', expectedNext: '0.3.0-rc.2' },
     { next: '0.2.3-alpha.1', expectedNext: undefined },
-  ])('offers 0.3.0-rc.1 and refuses Alpha.1 when next points to $next', async ({ next, expectedNext }) => {
+  ])('offers 0.3.0-rc.2 and refuses Alpha.1 when next points to $next', async ({ next, expectedNext }) => {
     const execute: ExecuteRuntimeCommand = (_executable, args) => {
       if (args[0] === 'list') return Promise.resolve({ stdout: '{}', stderr: '' })
       if (args[0] !== 'view') throw new Error('install must not run')
       return Promise.resolve({
         stdout: JSON.stringify({
-          'dist-tags': { latest: '0.3.0-rc.1', next, alpha: '0.3.0-alpha.1' },
+          'dist-tags': { latest: '0.3.0-rc.2', next, alpha: '0.3.0-alpha.1' },
           versions: [
             '0.2.2-rc.5',
             '0.2.3-alpha.1',
@@ -60,6 +60,7 @@ describe('DshRuntimeUpdater', () => {
             '0.2.3-alpha.4',
             '0.3.0-alpha.1',
             '0.3.0-rc.1',
+            '0.3.0-rc.2',
           ],
         }),
         stderr: '',
@@ -68,9 +69,10 @@ describe('DshRuntimeUpdater', () => {
     const subject = updater(execute, runtime('0.2.2-rc.5'))
     const snapshot = await subject.checkForUpdates()
     expect(snapshot).toMatchObject({
-      latestVersion: '0.3.0-rc.1',
-      latestTagVersion: '0.3.0-rc.1',
+      latestVersion: '0.3.0-rc.2',
+      latestTagVersion: '0.3.0-rc.2',
       availableVersions: [
+        '0.3.0-rc.2',
         '0.3.0-rc.1',
         '0.3.0-alpha.1',
         '0.2.3-alpha.4',

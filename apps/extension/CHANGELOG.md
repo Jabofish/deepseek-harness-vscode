@@ -6,6 +6,16 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 ## Unreleased
 
+## 0.5.1
+
+### Changes
+
+- **DSH `0.3.0-rc.2` support and installer default.** Add exact compatibility with `@deepseek-ai/dsh@0.3.0-rc.2` (`rc302`) and update the guided installation default to `@deepseek-ai/dsh@0.3.0-rc.2` (requiring Node `^24.22.3 || >=26.13.1`).
+
+### 更新内容
+
+- **支持 DSH `0.3.0-rc.2` 并更新默认引导版本。** 新增 `@deepseek-ai/dsh@0.3.0-rc.2`（`rc302`）精确适配，并将扩展引导安装默认包更新为 `@deepseek-ai/dsh@0.3.0-rc.2`（要求 Node `^24.22.3 || >=26.13.1`）。
+
 ## 0.5.0
 
 ### Changes

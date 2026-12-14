@@ -73,7 +73,7 @@ describe('runtime installer', () => {
     const harness = createHarness()
     await harness.installer.copyInstallCommand()
     expect(harness.writeText).toHaveBeenCalledWith(
-      'npm install --global @deepseek-ai/dsh@0.3.0-rc.1 --ignore-scripts --engine-strict',
+      'npm install --global @deepseek-ai/dsh@0.3.0-rc.2 --ignore-scripts --engine-strict',
     )
   })
 
