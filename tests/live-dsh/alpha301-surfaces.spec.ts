@@ -15,6 +15,7 @@ const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
 const protocols: Readonly<Record<string, string>> = {
   '0.3.0-alpha.1': 'alpha301',
   '0.3.0-rc.1': 'rc301',
+  '0.3.0-rc.2': 'rc302',
 }
 const enabled = process.env.DSH_LIVE_SMOKE === '1' && protocols[version] !== undefined
 
