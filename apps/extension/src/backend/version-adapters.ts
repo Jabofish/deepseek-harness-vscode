@@ -1,4 +1,5 @@
 import {
+  Rc301VersionAdapter,
   Alpha301VersionAdapter,
   Alpha234VersionAdapter,
   Alpha233VersionAdapter,
@@ -58,6 +59,7 @@ import type { createAdapterOptions } from './adapter-options.js'
 
 /** Exact versions take precedence in this order; registration has one source of truth. */
 const VERSION_ADAPTER_CONSTRUCTORS = [
+  Rc301VersionAdapter,
   Alpha301VersionAdapter,
   Alpha234VersionAdapter,
   Alpha233VersionAdapter,

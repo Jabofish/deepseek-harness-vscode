@@ -11,7 +11,14 @@
 
 export const alpha301SessionList = {
   items: [
-    { sessionId: 'root-fixture', cwd: '/fixture/workspace', updatedAt: 100, running: false, blank: false },
+    {
+      sessionId: 'root-fixture',
+      cwd: '/fixture/workspace',
+      updatedAt: 100,
+      running: false,
+      blank: false,
+      agentAvailable: true,
+    },
     {
       sessionId: 'rewind-fixture',
       parentSessionId: 'root-fixture',
@@ -20,6 +27,7 @@ export const alpha301SessionList = {
       updatedAt: 103,
       running: false,
       blank: false,
+      agentAvailable: true,
     },
     {
       sessionId: 'side-fixture',
@@ -29,6 +37,7 @@ export const alpha301SessionList = {
       updatedAt: 101,
       running: false,
       blank: false,
+      agentAvailable: true,
     },
     {
       sessionId: 'subagent-fixture',
@@ -37,6 +46,7 @@ export const alpha301SessionList = {
       updatedAt: 102,
       running: false,
       blank: false,
+      agentAvailable: true,
     },
   ],
 } as const

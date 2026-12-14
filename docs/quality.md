@@ -111,14 +111,14 @@ Build first. The runner uses a locally installed VS Code executable that meets t
 pnpm build
 $env:DSH_VSCODE_E2E_EXECUTABLE = '<path-to-Code-executable>'
 $env:DSH_VSCODE_E2E_MODE = 'attach-only'
-node --experimental-transform-types tests/vscode-e2e/run.ts
+node tests/vscode-e2e/run.ts
 ```
 
 POSIX shell:
 
 ```sh
 pnpm build
-DSH_VSCODE_E2E_EXECUTABLE='<path-to-Code-executable>' DSH_VSCODE_E2E_MODE=attach-only node --experimental-transform-types tests/vscode-e2e/run.ts
+DSH_VSCODE_E2E_EXECUTABLE='<path-to-Code-executable>' DSH_VSCODE_E2E_MODE=attach-only node tests/vscode-e2e/run.ts
 ```
 
 The default `attach-only` mode drives a real Extension Host against a controlled loopback fixture. It covers activation, commands and transport. Each run uses disposable VS Code user data and extension directories. The runner sets machine-scoped options in User settings and checks the effective settings before connecting. Use managed mode for the real DSH launch path and the manual scenarios below for chat interaction.

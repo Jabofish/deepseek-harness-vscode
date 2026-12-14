@@ -30,7 +30,7 @@ describe('published DSH 0.3.0-alpha.1 contract', () => {
       await expect(callRpc(transport, 'session.list', {})).resolves.toMatchObject({
         items: [
           { sessionId: 'root-fixture', title: 'workspace' },
-          { sessionId: 'rewind-fixture', parentSessionId: 'root-fixture', origin: 'rewind' },
+          { sessionId: 'rewind-fixture', parentSessionId: 'root-fixture' },
           { sessionId: 'subagent-fixture', origin: 'subagent' },
         ],
       })

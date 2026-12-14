@@ -11,7 +11,12 @@ import { AlphaLoopbackApiClient } from '../../packages/dsh-adapter/src/versions/
 import { unwrapRpcResultValue } from '../../packages/dsh-adapter/src/versions/rc6/rpc.js'
 import { canConnect, LIVE_TIMEOUT_MS, runtimePackageRoot, startManagedRuntime } from './harness.js'
 
-const enabled = process.env.DSH_LIVE_SMOKE === '1' && process.env.DSH_LIVE_RUNTIME_VERSION === '0.3.0-alpha.1'
+const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
+const protocols: Readonly<Record<string, string>> = {
+  '0.3.0-alpha.1': 'alpha301',
+  '0.3.0-rc.1': 'rc301',
+}
+const enabled = process.env.DSH_LIVE_SMOKE === '1' && protocols[version] !== undefined
 
 function approvalRememberProbe(moduleUrl: (name: string) => string): string {
   return `
@@ -78,12 +83,12 @@ export function apply(ctx) {
 `
 }
 
-describe.skipIf(!enabled)('native 0.3.0-alpha.1 surfaces', () => {
+describe.skipIf(!enabled)('native 0.3.0-alpha.1 / 0.3.0-rc.1 surfaces', () => {
   it(
     'discovers the built-in chat preset, reads agentPresetSelectable, and settles a 4-option remember approval',
     async () => {
       const executable = process.env.DSH_LIVE_RUNTIME
-      if (executable === undefined) throw new Error('Select the exact DSH 0.3.0-alpha.1 CLI entry.')
+      if (executable === undefined) throw new Error('Select the exact DSH 0.3.0 CLI entry.')
       const runtimeRequire = createRequire(path.join(runtimePackageRoot(executable), 'package.json'))
       const home = await mkdtemp(path.join(os.tmpdir(), 'dsh-live-alpha301-'))
       let runtime: Awaited<ReturnType<typeof startManagedRuntime>> | undefined
@@ -102,7 +107,7 @@ describe.skipIf(!enabled)('native 0.3.0-alpha.1 surfaces', () => {
         )
         runtime = await startManagedRuntime({ dshHome: home, patchFile, removeDshHomeOnStop: true })
         const { backend } = runtime
-        expect(backend.connection.capabilities.protocolVersion).toBe('alpha301')
+        expect(backend.connection.capabilities.protocolVersion).toBe(protocols[version])
 
         const roster = await backend.presets.list()
         expect(roster.presets.some((preset) => preset.id === 'chat')).toBe(true)

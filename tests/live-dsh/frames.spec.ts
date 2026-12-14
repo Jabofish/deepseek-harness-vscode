@@ -250,6 +250,7 @@ async function absentIdentityFrames(
       'alpha233',
       'alpha234',
       'alpha301',
+      'rc301',
     ].includes(backend.connection.capabilities.protocolVersion)
   ) {
     // These hosts read a full image reference without checking log ownership.
