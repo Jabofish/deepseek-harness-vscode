@@ -6,29 +6,21 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 ## Unreleased
 
+## 0.5.0
+
 ### Changes
 
-- The General settings connection card shows the configured external address in its address field and applies that value without retyping. Only this normalized user-configured origin is sent to the Webview; discovered and managed endpoints, ports and launch URLs stay in the Extension Host.
-- Restored sessions return to the active list when the Host confirms the archive change.
-- Add exact compatibility with DSH `0.2.3-alpha.3`, including Session V4 side-origin handling.
-- Update the bundled `ws` WebSocket dependency to 8.23.1 to close a denial-of-service advisory in the shipped graph.
-- The session archive filter now reads **Active**, **All** and **Archived**, so every option states what the list shows.
-- Filter credential-named variables before launching managed DSH. The default `DEEPSEEK_API_KEY` and names explicitly selected through `DSH_VSCODE_FORWARD_ENV` pass through.
-- Show a blocking question that a DSH restart interrupted as a read-only card with the recorded question and options, instead of only a failed tool call.
-- Support DSH `0.2.3-alpha.4` with its model catalog, default-model initialization, and desktop file Remotes.
-- Support DSH `0.3.0-alpha.1` with Session V4 `rewind` origins, `workspace-root/change` `host` metadata and `workingDirectoryHost` redaction, paired blocking-approval `remember` actions, `agentPresetSelectable`, and localized fallback copy for the built-in `chat` preset.
+- **DSH `0.3.0-rc.1` support and installer default.** Add exact compatibility with DSH `0.2.3-alpha.3`, `0.2.3-alpha.4`, `0.3.0-alpha.1` and `0.3.0-rc.1`, covering Session V4 `side` and `rewind` origins, `workspace-root/change` `host` metadata and `workingDirectoryHost` redaction, Host model catalog and desktop file Remotes, paired blocking-approval `remember` actions, `agentPresetSelectable`, and localized fallback copy for the built-in `chat` preset. Guided installation now defaults to `@deepseek-ai/dsh@0.3.0-rc.1` (requiring Node `^24.22.3 || >=26.13.1`).
+- **Sessions and questions.** Restored sessions return to the active list when the Host confirms the archive change. The session archive filter reads **Active**, **All** and **Archived**. Blocking questions interrupted by a DSH restart appear as read-only cards with the recorded question and options instead of only a failed tool call.
+- **Connection settings.** The General settings connection card shows the configured external address in its address field and applies that value without retyping; discovered and managed endpoints, ports and launch URLs stay in the Extension Host. External connections can declare an explicit wire version in connection settings.
+- **Security and build hardening.** Filter credential-named variables before launching managed DSH (forwarding `DEEPSEEK_API_KEY` and names listed in `DSH_VSCODE_FORWARD_ENV`), update bundled `ws` to 8.23.1, and disable dependency lifecycle scripts (`--ignore-scripts`) across CI and release VSIX workflows.
 
 ### 更新内容
 
-- 常规设置的连接卡直接在地址栏显示已配置的外部地址，应用时无需重新输入。只有这个经规范化的用户配置 origin 会发送到 Webview；发现或托管的 endpoint、端口和 launch URL 仍保留在 Extension Host。
-- Host 确认取消归档后，会话重新出现在活动列表中。
-- 新增 DSH `0.2.3-alpha.3` 精确适配，支持 Session V4 的 `side` 来源字段。
-- 将内置 `ws` WebSocket 依赖升级到 8.23.1，修复已发布依赖图中的拒绝服务漏洞。
-- 会话归档筛选改为 **活跃**、**全部** 和 **已归档**，每个选项都说明列表显示的内容。
-- 启动托管 DSH 前过滤名称匹配凭据规则的变量。默认的 `DEEPSEEK_API_KEY` 和通过 `DSH_VSCODE_FORWARD_ENV` 显式指定的变量会传给 DSH。
-- DSH 重启中断的阻塞式提问显示为带问题和选项的只读卡片，不再只是失败的工具调用。
-- 支持 DSH `0.2.3-alpha.4`，适配模型目录、默认模型初始化和桌面文件 Remote。
-- 支持 DSH `0.3.0-alpha.1`，适配 Session V4 `rewind` 来源、`workspace-root/change` `host` 元数据及 `workingDirectoryHost` 脱敏、成对 `remember` 阻塞授权、`agentPresetSelectable` 投影与内置 `chat` 预设本地化回退文案。
+- **支持 DSH `0.3.0-rc.1` 并更新默认引导版本。** 新增 DSH `0.2.3-alpha.3`、`0.2.3-alpha.4`、`0.3.0-alpha.1` 与 `0.3.0-rc.1` 精确适配，涵盖 Session V4 的 `side` / `rewind` 来源、`workspace-root/change` 的 `host` 元数据与 `workingDirectoryHost` 脱敏、Host 模型目录与桌面文件 Remote、成对 `remember` 阻塞授权、`agentPresetSelectable` 投影，以及内置 `chat` 预设的本地化回退文案。引导安装默认包更新为 `@deepseek-ai/dsh@0.3.0-rc.1`（要求 Node `^24.22.3 || >=26.13.1`）。
+- **会话与提问体验。** Host 确认取消归档后，会话重新出现在活动列表中；会话归档筛选改为 **活跃**、**全部** 和 **已归档**；DSH 重启中断的阻塞式提问显示为带问题和选项的只读卡片，不再只是失败的工具调用。
+- **连接设置。** 常规设置的连接卡直接在地址栏显示已配置的外部地址且应用时无需重新输入，发现或托管的 endpoint、端口与 launch URL 仍保留在 Extension Host；外部连接支持显式声明协议版本。
+- **安全与构建加固。** 启动托管 DSH 前过滤凭据命名环境变量（保留默认的 `DEEPSEEK_API_KEY` 及 `DSH_VSCODE_FORWARD_ENV` 显式指定的变量）；内置 `ws` 升级至 8.23.1；CI 与发布打包工作流统一以 `--ignore-scripts` 禁用依赖生命周期脚本。
 
 ## 0.4.11
 

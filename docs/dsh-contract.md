@@ -12,7 +12,7 @@
 
 ## 上游来源与安装默认
 
-本仓库记录的最新发布包为 `@deepseek-ai/dsh@0.3.0-alpha.1`。扩展引导安装默认包为 `@deepseek-ai/dsh@0.2.2-rc.5`，即最新已验证的 RC。两个值分别由 `LATEST_PUBLISHED_DSH_VERSION` 和 `DEFAULT_INSTALL_DSH_VERSION` 维护。npm 的实时 dist-tag 需另行查询。安装和更新检查所选包的 Node 版本要求，并验证 npm 全局启动器报告的精确版本，独立于用户配置和 PATH 中的运行时。启动器验证失败时，可在设置中重装该包。隔离运行方法见[质量流程](quality.md)，验收状态见[能力矩阵](capability-matrix.md)。
+本仓库记录的最新发布包为 `@deepseek-ai/dsh@0.3.0-rc.1`。扩展引导安装默认包为 `@deepseek-ai/dsh@0.3.0-rc.1`，即最新已验证的 RC。两个值分别由 `LATEST_PUBLISHED_DSH_VERSION` 和 `DEFAULT_INSTALL_DSH_VERSION` 维护。npm 的实时 dist-tag 需另行查询。安装和更新检查所选包的 Node 版本要求，并验证 npm 全局启动器报告的精确版本，独立于用户配置和 PATH 中的运行时。启动器验证失败时，可在设置中重装该包。隔离运行方法见[质量流程](quality.md)，验收状态见[能力矩阵](capability-matrix.md)。
 
 历史 Host API 的固定基线是提交 [`47f943859bef60e4160492346772ded9b24f765a`](https://github.com/deepseek-ai/deepseek-harness/tree/47f943859bef60e4160492346772ded9b24f765a)：[RPC map](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/packages/host/apiproxy/src/api/rpc-map.ts)、[events](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/packages/host/apiproxy/src/api/events.ts)、[tool catalog](https://github.com/deepseek-ai/deepseek-harness/tree/47f943859bef60e4160492346772ded9b24f765a/packages/core/tools)。它只证明该 Host API 家族；较新的 Connection/Gateway、typed Remote 和 Session Controller 必须从**目标版本自己的 tag/commit 和实际存在的接口文件**核对。尤其 `0.1.5-rc.2` 与 `0.1.5-rc.3` 的 wire 比较不能引用上述已不存在的旧 RPC 文件；两者被适配器消费的 Session Controller、typed Remote、Connection/Gateway 与工具运行时源码相同，仍保留各自精确身份。
 
@@ -58,6 +58,7 @@
 | `0.2.3-alpha.3`                                                                     | `alpha233`                                      | 精确支持 V4 侧会话头及普通会话目录过滤。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                                                       |
 | `0.2.3-alpha.4`                                                                     | `alpha234`                                      | 精确支持 Host 模型与桌面文件 Remote 的新命名空间，沿用 Session V4。                                                                                                   |
 | `0.3.0-alpha.1`                                                                     | `alpha301`                                      | 精确支持 Session V4 `rewind` 来源、`workspace-root/change` `host` 元数据、成对 `remember` 阻塞授权与 `agentPresetSelectable`。Node 要求为 `^24.22.3 \|\| >=26.13.1`。 |
+| `0.3.0-rc.1`                                                                        | `rc301`                                         | 精确沿用 `alpha301` 的 Gateway、Session V4、Host Remote、预设与成对阻塞授权契约，并作为引导安装默认版本。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                      |
 
 `0.1.7-rc.2` 的固定源码是 [tag `dsh-v0.1.7-rc.2`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.1.7-rc.2)，提交 `477b4f420553e8a52c2fbccc464d7561b239c443`。其他新增版本也必须在 fixture 注明 tag、commit、文件和类型；版本身份、schema、错误词汇、启动参数与能力声明一起核对。
 
@@ -258,6 +259,12 @@ SessionStore 与 SessionData 的内部拆分保留了扩展读取的 V4 记录�
 - [Agent 预设注册表](https://github.com/deepseek-ai/deepseek-harness/blob/741a7ae1a55f760398cf93ae3fd9dbd97cb07e90/packages/preset/agent-preset-registry/src/session.ts)新增 `agentPresetSelectable` 投影与内置 `chat` 预设，[latest-reminder](https://github.com/deepseek-ai/deepseek-harness/blob/741a7ae1a55f760398cf93ae3fd9dbd97cb07e90/packages/context/latest-reminder/src/index.ts) 新增 `latest-reminder` 注入式用户消息来源。Webview 在存在 `agentPresetSelectable` 时以其为准（旧运行时回退到 `blank`），并在运行时未提供文案时为内置 `chat` 预设提供本地化回退名称与说明。可选 `listBundles` 过滤、内置化的 `deepseek-chat-import`、Device Hub、Rewind、Computer Use 与执行主机 Remote 均不新增扩展控件。
 
 脱敏 fixture 与跨层测试覆盖精确准入、相邻版本拒绝、`rewind`/`side` 会话头与 `$events`、`workspace-root/change` `host` 校验与 `workingDirectoryHost` 脱敏、成对 `remember` 授权归一、`latest-reminder` 分类、`agentPresetSelectable` 可切换判定及内置 `chat` 预设展示。隔离原生 DSH 与真实 VS Code 验证需要满足 Node `^24.22.3 || >=26.13.1` 的运行环境；相关能力保持 `PARTIAL`。
+
+### `0.3.0-rc.1`
+
+`0.3.0-rc.1` 固定到 [tag `dsh-v0.3.0-rc.1`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.1)，提交 `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87`。`rc301` 独立继承 `alpha301` 并拥有专属精确身份，不参与未知版本回退。适配时 npm `latest` 与 `next` 均指向 `0.3.0-rc.1`，同时作为扩展引导安装默认版本（`DEFAULT_INSTALL_DSH_VERSION`），要求 Node `^24.22.3 || >=26.13.1`；`alpha` 仍为 `0.3.0-alpha.1`。
+
+Adapter 消费的 Gateway、Session V4（含 `origin: 'rewind'` 与 `workspace-root/change` `host`）、Host 模型与桌面文件 Remote、预设注册表（含内置 `chat` 与 `agentPresetSelectable`）、成对 `remember` 阻塞授权、Schedule 及 Plugin Manager 线协议与 `0.3.0-alpha.1` 一致。上游移除了实验包 `@deepseek-ai/dsh-client-ui-rewind`，调整了实验性 Computer Use / `app-cast` 设置与[官方扩展包顺序](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/util/official-bundles/src/plugin-manager.ts)，并升级了 vendored Cordis 依赖，均不新增扩展控件。在真实 VS Code UI 验收完成前，相关能力继续保持 `PARTIAL`。
 
 ### 历史 master 预适配
 

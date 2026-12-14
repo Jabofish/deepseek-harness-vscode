@@ -34,10 +34,23 @@ export function alphaSessionList(value: unknown, profile?: AlphaV4SessionProfile
     if (item === undefined || typeof item.sessionId !== 'string' || item.sessionId.trim() === '')
       throw new Error('session list item is malformed')
     if (profile?.includeSessionSummary?.(item) === false) continue
+    const originHandling = profile?.normalizeAddedSessionOrigin?.(item.origin)
+    if (originHandling === 'ignore') continue
+    if (originHandling === 'reject') throw new Error('session list item origin is unsupported')
+    const normalizedItem =
+      originHandling === 'ordinary' && item.origin !== undefined
+        ? (({ origin: _origin, ...rest }) => {
+            void _origin
+            return rest
+          })(item)
+        : item
     items.push(
-      hasDefinedAlphaTitle(item)
-        ? item
-        : { ...item, title: workspaceTitleFromPath(item.cwd) ?? item.sessionId },
+      hasDefinedAlphaTitle(normalizedItem)
+        ? normalizedItem
+        : {
+            ...normalizedItem,
+            title: workspaceTitleFromPath(normalizedItem.cwd) ?? normalizedItem.sessionId,
+          },
     )
   }
   return { ...record, items }

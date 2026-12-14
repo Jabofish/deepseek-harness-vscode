@@ -29,6 +29,7 @@ describe.each([
   { version: '0.2.3-alpha.3', protocol: 'alpha233' },
   { version: '0.2.3-alpha.4', protocol: 'alpha234' },
   { version: '0.3.0-alpha.1', protocol: 'alpha301' },
+  { version: '0.3.0-rc.1', protocol: 'rc301' },
 ])('$protocol production Adapter assembly', ({ version, protocol }) => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())

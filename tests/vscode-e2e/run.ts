@@ -7,7 +7,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runTests } from '@vscode/test-electron'
-import { DEFAULT_INSTALL_DSH_VERSION } from '../../packages/dsh-adapter/src/contracts.ts'
 import { resolveWindowsShim } from '../../apps/extension/src/backend/windows-shim.ts'
 
 import { resolveLiveRuntime } from '../live-dsh/runtime.ts'
@@ -16,6 +15,20 @@ import { discoverExternalDshEndpoints } from './external-dsh-guard.ts'
 
 /** Not a path, so the extension's settings validation must reject it. */
 const INVALID_EXECUTABLE_PATH = 'relative/dsh'
+
+/**
+ * Reads `DEFAULT_INSTALL_DSH_VERSION` without importing `contracts.ts` at runtime:
+ * `contracts.ts` re-exports from `@dsh-vscode/domain` using NodeNext `.js` specifiers,
+ * which Node's native TypeScript loader does not rewrite when running `run.ts` directly.
+ */
+export function readDefaultInstallDshVersion(): string {
+  const contractsPath = new URL('../../packages/dsh-adapter/src/contracts.ts', import.meta.url)
+  const source = readFileSync(contractsPath, 'utf8')
+  const version = source.match(/DEFAULT_INSTALL_DSH_VERSION\s*=\s*'(\d+\.\d+\.\d+-rc\.\d+)'/u)?.[1]
+  if (version === undefined)
+    throw new Error('Could not read DEFAULT_INSTALL_DSH_VERSION from packages/dsh-adapter/src/contracts.ts.')
+  return version
+}
 
 /**
  * `managed` keeps the runtime behind the `new-isolated` contract, `auto` is the
@@ -182,7 +195,7 @@ export async function run(): Promise<void> {
           : {
               npm_config_prefix: installPrefix,
               DSH_VSCODE_E2E_INSTALL_PREFIX: installPrefix,
-              DSH_VSCODE_E2E_INSTALL_VERSION: DEFAULT_INSTALL_DSH_VERSION,
+              DSH_VSCODE_E2E_INSTALL_VERSION: readDefaultInstallDshVersion(),
             }),
         // The Extension Host passes its environment to the DSH it starts, and
         // the suite refuses to connect unless both point at the same
