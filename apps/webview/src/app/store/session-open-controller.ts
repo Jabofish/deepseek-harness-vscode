@@ -60,6 +60,9 @@ export interface SessionOpenHost {
   readonly nextSessionModelDirectoryGeneration: () => number
   readonly getSessionModelDirectoryGeneration: () => number
   readonly getGoalReadGeneration: () => number
+  readonly getJobActivity?: (
+    sessionId: string,
+  ) => { readonly revision: number; readonly running: boolean } | undefined
   readonly getJobActivityRevision?: (sessionId: string) => number
   readonly nextQueueReadGeneration: () => number
   readonly getQueueReadGeneration: () => number
@@ -253,6 +256,7 @@ export function createSessionOpenController(host: SessionOpenHost): {
     try {
       void featureActions.discardEditorContextForSessionSwitch(sessionId)
       if (version !== host.getOpenVersion()) return
+      const jobRevisionBeforeOpen = host.getJobActivityRevision?.(sessionId) ?? 0
       let result: unknown
       try {
         result = await requestSessionOpen(sessionId, version)
@@ -286,6 +290,10 @@ export function createSessionOpenController(host: SessionOpenHost): {
       const secondaryData = readAdvisoryData(sessionId)
       if (version !== host.getOpenVersion()) return
       const initialMessages = pendingOpenBuffer.messagesAfterReplay(pending)
+      const liveJobActivity =
+        (host.getJobActivityRevision?.(sessionId) ?? 0) !== jobRevisionBeforeOpen
+          ? host.getJobActivity?.(sessionId)
+          : undefined
       setState((current) => {
         const reconciled = reconcileFullWindow(
           installedTranscriptEpoch === current.connectionEpoch ? current.transcript : undefined,
@@ -308,7 +316,7 @@ export function createSessionOpenController(host: SessionOpenHost): {
               detail?.projection,
               projectionSequences,
             ),
-            sessions: upsertOpenedSession(current.sessions, detail, sessionId),
+            sessions: upsertOpenedSession(current.sessions, detail, sessionId, liveJobActivity?.running),
             configuration: isAgentConfiguration(detail?.configuration)
               ? detail.configuration
               : {

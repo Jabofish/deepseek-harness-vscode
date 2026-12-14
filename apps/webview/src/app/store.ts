@@ -207,22 +207,43 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
   }
   let jobActivityCounter = 0
   let jobActivityBaseline = 0
-  const jobActivityRevisionBySession = new Map<string, number>()
+  const jobActivityBySession = new Map<string, { readonly revision: number; readonly running: boolean }>()
+  const getJobActivity = (
+    sessionId: string,
+  ): { readonly revision: number; readonly running: boolean } | undefined =>
+    jobActivityBySession.get(sessionId)
   const getJobActivityRevision = (sessionId: string): number =>
-    jobActivityRevisionBySession.get(sessionId) ?? jobActivityBaseline
-  const advanceJobActivityRevision = (sessionId?: string): void => {
-    if (sessionId === undefined) {
-      jobActivityBaseline = ++jobActivityCounter
-      jobActivityRevisionBySession.clear()
-      return
-    }
+    jobActivityBySession.get(sessionId)?.revision ?? jobActivityBaseline
+  const getJobActivitySnapshot = (): number => jobActivityCounter
+  const recordJobActivity = (sessionId: string, running: boolean): void => {
     const next = ++jobActivityCounter
-    if (jobActivityRevisionBySession.has(sessionId)) jobActivityRevisionBySession.delete(sessionId)
-    else if (jobActivityRevisionBySession.size >= 1_024) {
-      const oldest = jobActivityRevisionBySession.keys().next().value
-      if (oldest !== undefined) jobActivityRevisionBySession.delete(oldest)
+    if (jobActivityBySession.has(sessionId)) jobActivityBySession.delete(sessionId)
+    else if (jobActivityBySession.size >= 1_024) {
+      const oldest = jobActivityBySession.keys().next().value
+      if (oldest !== undefined) jobActivityBySession.delete(oldest)
     }
-    jobActivityRevisionBySession.set(sessionId, next)
+    jobActivityBySession.set(sessionId, { revision: next, running })
+  }
+  let statusCounter = 0
+  let statusBaseline = 0
+  const statusRevisionBySession = new Map<string, number>()
+  const getStatusRevision = (sessionId: string): number =>
+    statusRevisionBySession.get(sessionId) ?? statusBaseline
+  const getStatusSnapshot = (): number => statusCounter
+  const advanceStatusRevision = (sessionId: string): void => {
+    const next = ++statusCounter
+    if (statusRevisionBySession.has(sessionId)) statusRevisionBySession.delete(sessionId)
+    else if (statusRevisionBySession.size >= 1_024) {
+      const oldest = statusRevisionBySession.keys().next().value
+      if (oldest !== undefined) statusRevisionBySession.delete(oldest)
+    }
+    statusRevisionBySession.set(sessionId, next)
+  }
+  const resetLiveSessionRevisions = (): void => {
+    jobActivityBaseline = ++jobActivityCounter
+    jobActivityBySession.clear()
+    statusBaseline = ++statusCounter
+    statusRevisionBySession.clear()
   }
   const accountActions = createAccountActions({ client, getState: () => state, setState })
   const jobActions = createJobActions({
@@ -400,6 +421,12 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
       includeCatalogs ? () => globalCatalogs.refreshAll(() => !disposed) : () => Promise.resolve(),
       () => !disposed && version === refreshVersion,
       false,
+      {
+        getJobActivitySnapshot,
+        getJobActivity,
+        getStatusSnapshot,
+        getStatusRevision,
+      },
     )
     // The first session.list can legitimately be an empty projection while a
     // workspace attach is still being committed. Retry the automatic restore
@@ -551,6 +578,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     nextSessionModelDirectoryGeneration: () => ++sessionModelDirectoryGeneration,
     getSessionModelDirectoryGeneration: () => sessionModelDirectoryGeneration,
     getGoalReadGeneration: () => goalReadGeneration,
+    getJobActivity,
     getJobActivityRevision,
     nextQueueReadGeneration: () => ++queueReadGeneration,
     getQueueReadGeneration: () => queueReadGeneration,
@@ -748,7 +776,9 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
       incrementGoalReadGeneration: () => {
         goalReadGeneration += 1
       },
-      advanceJobActivityRevision,
+      recordJobActivity,
+      advanceStatusRevision,
+      resetLiveSessionRevisions,
       isDisposed: () => disposed,
       setGoalActivationAvailable: (available) => {
         goalActivationAvailable = available

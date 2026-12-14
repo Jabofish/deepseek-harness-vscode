@@ -43,8 +43,23 @@ const opened: SessionDetail = {
 // repository boundary; neither suite substitutes for an Extension Host replay.
 class SummaryClient {
   private readonly listeners = new Set<(message: HostMessage) => void>()
+  private deferred: { readonly type: WebviewRequest['type']; readonly promise: Promise<unknown> } | undefined
+
+  public deferNext(type: WebviewRequest['type']): (value: unknown) => void {
+    let resolve!: (value: unknown) => void
+    const promise = new Promise<unknown>((resolvePromise) => {
+      resolve = resolvePromise
+    })
+    this.deferred = { type, promise }
+    return resolve
+  }
 
   public request<T>(request: WebviewRequest): Promise<T> {
+    if (this.deferred?.type === request.type) {
+      const { promise } = this.deferred
+      this.deferred = undefined
+      return promise as Promise<T>
+    }
     switch (request.type) {
       case 'session.list':
         return Promise.resolve({ items: [listed] } as T)
@@ -121,6 +136,55 @@ describe('Reopened session summaries in the Webview store', () => {
 
       client.emit('session.jobs.activity', { sessionId: SESSION, running: false }, 4)
       expect(store.getState().sessions[0]?.hasRunningJobs).toBeUndefined()
+    } finally {
+      store.dispose()
+    }
+  })
+
+  it('prevents stale session.open and session.list snapshots from clobbering live job activity or newer statuses', async () => {
+    const client = new SummaryClient()
+    const store = createAppStore(client as unknown as ProtocolClient)
+    try {
+      await store.refreshSessions()
+      client.idle()
+      expect(store.getState().sessions[0]?.status).toBe('idle')
+
+      // 1) In-flight session.list returns fresh status:'running' + stale hasRunningJobs:true
+      //    plus a brand-new subagent whose live job event arrived before session.list settled.
+      const resolveList = client.deferNext('session.list')
+      const listPromise = store.refreshSessions()
+      client.emit('session.jobs.activity', { sessionId: SESSION, running: true }, 10)
+      client.emit('session.jobs.activity', { sessionId: SESSION, running: false }, 11)
+      client.emit('session.jobs.activity', { sessionId: 'new-subagent', running: true }, 12)
+      resolveList({
+        items: [
+          { ...listed, status: 'running', hasRunningJobs: true },
+          {
+            ...listed,
+            id: 'new-subagent',
+            origin: 'subagent',
+            parentSessionId: SESSION,
+            status: 'idle',
+          },
+        ],
+      })
+      await listPromise
+
+      const rootAfterList = store.getState().sessions.find((row) => row.id === SESSION)
+      const childAfterList = store.getState().sessions.find((row) => row.id === 'new-subagent')
+      expect(rootAfterList?.status).toBe('running')
+      expect(rootAfterList?.hasRunningJobs).toBeUndefined()
+      expect(childAfterList?.hasRunningJobs).toBe(true)
+
+      // 2) In-flight session.open returns stale hasRunningJobs:true after a live clearing event.
+      client.emit('session.jobs.activity', { sessionId: SESSION, running: true }, 13)
+      const resolveOpen = client.deferNext('session.open')
+      const openPromise = store.openSession(SESSION)
+      client.emit('session.jobs.activity', { sessionId: SESSION, running: false }, 14)
+      resolveOpen({ ...opened, hasRunningJobs: true })
+      await openPromise
+
+      expect(store.getState().sessions.find((row) => row.id === SESSION)?.hasRunningJobs).toBeUndefined()
     } finally {
       store.dispose()
     }

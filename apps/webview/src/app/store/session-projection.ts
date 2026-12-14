@@ -19,12 +19,14 @@ export function upsertOpenedSession(
   sessions: readonly SessionSummary[],
   detail: Record<string, unknown> | undefined,
   sessionId: string,
+  liveRunningJobs?: boolean,
 ): readonly SessionSummary[] {
   const opened = isSessionSummary(detail) ? detail : undefined
   if (opened === undefined) return sessions
   const existing = sessions.find((session) => session.id === sessionId)
   const withoutOpened = sessions.filter((session) => session.id !== sessionId)
-  const hasRunningJobs = opened.hasRunningJobs ?? existing?.hasRunningJobs
+  const hasRunningJobs =
+    liveRunningJobs !== undefined ? liveRunningJobs : (opened.hasRunningJobs ?? existing?.hasRunningJobs)
   // A detail also carries history/configuration/view data. Never retain that
   // object in the roster after switching sessions.
   const summary: SessionSummary = {
