@@ -34,6 +34,12 @@ vi.mock('vscode', () => ({
     ) {}
   },
   ThemeIcon: class {
+    public constructor(
+      public id: string,
+      public color?: unknown,
+    ) {}
+  },
+  ThemeColor: class {
     public constructor(public id: string) {}
   },
   TreeItemCollapsibleState: { Expanded: 2 },
@@ -195,6 +201,43 @@ describe('native session list', () => {
     expect(provider.session(row)?.id).toBe('s0')
     provider.refresh()
     await vi.waitFor(() => expect(loaded).toHaveBeenLastCalledWith(undefined))
+    provider.dispose()
+  })
+
+  it('displays active, waiting, failed, and idle indicators on native session rows', async () => {
+    const { provider, navigation } = fixture()
+    navigation.read.mockResolvedValue({
+      workspaces: [{ id: 'w1', name: 'Project' }],
+      sessions: [
+        { id: 's-run', workspaceId: 'w1', title: 'Running chat', blank: false, status: 'running' },
+        {
+          id: 's-wait',
+          workspaceId: 'w1',
+          title: 'Approval chat',
+          blank: false,
+          status: 'running',
+          waiting: 'approval',
+        },
+        { id: 's-fail', workspaceId: 'w1', title: 'Failed chat', blank: false, status: 'failed' },
+        { id: 's-idle', workspaceId: 'w1', title: 'Idle chat', blank: false, status: 'idle' },
+      ],
+    })
+    provider.setVisible(true)
+    const rows = await provider.getChildren()
+    const items = rows.map((row) => provider.getTreeItem(row))
+
+    expect(items[0]?.iconPath).toEqual(
+      new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.blue')),
+    )
+    expect(items[0]?.description).toBe('Running')
+    expect(items[1]?.iconPath).toEqual(
+      new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.yellow')),
+    )
+    expect(items[1]?.description).toBe('Waiting for approval')
+    expect(items[2]?.iconPath).toEqual(new vscode.ThemeIcon('error', new vscode.ThemeColor('charts.red')))
+    expect(items[2]?.description).toBe('Failed')
+    expect(items[3]?.iconPath).toEqual(new vscode.ThemeIcon('comment-discussion'))
+    expect(items[3]?.description).toBeUndefined()
     provider.dispose()
   })
 })

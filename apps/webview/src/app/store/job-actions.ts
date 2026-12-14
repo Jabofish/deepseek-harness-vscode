@@ -4,6 +4,7 @@ import type { ProtocolClient } from '../protocol-client.js'
 import { requestId } from './ids.js'
 import { isJobView } from './event-values.js'
 import { safeList } from './session-registry.js'
+import { updateSessionById } from './session-projection.js'
 import type { AppActions, AppState, StateSetter } from './types.js'
 import { object } from './unknown-record.js'
 
@@ -170,8 +171,20 @@ export function createJobActions(host: JobActionHost): JobActions {
         { type: 'job.list', requestId: requestId(), payload: { sessionId } },
         isJobView,
       )
-      if (rows !== undefined)
-        setState((current) => (current.activeSessionId === sessionId ? { ...current, jobs: rows } : current))
+      if (rows !== undefined) {
+        const running = rows.some((job) => job.status === 'running' || job.status === 'stopping')
+        setState((current) => {
+          if (current.activeSessionId !== sessionId) return current
+          const sessions = updateSessionById(current.sessions, sessionId, (session) => {
+            if ((session.hasRunningJobs === true) === running) return session
+            if (running) return { ...session, hasRunningJobs: true }
+            const { hasRunningJobs: _removed, ...rest } = session
+            void _removed
+            return rest
+          })
+          return { ...current, jobs: rows, sessions }
+        })
+      }
       return result.outcome
     },
   }

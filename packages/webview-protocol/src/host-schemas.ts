@@ -228,6 +228,7 @@ const genericHostEventSchema = z
           name !== 'queue.updated' &&
           name !== 'tool.preparing' &&
           name !== 'subagent.activity' &&
+          name !== 'session.jobs.activity' &&
           name !== 'connection.snapshot' &&
           name !== 'session.transcript',
       ),
@@ -350,6 +351,23 @@ const subagentActivityHostEventSchema = z
   })
   .strict()
 
+export const sessionJobsActivitySchema = z
+  .object({
+    sessionId: id,
+    running: z.boolean(),
+  })
+  .strict()
+
+const sessionJobsActivityHostEventSchema = z
+  .object({
+    type: z.literal('event'),
+    name: z.literal('session.jobs.activity'),
+    sequence: z.number().int().nonnegative(),
+    requiresAck: z.literal(true).optional(),
+    payload: sessionJobsActivitySchema,
+  })
+  .strict()
+
 export const hostEventSchema = z.union([
   connectionSnapshotHostEventSchema,
   z
@@ -363,6 +381,7 @@ export const hostEventSchema = z.union([
     .strict(),
   toolPreparingHostEventSchema,
   subagentActivityHostEventSchema,
+  sessionJobsActivityHostEventSchema,
   queueUpdatedHostEventSchema,
   jobFollowUpdatedHostEventSchema,
   jobFollowFailedHostEventSchema,

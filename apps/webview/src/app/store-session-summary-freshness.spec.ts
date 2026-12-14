@@ -71,6 +71,10 @@ class SummaryClient {
     for (const listener of this.listeners)
       listener({ type: 'event', sequence: 1, name: payload.type, payload })
   }
+
+  public emit(name: string, payload: unknown, sequence = 2): void {
+    for (const listener of this.listeners) listener({ type: 'event', sequence, name, payload })
+  }
 }
 
 describe('Reopened session summaries in the Webview store', () => {
@@ -93,6 +97,30 @@ describe('Reopened session summaries in the Webview store', () => {
         })
         expect(store.getState().configuration?.preset).toBe('review')
       }
+    } finally {
+      store.dispose()
+    }
+  })
+
+  it('tracks live session.jobs.activity across refreshes and ignores malformed payloads', async () => {
+    const client = new SummaryClient()
+    const store = createAppStore(client as unknown as ProtocolClient)
+    try {
+      await store.refreshSessions()
+      expect(store.getState().sessions[0]?.hasRunningJobs).toBeUndefined()
+
+      client.emit('session.jobs.activity', { sessionId: SESSION, running: true, extra: 'rejected' }, 2)
+      expect(store.getState().sessions[0]?.hasRunningJobs).toBeUndefined()
+
+      client.emit('session.jobs.activity', { sessionId: SESSION, running: true }, 3)
+      expect(store.getState().sessions[0]?.hasRunningJobs).toBe(true)
+
+      await store.openSession(SESSION)
+      // Reopening a session retains its known running-job indicator on first paint.
+      expect(store.getState().sessions[0]?.hasRunningJobs).toBe(true)
+
+      client.emit('session.jobs.activity', { sessionId: SESSION, running: false }, 4)
+      expect(store.getState().sessions[0]?.hasRunningJobs).toBeUndefined()
     } finally {
       store.dispose()
     }

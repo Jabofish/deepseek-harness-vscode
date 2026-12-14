@@ -58,6 +58,7 @@ function coalesceSlotKey(surfaceScope: string, name: string, payload: unknown): 
   if (sessionId === undefined) return undefined
   switch (name) {
     case 'session.status':
+    case 'session.jobs.activity':
     case 'session.activity':
     case 'session.title':
     case 'session.system':

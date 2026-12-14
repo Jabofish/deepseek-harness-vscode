@@ -514,3 +514,96 @@ it.each([false, true])('gates archived restore on advertised support: %s', async
   fireEvent.click(button)
   expect(onRestore).toHaveBeenCalledTimes(canRestoreSessions ? 1 : 0)
 })
+
+describe('active session indication in SessionDrawer', () => {
+  afterEach(() => cleanup())
+
+  function sessionRowButton(title: string): HTMLElement {
+    const match = screen
+      .getAllByRole('button', { name: new RegExp(title, 'u') })
+      .find((element) => element.classList.contains('dsh-session-item__button'))
+    if (match === undefined) throw new Error(`missing session row button for ${title}`)
+    return match
+  }
+
+  it('shows running blue status for idle root sessions with running descendant subagents or jobs, without leaking forked sessions', () => {
+    renderDrawer(
+      {
+        sessions: [
+          session({ id: 's1', title: 'Parent with agent', status: 'idle' }),
+          session({
+            id: 'sub1',
+            title: 'Agent',
+            origin: 'subagent',
+            parentSessionId: 's1',
+            status: 'running',
+          }),
+          session({ id: 's2', title: 'Idle fork source', status: 'idle' }),
+          session({
+            id: 's3',
+            title: 'Running fork',
+            parentSessionId: 's2',
+            status: 'running',
+          }),
+          session({ id: 's4', title: 'Background job session', status: 'idle', hasRunningJobs: true }),
+        ],
+        workspaces: [
+          {
+            id: 'w1',
+            name: 'Alpha',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+            sessionIds: ['s1', 's2', 's3', 's4'],
+            sessionCount: 4,
+          },
+        ],
+        activeSessionId: 's1',
+      },
+      'focused',
+    )
+
+    const parentRow = sessionRowButton('Parent with agent')
+    expect(parentRow.querySelector('.dsh-session-item__status--blue')).not.toBeNull()
+    expect(parentRow.querySelector('.dsh-session-item__icon--running')).not.toBeNull()
+
+    const forkSourceRow = sessionRowButton('Idle fork source')
+    expect(forkSourceRow.querySelector('.dsh-session-item__status--muted')).not.toBeNull()
+    expect(forkSourceRow.querySelector('.dsh-session-item__status--blue')).toBeNull()
+
+    const jobRow = sessionRowButton('Background job session')
+    expect(jobRow.querySelector('.dsh-session-item__status--blue')).not.toBeNull()
+  })
+
+  it('rolls up pending approval from a descendant subagent onto the root session row', () => {
+    renderDrawer({
+      sessions: [
+        session({ id: 's1', title: 'Parent with approval', status: 'idle' }),
+        session({
+          id: 'sub1',
+          title: 'Child agent',
+          origin: 'subagent',
+          parentSessionId: 's1',
+          status: 'running',
+        }),
+      ],
+      permissions: [
+        {
+          id: 'perm-1',
+          sessionId: 'sub1',
+          title: 'Run command',
+          description: 'Execute command in workspace',
+          risk: 'medium',
+          options: [
+            { id: 'allow', label: 'Allow', kind: 'allow-once' },
+            { id: 'deny', label: 'Deny', kind: 'deny' },
+          ],
+        },
+      ],
+      activeSessionId: 's1',
+    })
+
+    const parentRow = sessionRowButton('Parent with approval')
+    expect(parentRow.querySelector('.dsh-session-item__status--amber')).not.toBeNull()
+    expect(parentRow.querySelector('.dsh-session-item__icon--awaiting-input')).not.toBeNull()
+  })
+})

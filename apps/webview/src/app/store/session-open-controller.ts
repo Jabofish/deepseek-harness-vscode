@@ -16,6 +16,7 @@ import { stringList } from './list-equality.js'
 import { isSessionOpenDetail } from './session-guards.js'
 import {
   setSessionProjection,
+  updateSessionById,
   upsertOpenedSession,
   type ProjectionSequenceIndex,
 } from './session-projection.js'
@@ -158,7 +159,23 @@ export function createSessionOpenController(host: SessionOpenHost): {
             connectionIdentity: projectionSequences.connectionIdentity,
           },
         )
-        return { ...current, [key]: replayed[key], unavailableLists: replayed.unavailableLists ?? [] }
+        let sessions = current.sessions
+        if (key === 'jobs' && items !== undefined) {
+          const running = replayed.jobs.some((job) => job.status === 'running' || job.status === 'stopping')
+          sessions = updateSessionById(sessions, sessionId, (session) => {
+            if ((session.hasRunningJobs === true) === running) return session
+            if (running) return { ...session, hasRunningJobs: true }
+            const { hasRunningJobs: _removed, ...rest } = session
+            void _removed
+            return rest
+          })
+        }
+        return {
+          ...current,
+          [key]: replayed[key],
+          sessions,
+          unavailableLists: replayed.unavailableLists ?? [],
+        }
       })
     }
     // Attach after first paint, even for child reads that finished before the

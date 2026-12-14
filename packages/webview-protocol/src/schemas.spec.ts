@@ -61,6 +61,28 @@ describe('subagent activity Webview protocol', () => {
   })
 })
 
+describe('session jobs activity Webview protocol', () => {
+  it('accepts only sessionId and running boolean', () => {
+    const message = {
+      type: 'event',
+      name: 'session.jobs.activity',
+      sequence: 2,
+      payload: { sessionId: 'session-1', running: true },
+    }
+    expect(hostMessageSchema.safeParse(message).success).toBe(true)
+    expect(
+      hostMessageSchema.safeParse({ ...message, payload: { sessionId: 'session-1', running: false } })
+        .success,
+    ).toBe(true)
+    expect(
+      hostMessageSchema.safeParse({ ...message, payload: { ...message.payload, command: 'secret' } }).success,
+    ).toBe(false)
+    expect(
+      hostMessageSchema.safeParse({ ...message, payload: { sessionId: '', running: true } }).success,
+    ).toBe(false)
+  })
+})
+
 describe('custom provider Webview protocol', () => {
   it('accepts only the non-secret provider draft and its CAS revision', () => {
     const result = webviewRequestSchema.safeParse({

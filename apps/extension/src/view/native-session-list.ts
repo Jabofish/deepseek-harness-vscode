@@ -1,5 +1,5 @@
 import * as vscode from 'vscode'
-import { AppError } from '@dsh-vscode/domain'
+import { AppError, type SessionStatus, type SessionWaitingKind } from '@dsh-vscode/domain'
 import { sessionEditorResource } from '@dsh-vscode/webview-protocol'
 import type { SessionDirectoryView, SessionNavigation } from '../composition/session-navigation.js'
 
@@ -130,13 +130,17 @@ export class NativeSessionList
       item.iconPath = new vscode.ThemeIcon('ellipsis')
       return item
     }
-    const item = new vscode.TreeItem(
-      node.session.title.replace(/\s+/gu, ' ').trim() || label('New Session', '新会话'),
-    )
+    const title = node.session.title.replace(/\s+/gu, ' ').trim() || label('New Session', '新会话')
+    const item = new vscode.TreeItem(title)
     item.id = `session:${node.session.id}`
     item.resourceUri = vscode.Uri.parse(sessionEditorResource(node.session.id))
     item.contextValue = 'dsh.session'
-    item.iconPath = new vscode.ThemeIcon('comment-discussion')
+    const indicator = sessionIndicator(node.session.status, node.session.waiting)
+    item.iconPath = indicator.icon
+    if (indicator.description !== undefined) {
+      item.description = indicator.description
+      item.tooltip = `${title} — ${indicator.description}`
+    }
     item.command = {
       command: 'dsh.sessions.open',
       title: label('Open Session', '打开会话'),
@@ -321,6 +325,43 @@ export async function promptSessionTitle(current: string): Promise<string | unde
     },
   })
   return title?.trim()
+}
+
+function sessionIndicator(
+  status: SessionStatus | undefined,
+  waiting: SessionWaitingKind | undefined,
+): { readonly icon: vscode.ThemeIcon; readonly description?: string } {
+  if (waiting === 'approval')
+    return {
+      icon: new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.yellow')),
+      description: label('Waiting for approval', '等待审批'),
+    }
+  if (waiting === 'plan-review')
+    return {
+      icon: new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.yellow')),
+      description: label('Waiting for plan review', '等待计划审查'),
+    }
+  if (waiting === 'answer')
+    return {
+      icon: new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.yellow')),
+      description: label('Waiting for answer', '等待回答'),
+    }
+  if (status === 'awaiting-input')
+    return {
+      icon: new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.yellow')),
+      description: label('Waiting for input', '等待输入'),
+    }
+  if (status === 'running')
+    return {
+      icon: new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.blue')),
+      description: label('Running', '运行中'),
+    }
+  if (status === 'failed')
+    return {
+      icon: new vscode.ThemeIcon('error', new vscode.ThemeColor('charts.red')),
+      description: label('Failed', '失败'),
+    }
+  return { icon: new vscode.ThemeIcon('comment-discussion') }
 }
 
 function label(english: string, chinese: string): string {

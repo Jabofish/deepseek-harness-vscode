@@ -91,10 +91,20 @@ export async function refreshSessions(
         : listedSessions,
     ).map((session) => {
       const live = liveRows.get(session.id)
-      // A late advisory list cannot roll back a newer runtime/Turn event.
-      return live !== undefined && live !== rowsAtRead.get(session.id) && live.status !== session.status
-        ? { ...session, status: live.status }
-        : session
+      const before = rowsAtRead.get(session.id)
+      if (live === undefined || live === before) return session
+      // A late advisory list cannot roll back a newer runtime/Turn/job event.
+      let merged = session
+      if (live.status !== merged.status) merged = { ...merged, status: live.status }
+      if (live.hasRunningJobs !== before?.hasRunningJobs && live.hasRunningJobs !== merged.hasRunningJobs) {
+        if (live.hasRunningJobs === true) merged = { ...merged, hasRunningJobs: true }
+        else {
+          const { hasRunningJobs: _removed, ...rest } = merged
+          void _removed
+          merged = rest
+        }
+      }
+      return merged
     })
     const stableSessions = sameSessionSummaryList(current.sessions, nextSessions)
       ? current.sessions

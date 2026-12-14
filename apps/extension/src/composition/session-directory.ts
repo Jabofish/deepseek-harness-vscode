@@ -1,11 +1,15 @@
-import type { SessionListQuery, SessionPage, WorkspaceSummary } from '@dsh-vscode/domain'
+import type { SessionListQuery, SessionPage, SessionSummary, WorkspaceSummary } from '@dsh-vscode/domain'
+import type { SessionWatchController } from '../backend/session-watch-coordinator.js'
 import type { RequestGatewayDependencies } from './request-gateway-dependencies.js'
 import { sameWorkspacePath } from './workspace-state.js'
 
 export type DirectoryDependencies = Pick<
   RequestGatewayDependencies,
   'currentWorkspaceFolders' | 'listCurrentWorkspaces' | 'listCurrentArchivedSessionIds'
-> & { readonly sessionUseCases: Pick<RequestGatewayDependencies['sessionUseCases'], 'list'> }
+> & {
+  readonly sessionUseCases: Pick<RequestGatewayDependencies['sessionUseCases'], 'list'>
+  readonly sessionWatch?: Pick<SessionWatchController, 'hasRunningJobs'>
+}
 
 /** Both session lists use the same DSH summaries and workspace/archive boundary. */
 export async function listScopedSessions(
@@ -29,19 +33,47 @@ export async function listScopedSessions(
   ])
   signal.throwIfAborted()
   const archivedIds = new Set(archive)
+  const byId = new Map<string, SessionSummary>()
+  for (const session of page.items) byId.set(session.id, session)
+
+  const directlyOwned = (session: SessionSummary): boolean => {
+    const belongs =
+      (workspaceId === undefined
+        ? workspaceIds.has(session.workspaceId)
+        : session.workspaceId === workspaceId) || sessionIds.has(session.id)
+    const cwd = session.cwd
+    return (
+      belongs || (cwd !== undefined && folders.some((folder) => sameWorkspacePath(cwd, folder.uri.fsPath)))
+    )
+  }
+
+  const ownedByAncestor = (session: SessionSummary): boolean => {
+    if (session.origin !== 'subagent' || session.parentSessionId === undefined) return false
+    const visited = new Set<string>([session.id])
+    let parentId: string | undefined = session.parentSessionId
+    while (parentId !== undefined && !visited.has(parentId)) {
+      visited.add(parentId)
+      const parent = byId.get(parentId)
+      if (parent === undefined) return false
+      if (!archived && archivedIds.has(parent.id)) return false
+      if (directlyOwned(parent)) return true
+      if (parent.origin !== 'subagent') return false
+      parentId = parent.parentSessionId
+    }
+    return false
+  }
+
   return {
     ...page,
-    items: page.items.filter((session) => {
-      const belongs =
-        (workspaceId === undefined
-          ? workspaceIds.has(session.workspaceId)
-          : session.workspaceId === workspaceId) || sessionIds.has(session.id)
-      const cwd = session.cwd
-      return (
-        (belongs ||
-          (cwd !== undefined && folders.some((folder) => sameWorkspacePath(cwd, folder.uri.fsPath)))) &&
-        archivedIds.has(session.id) === archived
+    items: page.items
+      .filter(
+        (session) =>
+          (directlyOwned(session) || ownedByAncestor(session)) && archivedIds.has(session.id) === archived,
       )
-    }),
+      .map((session) =>
+        deps.sessionWatch?.hasRunningJobs(session.id) === true
+          ? { ...session, hasRunningJobs: true }
+          : session,
+      ),
   }
 }

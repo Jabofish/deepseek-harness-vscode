@@ -9,6 +9,7 @@ export {
   jobFollowFailedPayloadSchema,
   hostEventSchema,
   subagentLiveActivitySchema,
+  sessionJobsActivitySchema,
   hostMessageSchema,
   webviewEnvelopeSchema,
   hostEnvelopeSchema,

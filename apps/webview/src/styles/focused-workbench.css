@@ -357,7 +357,7 @@
 
 .dsh-app[data-conversation-layout='focused']
   .dsh-session-item__button--active
-  :is(.dsh-session-item__icon, .dsh-session-item__status) {
+  :is(.dsh-session-item__icon--idle, .dsh-session-item__status--muted) {
   color: inherit;
 }
 
