@@ -175,12 +175,46 @@
   overflow: hidden;
 }
 
+.dsh-model-picker__menu:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .dsh-model-picker__header {
   flex: 0 0 auto;
   min-width: 0;
   padding-bottom: var(--dsh-space-2);
   border-bottom: var(--dsh-border);
   margin-bottom: var(--dsh-space-1);
+}
+
+.dsh-model-picker__search-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--dsh-space-1);
+}
+
+.dsh-model-picker__search {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  padding: var(--dsh-space-1) var(--dsh-space-2);
+}
+
+/* Keyboard-highlighted rows stay visible in both conversation layouts. The
+ * standard layout paints the selected row with the hover surface, so the
+ * highlight uses the selection colour there; the focused layout overrides it.
+ * The element selector outranks the generic option hover rule. */
+.dsh-model-picker__menu button[data-highlighted='true']:not([aria-checked='true']) {
+  background: var(--dsh-selection-bg);
+}
+
+.dsh-model-picker__groups:empty {
+  display: none;
+}
+
+.dsh-model-picker__effort {
+  scroll-margin-block: 2rem;
 }
 
 .dsh-model-picker__content {

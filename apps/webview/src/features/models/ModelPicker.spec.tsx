@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
 import type { ModelCatalogFailure, ModelDescriptor, ModelSelection } from '@dsh-vscode/domain'
@@ -66,8 +66,7 @@ describe('DSH model selection behavior', () => {
   it('keeps search focused while arrows highlight and Enter chooses a filtered model', () => {
     const onChange = vi.fn()
     focusedPicker(onChange)
-    openRoot()
-    activate(screen.getByRole('menuitem', { name: /^Model/u }))
+    openPicker()
     const search = screen.getByRole('searchbox', { name: 'Search models' })
     expect(document.activeElement).toBe(search)
     fireEvent.change(search, { target: { value: 'swl' } })
@@ -90,6 +89,243 @@ describe('DSH model selection behavior', () => {
   })
 })
 
+describe('ModelPicker direct-open search', () => {
+  afterEach(() => cleanup())
+
+  it('opens the model list with a focused search field and selects without a submenu', () => {
+    const onChange = vi.fn()
+    renderPicker({ onChange })
+    openPicker()
+    expect(screen.getByRole('menu').style.visibility).toBe('visible')
+    const search = screen.getByRole('searchbox', { name: 'Search models' })
+    expect(document.activeElement).toBe(search)
+    expect(screen.getByRole('menuitemradio', { name: 'DeepSeek Chat' })).toBeDefined()
+    expect(screen.queryByRole('menuitem', { name: /^Reasoning effort/u })).toBeNull()
+
+    fireEvent.change(search, { target: { value: 'sonnet' } })
+    expect(screen.queryByRole('menuitemradio', { name: 'DeepSeek Chat' })).toBeNull()
+    activate(screen.getByRole('menuitemradio', { name: 'Claude Sonnet' }))
+    expect(onChange).toHaveBeenCalledWith({ providerId: 'anthropic', modelId: 'claude-sonnet' })
+  })
+
+  it('keeps reasoning effort reachable from the model list and returns to it', () => {
+    const onChange = vi.fn()
+    renderPicker({ value: REASONER, onChange })
+    openPicker()
+    const search = screen.getByRole('searchbox', { name: 'Search models' })
+    expect(document.activeElement).toBe(search)
+    const effort = screen.getByRole('menuitem', { name: /^Reasoning effort/u })
+    expect(effort.textContent).toContain('Low')
+
+    activate(effort)
+    expect(screen.getByRole('menuitemradio', { name: 'Low' }).getAttribute('aria-checked')).toBe('true')
+    activate(screen.getByRole('menuitem', { name: 'Back' }))
+    expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search models' }))
+
+    activate(screen.getByRole('menuitem', { name: /^Reasoning effort/u }))
+    activate(screen.getByRole('menuitemradio', { name: 'High' }))
+    expect(onChange).toHaveBeenCalledWith({
+      providerId: 'deepseek',
+      modelId: 'deepseek-reasoner',
+      reasoningLevel: 'high',
+    })
+  })
+
+  it('cycles keyboard highlight through the effort entry and enters it with Enter', () => {
+    renderPicker({ value: REASONER })
+    openPicker()
+    const search = screen.getByRole('searchbox', { name: 'Search models' })
+    expect(document.activeElement).toBe(search)
+
+    fireEvent.keyDown(search, { key: 'ArrowUp' })
+    expect(
+      document.getElementById(search.getAttribute('aria-activedescendant')!)?.getAttribute('aria-label'),
+    ).toBe('DeepSeek Chat')
+    fireEvent.keyDown(search, { key: 'ArrowUp' })
+    const effort = document.getElementById(search.getAttribute('aria-activedescendant')!)
+    expect(effort?.textContent).toContain('Reasoning effort')
+    expect(effort?.getAttribute('data-highlighted')).toBe('true')
+    expect(document.activeElement).toBe(search)
+
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(screen.getByRole('menuitem', { name: 'Back' })).toBeDefined()
+  })
+
+  it('keeps the effort entry available when the query matches no models', () => {
+    renderPicker({ value: REASONER })
+    openPicker()
+    const search = screen.getByRole('searchbox', { name: 'Search models' })
+    fireEvent.change(search, { target: { value: 'no-such-model' } })
+    expect(screen.getByRole('status').textContent).toContain('No matching models.')
+    const effort = screen.getByRole('menuitem', { name: /^Reasoning effort/u })
+    expect(effort.getAttribute('data-highlighted')).toBe('true')
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(screen.getByRole('menuitem', { name: 'Back' })).toBeDefined()
+  })
+
+  it('closes from the model list and returns from the effort pane with Escape', () => {
+    renderPicker({ value: REASONER })
+    openPicker()
+    activate(screen.getByRole('menuitem', { name: /^Reasoning effort/u }))
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Back' }), { key: 'Escape' })
+    expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search models' }))
+    fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search models' }), { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('closes on Shift+Tab without choosing a model in the standard layout', () => {
+    const onChange = vi.fn()
+    renderPicker({ onChange })
+    openPicker()
+    const search = screen.getByRole('searchbox', { name: 'Search models' })
+    fireEvent.keyDown(search, { key: 'Tab', shiftKey: true })
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('wraps ArrowDown from the last model onto the effort entry', () => {
+    renderPicker({ value: REASONER })
+    openPicker()
+    const search = screen.getByRole('searchbox', { name: 'Search models' })
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    expect(
+      document.getElementById(search.getAttribute('aria-activedescendant')!)?.getAttribute('aria-label'),
+    ).toBe('Claude Sonnet')
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    const effort = document.getElementById(search.getAttribute('aria-activedescendant')!)
+    expect(effort?.textContent).toContain('Reasoning effort')
+    expect(effort?.getAttribute('data-highlighted')).toBe('true')
+  })
+
+  it('clears the query from the clear button and restores the full list', () => {
+    renderPicker({ value: REASONER })
+    openPicker()
+    const search = screen.getByRole('searchbox', { name: 'Search models' })
+    fireEvent.change(search, { target: { value: 'no-such-model' } })
+    expect(screen.queryByRole('menuitemradio', { name: 'DeepSeek Chat' })).toBeNull()
+    activate(screen.getByRole('button', { name: 'Clear model search' }))
+    expect(screen.getByRole('searchbox', { name: 'Search models' })).toHaveProperty('value', '')
+    expect(screen.getByRole('menuitemradio', { name: 'DeepSeek Chat' })).toBeDefined()
+    expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search models' }))
+    const highlighted = document.getElementById(
+      screen.getByRole('searchbox', { name: 'Search models' }).getAttribute('aria-activedescendant')!,
+    )
+    expect(highlighted?.getAttribute('aria-label')).toBe('DeepSeek Reasoner')
+  })
+
+  it('selects the highlighted model with Tab in the standard layout', () => {
+    const onChange = vi.fn()
+    renderPicker({ onChange })
+    openPicker()
+    const search = screen.getByRole('searchbox', { name: 'Search models' })
+    fireEvent.change(search, { target: { value: 'sonnet' } })
+    fireEvent.keyDown(search, { key: 'Tab' })
+    expect(onChange).toHaveBeenCalledWith({ providerId: 'anthropic', modelId: 'claude-sonnet' })
+  })
+
+  it('moves focus into the menu when no models are available yet', () => {
+    renderPicker({ models: [], loading: true })
+    openPicker()
+    const menu = screen.getByRole('menu')
+    expect(document.activeElement).toBe(menu)
+    expect(screen.getByRole('status').textContent).toContain('Reading the session model directory')
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('reports an empty directory when models carry no provider id', () => {
+    renderPicker({
+      models: [{ id: 'ghost', providerId: '  ', label: 'Ghost', supportsReasoning: false }],
+    })
+    openPicker()
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('menu'))
+    expect(screen.getByRole('status').textContent).toContain('No models are available for this session.')
+  })
+
+  it('reaches Retry through the keyboard highlight cycle after a failed read', () => {
+    const onRetry = vi.fn()
+    renderPicker({ error: 'lost connection', onRetry })
+    openPicker()
+    const search = screen.getByRole('searchbox', { name: 'Search models' })
+    fireEvent.keyDown(search, { key: 'ArrowUp' })
+    const retry = document.getElementById(search.getAttribute('aria-activedescendant')!)
+    expect(retry?.textContent).toContain('Read again')
+    expect(retry?.getAttribute('data-highlighted')).toBe('true')
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it('still selects the highlighted model with Tab while a failed read offers Retry', () => {
+    const onChange = vi.fn()
+    renderPicker({ onChange, error: 'lost connection', onRetry: vi.fn() })
+    openPicker()
+    const search = screen.getByRole('searchbox', { name: 'Search models' })
+    fireEvent.change(search, { target: { value: 'sonnet' } })
+    fireEvent.keyDown(search, { key: 'Tab' })
+    expect(onChange).toHaveBeenCalledWith({ providerId: 'anthropic', modelId: 'claude-sonnet' })
+  })
+
+  it('restores focus into the menu when a successful Retry removes the error', () => {
+    const onRetry = vi.fn()
+    const view = renderPicker({ error: 'lost connection', onRetry })
+    openPicker()
+    activate(screen.getByRole('menuitem', { name: 'Read again' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    view.rerender(picker({ onRetry }))
+    expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search models' }))
+  })
+
+  it('closes the menu after Tab moves focus out of the layer', async () => {
+    renderPicker()
+    openPicker()
+    const search = screen.getByRole('searchbox', { name: 'Search models' })
+    fireEvent.change(search, { target: { value: 'no-such-model' } })
+    expect(fireEvent.keyDown(search, { key: 'Tab' })).toBe(true)
+    search.blur()
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  })
+
+  it('reopens the menu to show an asynchronous apply failure after it was dismissed', async () => {
+    let reject!: (reason: unknown) => void
+    const onChange = vi.fn(
+      () =>
+        new Promise<void>((_resolve, rejectPromise) => {
+          reject = rejectPromise
+        }),
+    )
+    renderPicker({ onChange })
+    openPicker()
+    const search = screen.getByRole('searchbox', { name: 'Search models' })
+    fireEvent.change(search, { target: { value: 'reasoner' } })
+    activate(screen.getByRole('menuitemradio', { name: /DeepSeek Reasoner/u }))
+    expect(screen.getByRole('menu').getAttribute('aria-busy')).toBe('true')
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    reject(new Error('write failed'))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Could not switch models. Check the connection and try again.')
+    expect(screen.getByRole('menu')).toBeDefined()
+    expect(screen.getByRole('searchbox', { name: 'Search models' })).toHaveProperty('value', '')
+  })
+
+  it('refocuses the search field when /model is requested while the menu is open', async () => {
+    const view = renderPicker()
+    view.rerender(picker({ openRequest: 1 }))
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search models' })),
+    )
+    screen.getByRole('searchbox', { name: 'Search models' }).blur()
+    view.rerender(picker({ openRequest: 2 }))
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search models' })),
+    )
+  })
+})
+
 describe('ModelPicker keyboard and focus contract', () => {
   afterEach(() => cleanup())
 
@@ -97,14 +333,25 @@ describe('ModelPicker keyboard and focus contract', () => {
     const onChange = vi.fn().mockRejectedValue(new Error('write failed'))
     renderPicker({ onChange })
 
-    openRoot()
-    activate(screen.getByRole('menuitem', { name: /^Model/u }))
+    openPicker()
     activate(screen.getByRole('menuitemradio', { name: /DeepSeek Reasoner/u }))
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('Could not switch models. Check the connection and try again.')
     expect(screen.getByRole('menu')).toBeDefined()
     expect(trigger().getAttribute('aria-disabled')).toBe('false')
+  })
+
+  it('does not carry a previous apply error into a reopened menu', async () => {
+    const onChange = vi.fn().mockRejectedValue(new Error('write failed'))
+    renderPicker({ onChange })
+    openPicker()
+    activate(screen.getByRole('menuitemradio', { name: /DeepSeek Reasoner/u }))
+    await screen.findByRole('alert')
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    openPicker()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })
 
@@ -118,8 +365,7 @@ describe('ModelPicker failure rows', () => {
     expect(message.length).toBeGreaterThan(4_096)
 
     renderPicker({ failures: [{ providerId: 'gateway', providerName: 'Gateway', message }] })
-    openRoot()
-    activate(screen.getByRole('menuitem', { name: /^Model/u }))
+    openPicker()
 
     expect(screen.getAllByRole('status').map((node) => node.textContent)).toEqual([
       `Could not load models for Gateway: ${message}`,
@@ -174,17 +420,11 @@ function picker(
   )
 }
 
-/** The counter advances while the picker is already on screen, as `/model` does. */
-
-/** The open request is scheduled on a macrotask, so a microtask flush is not enough. */
-
 function trigger(): HTMLElement {
   return screen.getByRole('button', { name: /^Model and reasoning/u })
 }
 
-/** The visible half of the trigger label, without the accessible-name prefix. */
-
-function openRoot(): void {
+function openPicker(): void {
   // A real pointer click focuses the trigger before React sees the click.
   trigger().focus()
   fireEvent.click(trigger())
@@ -194,5 +434,3 @@ function activate(element: HTMLElement): void {
   element.focus()
   fireEvent.click(element)
 }
-
-/** Menu rows in DOM order, including the back row and the option rows. */
