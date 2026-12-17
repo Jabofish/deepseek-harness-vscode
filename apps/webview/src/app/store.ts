@@ -205,8 +205,53 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     return state.sessions.find((candidate) => candidate.id === subagent.entry.parentSessionId)
       ?.workspaceFolderId
   }
+  let jobActivityCounter = 0
+  let jobActivityBaseline = 0
+  const jobActivityBySession = new Map<string, { readonly revision: number; readonly running: boolean }>()
+  const getJobActivity = (
+    sessionId: string,
+  ): { readonly revision: number; readonly running: boolean } | undefined =>
+    jobActivityBySession.get(sessionId)
+  const getJobActivityRevision = (sessionId: string): number =>
+    jobActivityBySession.get(sessionId)?.revision ?? jobActivityBaseline
+  const getJobActivitySnapshot = (): number => jobActivityCounter
+  const recordJobActivity = (sessionId: string, running: boolean): void => {
+    const next = ++jobActivityCounter
+    if (jobActivityBySession.has(sessionId)) jobActivityBySession.delete(sessionId)
+    else if (jobActivityBySession.size >= 1_024) {
+      const oldest = jobActivityBySession.keys().next().value
+      if (oldest !== undefined) jobActivityBySession.delete(oldest)
+    }
+    jobActivityBySession.set(sessionId, { revision: next, running })
+  }
+  let statusCounter = 0
+  let statusBaseline = 0
+  const statusRevisionBySession = new Map<string, number>()
+  const getStatusRevision = (sessionId: string): number =>
+    statusRevisionBySession.get(sessionId) ?? statusBaseline
+  const getStatusSnapshot = (): number => statusCounter
+  const advanceStatusRevision = (sessionId: string): void => {
+    const next = ++statusCounter
+    if (statusRevisionBySession.has(sessionId)) statusRevisionBySession.delete(sessionId)
+    else if (statusRevisionBySession.size >= 1_024) {
+      const oldest = statusRevisionBySession.keys().next().value
+      if (oldest !== undefined) statusRevisionBySession.delete(oldest)
+    }
+    statusRevisionBySession.set(sessionId, next)
+  }
+  const resetLiveSessionRevisions = (): void => {
+    jobActivityBaseline = ++jobActivityCounter
+    jobActivityBySession.clear()
+    statusBaseline = ++statusCounter
+    statusRevisionBySession.clear()
+  }
   const accountActions = createAccountActions({ client, getState: () => state, setState })
-  const jobActions = createJobActions({ client, getState: () => state, setState })
+  const jobActions = createJobActions({
+    client,
+    getState: () => state,
+    setState,
+    getJobActivityRevision,
+  })
   const featureActions = createFeatureActions({
     client,
     getState: () => state,
@@ -376,6 +421,12 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
       includeCatalogs ? () => globalCatalogs.refreshAll(() => !disposed) : () => Promise.resolve(),
       () => !disposed && version === refreshVersion,
       false,
+      {
+        getJobActivitySnapshot,
+        getJobActivity,
+        getStatusSnapshot,
+        getStatusRevision,
+      },
     )
     // The first session.list can legitimately be an empty projection while a
     // workspace attach is still being committed. Retry the automatic restore
@@ -527,6 +578,8 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     nextSessionModelDirectoryGeneration: () => ++sessionModelDirectoryGeneration,
     getSessionModelDirectoryGeneration: () => sessionModelDirectoryGeneration,
     getGoalReadGeneration: () => goalReadGeneration,
+    getJobActivity,
+    getJobActivityRevision,
     nextQueueReadGeneration: () => ++queueReadGeneration,
     getQueueReadGeneration: () => queueReadGeneration,
     setGoalActivationAvailable: () => {
@@ -723,6 +776,9 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
       incrementGoalReadGeneration: () => {
         goalReadGeneration += 1
       },
+      recordJobActivity,
+      advanceStatusRevision,
+      resetLiveSessionRevisions,
       isDisposed: () => disposed,
       setGoalActivationAvailable: (available) => {
         goalActivationAvailable = available

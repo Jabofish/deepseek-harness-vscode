@@ -95,7 +95,7 @@ describe('shared Host session navigation', () => {
     const { navigation, deps, signal } = fixture()
     expect(await navigation.read(signal)).toEqual({
       workspaces: [{ id: 'w1', name: 'Project' }],
-      sessions: [{ id: 's1', workspaceId: 'w1', title: 'Chat', blank: false }],
+      sessions: [{ id: 's1', workspaceId: 'w1', title: 'Chat', blank: false, status: 'idle' }],
     })
     expect(deps.sessionUseCases.list).toHaveBeenCalledWith({ archived: false }, signal)
     state.trusted = false
@@ -229,5 +229,86 @@ describe('shared Host session navigation', () => {
     expect(deps.postEvent).toHaveBeenCalledOnce()
     deps.listCurrentArchivedSessionIds.mockRejectedValueOnce(new Error('lost'))
     await expect(navigation.archive('s1', signal)).rejects.toThrow('was archived')
+  })
+
+  it('rolls up descendant subagent activity across worktrees, running jobs, and pending interactions', async () => {
+    const { deps, request, open, ready, retitleEditorTab, signal } = fixture()
+    const runningJobs = new Set<string>(['sub-worktree'])
+    const navigation = createSessionNavigation(
+      {
+        ...deps,
+        retitleEditorTab,
+        sessionWatch: { hasRunningJobs: (sessionId) => runningJobs.has(sessionId) },
+      },
+      { waitUntilReady: ready },
+      request,
+      open,
+    )
+    const changes: string[] = []
+    const subscription = navigation.onDidChange((change) => changes.push(change))
+    const base = (id: string, overrides: Partial<SessionSummary> = {}): SessionSummary => ({
+      id,
+      workspaceId: 'w1',
+      title: id,
+      blank: false,
+      status: 'idle',
+      createdAt: '2026-10-18',
+      updatedAt: '2026-10-18',
+      cwd: '/private/project',
+      ...overrides,
+    })
+    vi.mocked(deps.sessionUseCases.list).mockResolvedValue({
+      items: [
+        base('s1', { status: 'idle' }),
+        base('sub-worktree', {
+          workspaceId: '',
+          cwd: '/private/project/.worktrees/task-1',
+          origin: 'subagent',
+          parentSessionId: 's1',
+          status: 'running',
+        }),
+        base('foreign-root', { workspaceId: 'w2', cwd: '/other', status: 'running' }),
+        base('foreign-sub', {
+          workspaceId: '',
+          cwd: '/other/sub',
+          origin: 'subagent',
+          parentSessionId: 'foreign-root',
+          status: 'running',
+        }),
+      ],
+    })
+
+    expect(await navigation.read(signal)).toEqual({
+      workspaces: [{ id: 'w1', name: 'Project' }],
+      sessions: [{ id: 's1', workspaceId: 'w1', title: 's1', blank: false, status: 'running' }],
+    })
+
+    // Repeated identical status/job notifications do not spam directory refreshes.
+    navigation.acceptEvent('session.status', { sessionId: 'sub-worktree', status: 'running' })
+    navigation.acceptEvent('session.status', { sessionId: 'sub-worktree', status: 'running' })
+    navigation.acceptEvent('session.jobs.activity', { sessionId: 'sub-worktree', running: true })
+    navigation.acceptEvent('session.jobs.activity', { sessionId: 'sub-worktree', running: true })
+    expect(changes).toEqual(['directory', 'directory'])
+
+    // Pending approval on a descendant subagent surfaces waiting state on the root row.
+    navigation.acceptEvent('permission.requested', {
+      request: { id: 'perm-1', sessionId: 'sub-worktree' },
+    })
+    expect(await navigation.read(signal)).toEqual({
+      workspaces: [{ id: 'w1', name: 'Project' }],
+      sessions: [
+        {
+          id: 's1',
+          workspaceId: 'w1',
+          title: 's1',
+          blank: false,
+          status: 'running',
+          waiting: 'approval',
+        },
+      ],
+    })
+    navigation.acceptEvent('permission.resolved', { sessionId: 'sub-worktree', requestId: 'perm-1' })
+    expect((await navigation.read(signal)).sessions[0]?.waiting).toBeUndefined()
+    subscription.dispose()
   })
 })

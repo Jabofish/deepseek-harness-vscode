@@ -242,4 +242,41 @@ describe('session watch coordinator', () => {
     expect(fake.watchCalls).toEqual(['s', 's'])
     controller.dispose()
   })
+
+  it('tracks hasRunningJobs and emits transitions without duplicate notifications', () => {
+    const fake = fakeBackend()
+    const transitions: { sessionId: string; running: boolean }[] = []
+    const controller = createSessionWatchController({
+      readDirectory: () => Promise.resolve([]),
+      onRunningJobsChanged: (sessionId, running) => transitions.push({ sessionId, running }),
+    })
+    controller.attach(fake.backend)
+
+    expect(controller.hasRunningJobs('s1')).toBe(false)
+    fake.emit(jobsUpdated('s1', 'running'))
+    fake.emit(jobsUpdated('s1', 'running'))
+    expect(controller.hasRunningJobs('s1')).toBe(true)
+    expect(transitions).toEqual([{ sessionId: 's1', running: true }])
+
+    fake.emit(jobsUpdated('s1', 'completed'))
+    fake.emit(jobsUpdated('s1', 'completed'))
+    expect(controller.hasRunningJobs('s1')).toBe(false)
+    expect(transitions).toEqual([
+      { sessionId: 's1', running: true },
+      { sessionId: 's1', running: false },
+    ])
+
+    fake.emit(jobsUpdated('s2', 'running'))
+    expect(controller.hasRunningJobs('s2')).toBe(true)
+    fake.emit({ type: 'session.removed', sessionId: 's2' })
+    expect(controller.hasRunningJobs('s2')).toBe(false)
+    expect(transitions).toEqual([
+      { sessionId: 's1', running: true },
+      { sessionId: 's1', running: false },
+      { sessionId: 's2', running: true },
+      { sessionId: 's2', running: false },
+    ])
+
+    controller.dispose()
+  })
 })

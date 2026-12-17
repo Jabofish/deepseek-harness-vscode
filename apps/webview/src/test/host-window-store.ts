@@ -95,6 +95,7 @@ export function createHostBackedAppStore(
         'connection.output',
         'runtime.update.progress',
         'subagent.activity',
+        'session.jobs.activity',
         'ui.sessions.toggle',
         'ui.settings.toggle',
         'session.created',

@@ -621,23 +621,23 @@
   background: currentColor;
 }
 
-.dsh-session-item__status--green {
+.dsh-session-switcher__list .dsh-session-item__status--green {
   color: var(--dsh-success);
 }
 
-.dsh-session-item__status--blue {
+.dsh-session-switcher__list .dsh-session-item__status--blue {
   color: var(--dsh-info);
 }
 
-.dsh-session-item__status--amber {
+.dsh-session-switcher__list .dsh-session-item__status--amber {
   color: var(--dsh-warning);
 }
 
-.dsh-session-item__status--red {
+.dsh-session-switcher__list .dsh-session-item__status--red {
   color: var(--dsh-danger);
 }
 
-.dsh-session-item__status--muted {
+.dsh-session-switcher__list .dsh-session-item__status--muted {
   color: var(--dsh-muted);
 }
 
@@ -655,19 +655,19 @@
   height: var(--dsh-icon-size-sm);
 }
 
-.dsh-session-item__icon--running {
+.dsh-session-switcher__list .dsh-session-item__icon--running {
   color: var(--dsh-info);
 }
 
-.dsh-session-item__icon--completed {
+.dsh-session-switcher__list .dsh-session-item__icon--completed {
   color: var(--dsh-success);
 }
 
-.dsh-session-item__icon--failed {
+.dsh-session-switcher__list .dsh-session-item__icon--failed {
   color: var(--dsh-danger);
 }
 
-.dsh-session-item__icon--awaiting-input {
+.dsh-session-switcher__list .dsh-session-item__icon--awaiting-input {
   color: var(--dsh-warning);
 }
 

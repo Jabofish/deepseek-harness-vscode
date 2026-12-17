@@ -32,6 +32,7 @@ type SessionDependencies = Pick<
   | 'requireOwnedQueuedInput'
   | 'prepareEditorSession'
 > & {
+  readonly sessionWatch?: Pick<RequestGatewayDependencies['sessionWatch'], 'hasRunningJobs'>
   readonly transcript: TranscriptWindowService
   readonly publicValue: (value: unknown) => unknown
 }
@@ -122,6 +123,7 @@ export function createSessionRequestHandler(
         return publicValue(
           withSessionWorkspaceScope({
             ...detail,
+            ...(deps.sessionWatch?.hasRunningJobs(detail.id) === true ? { hasRunningJobs: true } : {}),
             history: [],
             transcript,
             historyHasMore: transcript.hasMore,

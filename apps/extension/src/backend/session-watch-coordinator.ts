@@ -48,6 +48,8 @@ export interface SessionWatchControllerDependencies {
     backend: DshBackend,
     signal: AbortSignal,
   ) => Promise<readonly { readonly id: string; readonly status: string }[]>
+  /** Notified when a session's running-job indicator transitions while attached. */
+  readonly onRunningJobsChanged?: (sessionId: string, running: boolean) => void
 }
 
 export interface SessionWatchController {
@@ -57,6 +59,8 @@ export interface SessionWatchController {
   surfaceVisibilityChanged(this: void, surfaceId: string, visible: boolean): void
   /** A surface closed or stopped displaying its session. */
   surfaceReleased(this: void, surfaceId: string): void
+  /** True when the attached backend currently reports a running/stopping job for this session. */
+  hasRunningJobs(this: void, sessionId: string): boolean
   attach(this: void, backend: DshBackend): void
   detach(this: void): void
   dispose(this: void): void
@@ -258,7 +262,9 @@ export function createSessionWatchController(
         const running = event.jobs.some((job) => ACTIVE_JOB_STATUSES.has(job.status))
         if (!running && !records.has(event.sessionId)) return
         const entry = record(event.sessionId)
+        const changed = entry.runningJobs !== running
         entry.runningJobs = running
+        if (changed) deps.onRunningJobsChanged?.(event.sessionId, running)
         if (running && !entry.followIntent) watch(event.sessionId)
         evaluate(event.sessionId)
         return
@@ -281,8 +287,10 @@ export function createSessionWatchController(
         seedChanges?.statuses.add(event.sessionId)
         seedChanges?.jobs.add(event.sessionId)
         const entry = records.get(event.sessionId)
+        const hadRunningJobs = entry?.runningJobs === true
         if (entry !== undefined) cancelTimer(entry)
         records.delete(event.sessionId)
+        if (hadRunningJobs) deps.onRunningJobsChanged?.(event.sessionId, false)
         for (const [surfaceId, sessionId] of displayedBySurface)
           if (sessionId === event.sessionId) {
             displayedBySurface.delete(surfaceId)
@@ -309,6 +317,7 @@ export function createSessionWatchController(
         for (const sessionId of event.sessionIds) archived.add(sessionId)
         for (const [sessionId, entry] of records) {
           if (archived.has(sessionId)) {
+            const hadRunningJobs = entry.runningJobs
             cancelTimer(entry)
             entry.followIntent = false
             entry.jobRowsOnly = false
@@ -317,6 +326,7 @@ export function createSessionWatchController(
             entry.displayedBy.clear()
             backend?.events.unwatchSession?.(sessionId)
             records.delete(sessionId)
+            if (hadRunningJobs) deps.onRunningJobsChanged?.(sessionId, false)
           } else evaluate(sessionId)
         }
         for (const [surfaceId, sessionId] of displayedBySurface)
@@ -358,6 +368,13 @@ export function createSessionWatchController(
     void readDirectory(attached, controller.signal)
       .then(async (items) => {
         if (!current()) return
+        const listedIds = new Set(items.map((item) => item.id))
+        for (const [sessionId, entry] of records) {
+          if (listedIds.has(sessionId) || changes.jobs.has(sessionId) || !entry.runningJobs) continue
+          entry.runningJobs = false
+          deps.onRunningJobsChanged?.(sessionId, false)
+          evaluate(sessionId)
+        }
         for (const item of items) {
           if (removed.has(item.id) || archived.has(item.id) || changes.statuses.has(item.id)) continue
           if (FOLLOWED_STATUSES.has(item.status) || records.has(item.id)) {
@@ -438,6 +455,7 @@ export function createSessionWatchController(
       records.get(sessionId)?.displayedBy.delete(surfaceId)
       evaluate(sessionId)
     },
+    hasRunningJobs: (sessionId) => records.get(sessionId)?.runningJobs === true,
     attach: (attached) => {
       if (backend === attached) return
       clearBackendState()

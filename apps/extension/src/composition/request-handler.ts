@@ -241,6 +241,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       requireCurrentWorkspaceSession,
       requireCurrentWorkspaceId,
       requireOwnedQueuedInput,
+      sessionWatch: deps.sessionWatch,
       publicValue,
     })
   const handleAttachmentRequest = createAttachmentRequestHandler({

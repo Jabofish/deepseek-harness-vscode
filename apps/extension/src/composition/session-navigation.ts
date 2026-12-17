@@ -1,5 +1,12 @@
 import * as vscode from 'vscode'
-import { AppError, type DshBackend } from '@dsh-vscode/domain'
+import {
+  AppError,
+  matchesQuestionResolution,
+  resolveSessionTreeActivity,
+  type DshBackend,
+  type SessionStatus,
+  type SessionWaitingKind,
+} from '@dsh-vscode/domain'
 import type { WebviewRequest } from '@dsh-vscode/webview-protocol'
 import { webviewRequestSchema } from '@dsh-vscode/webview-protocol'
 import { randomUUID } from 'node:crypto'
@@ -15,6 +22,8 @@ export interface SessionDirectoryView {
     readonly workspaceId: string
     readonly title: string
     readonly blank: boolean
+    readonly status?: SessionStatus
+    readonly waiting?: SessionWaitingKind
   }[]
 }
 
@@ -65,6 +74,26 @@ export function createSessionNavigation(
   const titleState = new Map<string, string>()
   /** Highest title sequence applied per session; stale re-emissions lose. */
   const titleSequence = new Map<string, number>()
+  /** Last observed status/job-activity per session to avoid redundant refreshes. */
+  const statusState = new Map<string, string>()
+  const jobActivityState = new Map<string, boolean>()
+  const pendingPermissions = new Map<string, { readonly id: string; readonly sessionId: string }>()
+  const pendingQuestions = new Map<
+    string,
+    {
+      readonly id: string
+      readonly sessionId: string
+      readonly rpcId?: string
+      readonly callId?: string
+      readonly intent?: { readonly kind: string }
+    }
+  >()
+  const clearLiveActivityState = (): void => {
+    statusState.clear()
+    jobActivityState.clear()
+    pendingPermissions.clear()
+    pendingQuestions.clear()
+  }
   let directoryBaseline: string | undefined
   const invalidate = (): void => {
     // Any full re-read supersedes a pending activity-only refresh.
@@ -120,11 +149,25 @@ export function createSessionNavigation(
       requireConnected()
       const workspaces = await deps.listCurrentWorkspaces(signal)
       const page = await listScopedSessions(deps, {}, signal, workspaces)
+      const activities = resolveSessionTreeActivity(page.items, {
+        permissions: [...pendingPermissions.values()],
+        questions: [...pendingQuestions.values()],
+      })
       return {
         workspaces: workspaces.map(({ id, name }) => ({ id, name })),
         sessions: page.items
           .filter(({ origin }) => origin !== 'subagent')
-          .map(({ id, workspaceId, title, blank }) => ({ id, workspaceId, title, blank })),
+          .map(({ id, workspaceId, title, blank, status }) => {
+            const activity = activities.get(id)
+            return {
+              id,
+              workspaceId,
+              title,
+              blank,
+              status: activity?.status ?? status,
+              ...(activity?.waiting === undefined ? {} : { waiting: activity.waiting }),
+            }
+          }),
       }
     },
     readTitle: async (sessionId: string, signal: AbortSignal): Promise<string> => {
@@ -196,6 +239,7 @@ export function createSessionNavigation(
         // A reconnect re-baselines through snapshots; allow them to seed again,
         // and the durable sequence space may reset on a restarted host.
         titleSequence.clear()
+        clearLiveActivityState()
         directoryBaseline = undefined
         for (const listener of listeners) listener('connection')
         return
@@ -218,6 +262,7 @@ export function createSessionNavigation(
           if (observedBackend !== backend) {
             titleSequence.clear()
             titleState.clear()
+            clearLiveActivityState()
             directoryBaseline = undefined
           }
           observedKind = payload.kind
@@ -225,6 +270,131 @@ export function createSessionNavigation(
           for (const listener of listeners) listener('connection')
         }
         return
+      }
+      const event = objectRecord(payload)
+      if (name === 'session.status') {
+        const sessionId = typeof event?.sessionId === 'string' ? event.sessionId : undefined
+        const status = typeof event?.status === 'string' ? event.status : undefined
+        if (sessionId !== undefined && status !== undefined && statusState.get(sessionId) !== status) {
+          setBoundedEntry(statusState, sessionId, status, MAX_TRACKED_SESSION_STATE)
+          invalidate()
+        }
+        return
+      }
+      if (name === 'session.jobs.activity') {
+        const sessionId = typeof event?.sessionId === 'string' ? event.sessionId : undefined
+        const running = typeof event?.running === 'boolean' ? event.running : undefined
+        if (sessionId !== undefined && running !== undefined && jobActivityState.get(sessionId) !== running) {
+          setBoundedEntry(jobActivityState, sessionId, running, MAX_TRACKED_SESSION_STATE)
+          invalidate()
+        }
+        return
+      }
+      if (name === 'permission.requested') {
+        const request = objectRecord(event?.request)
+        const sessionId = typeof request?.sessionId === 'string' ? request.sessionId : undefined
+        const id = typeof request?.id === 'string' ? request.id : undefined
+        if (sessionId !== undefined && id !== undefined) {
+          const key = `${sessionId}:${id}`
+          if (!pendingPermissions.has(key)) {
+            if (pendingPermissions.size >= MAX_PENDING_INTERACTIONS) {
+              const oldest = pendingPermissions.keys().next().value
+              if (oldest !== undefined) pendingPermissions.delete(oldest)
+            }
+            pendingPermissions.set(key, { id, sessionId })
+            invalidate()
+          }
+        }
+        return
+      }
+      if (name === 'permission.resolved') {
+        const sessionId = typeof event?.sessionId === 'string' ? event.sessionId : undefined
+        const requestId = typeof event?.requestId === 'string' ? event.requestId : undefined
+        if (sessionId !== undefined && requestId !== undefined) {
+          if (pendingPermissions.delete(`${sessionId}:${requestId}`)) invalidate()
+        }
+        return
+      }
+      if (name === 'question.requested') {
+        const question = objectRecord(event?.question)
+        const sessionId = typeof question?.sessionId === 'string' ? question.sessionId : undefined
+        const id = typeof question?.id === 'string' ? question.id : undefined
+        if (sessionId !== undefined && id !== undefined) {
+          const rpcId = typeof question?.rpcId === 'string' ? question.rpcId : undefined
+          const callId = typeof question?.callId === 'string' ? question.callId : undefined
+          const intentRecord = objectRecord(question?.intent)
+          const intent = typeof intentRecord?.kind === 'string' ? { kind: intentRecord.kind } : undefined
+          const key = `${sessionId}:${callId ?? rpcId ?? id}`
+          const previous = pendingQuestions.get(key)
+          if (previous === undefined || previous.intent?.kind !== intent?.kind) {
+            if (previous === undefined && pendingQuestions.size >= MAX_PENDING_INTERACTIONS) {
+              const oldest = pendingQuestions.keys().next().value
+              if (oldest !== undefined) pendingQuestions.delete(oldest)
+            }
+            pendingQuestions.set(key, {
+              id,
+              sessionId,
+              ...(rpcId === undefined ? {} : { rpcId }),
+              ...(callId === undefined ? {} : { callId }),
+              ...(intent === undefined ? {} : { intent }),
+            })
+            invalidate()
+          }
+        }
+        return
+      }
+      if (name === 'question.resolved') {
+        const sessionId = typeof event?.sessionId === 'string' ? event.sessionId : undefined
+        if (sessionId !== undefined) {
+          const questionId = typeof event?.questionId === 'string' ? event.questionId : undefined
+          const questionRpcId = typeof event?.questionRpcId === 'string' ? event.questionRpcId : undefined
+          const settledCallId = typeof event?.settledCallId === 'string' ? event.settledCallId : undefined
+          let changed = false
+          for (const [key, pending] of pendingQuestions)
+            if (
+              matchesQuestionResolution(pending, {
+                type: 'question.resolved',
+                sessionId,
+                ...(questionId === undefined ? {} : { questionId }),
+                ...(questionRpcId === undefined ? {} : { questionRpcId }),
+                ...(settledCallId === undefined ? {} : { settledCallId }),
+              }) ||
+              (pending.sessionId === sessionId &&
+                settledCallId !== undefined &&
+                pending.callId === settledCallId)
+            ) {
+              pendingQuestions.delete(key)
+              changed = true
+            }
+          if (changed) invalidate()
+        }
+        return
+      }
+      if (name === 'archived.sessions.changed') {
+        const archivedIds = Array.isArray(event?.sessionIds)
+          ? new Set(event.sessionIds.filter((id): id is string => typeof id === 'string'))
+          : undefined
+        if (archivedIds !== undefined) {
+          for (const archivedId of archivedIds) {
+            statusState.delete(archivedId)
+            jobActivityState.delete(archivedId)
+          }
+          for (const [key, pending] of pendingPermissions)
+            if (archivedIds.has(pending.sessionId)) pendingPermissions.delete(key)
+          for (const [key, pending] of pendingQuestions)
+            if (archivedIds.has(pending.sessionId)) pendingQuestions.delete(key)
+        }
+      }
+      if (name === 'session.removed') {
+        const sessionId = typeof event?.sessionId === 'string' ? event.sessionId : undefined
+        if (sessionId !== undefined) {
+          statusState.delete(sessionId)
+          jobActivityState.delete(sessionId)
+          for (const [key, pending] of pendingPermissions)
+            if (pending.sessionId === sessionId) pendingPermissions.delete(key)
+          for (const [key, pending] of pendingQuestions)
+            if (pending.sessionId === sessionId) pendingQuestions.delete(key)
+        }
       }
       const titleChanged = syncSessionTitles(name, payload, deps.retitleEditorTab, titleState, titleSequence)
       const projectionKey = objectRecord(payload)?.key
@@ -369,6 +539,15 @@ function objectRecord(value: unknown): Readonly<Record<string, unknown>> | undef
     : undefined
 }
 
+function setBoundedEntry<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  if (map.has(key)) map.delete(key)
+  else if (map.size >= limit) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, value)
+}
+
 const DIRECTORY_EVENTS = new Set([
   'ui.resync',
   'session.projection.baseline',
@@ -383,3 +562,5 @@ const DIRECTORY_EVENTS = new Set([
 
 /** Streaming emits activity events per step; see the trailing window in acceptEvent. */
 const ACTIVITY_REFRESH_MS = 1_000
+const MAX_PENDING_INTERACTIONS = 256
+const MAX_TRACKED_SESSION_STATE = 1_024

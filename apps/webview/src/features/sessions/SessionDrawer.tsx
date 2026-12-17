@@ -4,6 +4,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -11,12 +12,13 @@ import {
   type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
-import type {
-  PermissionRequest,
-  UserQuestion,
-  SessionPage,
-  SessionSummary,
-  WorkspaceSummary,
+import {
+  resolveSessionTreeActivity,
+  type PermissionRequest,
+  type UserQuestion,
+  type SessionPage,
+  type SessionSummary,
+  type WorkspaceSummary,
 } from '@dsh-vscode/domain'
 import { PopoverCard } from '../../components/common/PopoverCard.js'
 import { SelectMenu } from '../../components/common/SelectMenu.js'
@@ -471,37 +473,50 @@ export const SessionDrawer = memo(function SessionDrawer(props: SessionDrawerPro
       .finally(() => setMutationBusy(false))
   }
 
+  const sessionActivities = useMemo(
+    () =>
+      resolveSessionTreeActivity(props.sessions, {
+        ...(props.permissions === undefined ? {} : { permissions: props.permissions }),
+        ...(props.questions === undefined ? {} : { questions: props.questions }),
+      }),
+    [props.permissions, props.questions, props.sessions],
+  )
+
   const renderSessionRow = (
     session: SessionSummary,
     workspaceName?: string,
     reorderWorkspaceId?: string,
-  ): ReactElement => (
-    <SessionRow
-      key={session.id}
-      session={session}
-      active={session.id === props.activeSessionId}
-      {...(workspaceName === undefined ? {} : { workspaceName })}
-      {...(reorderWorkspaceId === undefined ? {} : { reorderWorkspaceId })}
-      {...(props.permissions === undefined ? {} : { permissions: props.permissions })}
-      {...(props.questions === undefined ? {} : { questions: props.questions })}
-      removing={removingSessionId === session.id}
-      disabled={removingSessionId !== undefined || mutationBusy}
-      sorting={sorting}
-      onOpen={openSession}
-      {...(props.onOpenInEditor === undefined ? {} : { onOpenInEditor: openSessionInEditor })}
-      onArchive={archiveSession}
-      onRename={(target, trigger) => {
-        dialogTriggerRef.current = trigger
-        startRename({
-          kind: 'session',
-          id: target.id,
-          title: target.title,
-          workspaceId: target.workspaceId,
-        })
-      }}
-      onMove={moveSession}
-    />
-  )
+  ): ReactElement => {
+    const activity = sessionActivities.get(session.id)
+    return (
+      <SessionRow
+        key={session.id}
+        session={session}
+        active={session.id === props.activeSessionId}
+        {...(activity === undefined ? {} : { activity })}
+        {...(workspaceName === undefined ? {} : { workspaceName })}
+        {...(reorderWorkspaceId === undefined ? {} : { reorderWorkspaceId })}
+        {...(props.permissions === undefined ? {} : { permissions: props.permissions })}
+        {...(props.questions === undefined ? {} : { questions: props.questions })}
+        removing={removingSessionId === session.id}
+        disabled={removingSessionId !== undefined || mutationBusy}
+        sorting={sorting}
+        onOpen={openSession}
+        {...(props.onOpenInEditor === undefined ? {} : { onOpenInEditor: openSessionInEditor })}
+        onArchive={archiveSession}
+        onRename={(target, trigger) => {
+          dialogTriggerRef.current = trigger
+          startRename({
+            kind: 'session',
+            id: target.id,
+            title: target.title,
+            workspaceId: target.workspaceId,
+          })
+        }}
+        onMove={moveSession}
+      />
+    )
+  }
 
   const renderWorkspaceCard = (workspace: WorkspaceSummary): ReactElement => (
     <WorkspaceCard

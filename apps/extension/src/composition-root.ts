@@ -334,7 +334,11 @@ export function createCompositionRoot(context: vscode.ExtensionContext): Composi
     diagnostics,
     requireCurrentWorkspaceSession,
   })
-  const sessionWatch = createSessionWatchController()
+  const sessionWatch = createSessionWatchController({
+    onRunningJobsChanged: (sessionId, running) => {
+      void postEvent('session.jobs.activity', { sessionId, running })
+    },
+  })
   const { attach, disposeAccountLifecycleHost, getAccountLifecycleHost, detachSessionAdapters } =
     createBackendAttach({
       backendService,

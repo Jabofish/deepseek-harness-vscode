@@ -62,6 +62,8 @@ export interface SessionSummary {
   /** Whether the runtime currently has an Agent attached to this Session. */
   readonly agentAvailable?: boolean
   readonly status: SessionStatus
+  /** Whether the Host currently observes running background Jobs for this Session. */
+  readonly hasRunningJobs?: boolean
   readonly createdAt: string
   readonly updatedAt: string
   readonly modelLabel?: string
@@ -199,4 +201,117 @@ export interface QueuedInput {
   readonly createdAt: string
   /** Opaque host request correlation used to reconcile an accepted prompt. */
   readonly rpcId?: string
+}
+
+export type SessionWaitingKind = 'approval' | 'plan-review' | 'answer'
+
+export interface SessionEffectiveActivity {
+  readonly status: SessionStatus
+  readonly waiting?: SessionWaitingKind
+  /** Count of descendant subagent sessions with active turns or running jobs. */
+  readonly activeDescendants: number
+  /** True when the session or any descendant subagent has running background jobs. */
+  readonly hasRunningJobs: boolean
+}
+
+export type SessionActivitySummary = Pick<
+  SessionSummary,
+  'id' | 'parentSessionId' | 'origin' | 'status' | 'hasRunningJobs'
+>
+
+export interface SessionTreeActivityOptions {
+  readonly permissions?: readonly { readonly sessionId: string }[]
+  readonly questions?: readonly {
+    readonly sessionId: string
+    readonly intent?: { readonly kind: string }
+  }[]
+  readonly runningJobSessionIds?: ReadonlySet<string>
+}
+
+const WAITING_PRIORITY: Readonly<Record<SessionWaitingKind, number>> = {
+  approval: 3,
+  'plan-review': 2,
+  answer: 1,
+}
+
+function higherPriorityWaiting(
+  current: SessionWaitingKind | undefined,
+  candidate: SessionWaitingKind | undefined,
+): SessionWaitingKind | undefined {
+  if (candidate === undefined) return current
+  if (current === undefined) return candidate
+  return WAITING_PRIORITY[candidate] > WAITING_PRIORITY[current] ? candidate : current
+}
+
+/**
+ * Roll up active turns, running background Jobs, and pending interactions from
+ * descendant subagent sessions onto their owning root session. Walks
+ * `parentSessionId` links with cycle protection so nested subagents and
+ * malformed parent cycles stay bounded.
+ */
+export function resolveSessionTreeActivity(
+  sessions: readonly SessionActivitySummary[],
+  options: SessionTreeActivityOptions = {},
+): ReadonlyMap<string, SessionEffectiveActivity> {
+  const byId = new Map<string, SessionActivitySummary>()
+  for (const session of sessions) byId.set(session.id, session)
+
+  const rootOf = (sessionId: string): string => {
+    const visited = new Set<string>([sessionId])
+    let currentId = sessionId
+    for (;;) {
+      const current = byId.get(currentId)
+      // Forked conversations also record parentSessionId, but remain independent
+      // rows in the session list; only subagent lineages roll up to their owner.
+      if (current?.origin !== 'subagent') return currentId
+      const parentId = current.parentSessionId
+      if (parentId === undefined || visited.has(parentId) || !byId.has(parentId)) return currentId
+      visited.add(parentId)
+      currentId = parentId
+    }
+  }
+
+  const waitingByRoot = new Map<string, SessionWaitingKind>()
+  for (const request of options.permissions ?? []) {
+    const rootId = rootOf(request.sessionId)
+    waitingByRoot.set(rootId, higherPriorityWaiting(waitingByRoot.get(rootId), 'approval')!)
+  }
+  for (const question of options.questions ?? []) {
+    const rootId = rootOf(question.sessionId)
+    const kind: SessionWaitingKind = question.intent?.kind === 'plan-review' ? 'plan-review' : 'answer'
+    waitingByRoot.set(rootId, higherPriorityWaiting(waitingByRoot.get(rootId), kind)!)
+  }
+
+  const descendantsRunning = new Map<string, number>()
+  const awaitingInputRoots = new Set<string>()
+  const runningJobRoots = new Set<string>()
+
+  for (const session of sessions) {
+    const rootId = rootOf(session.id)
+    const hasJobs = session.hasRunningJobs === true || options.runningJobSessionIds?.has(session.id) === true
+    if (hasJobs) runningJobRoots.add(rootId)
+    if (session.status === 'awaiting-input') awaitingInputRoots.add(rootId)
+    if (rootId !== session.id && (session.status === 'running' || hasJobs))
+      descendantsRunning.set(rootId, (descendantsRunning.get(rootId) ?? 0) + 1)
+  }
+
+  const result = new Map<string, SessionEffectiveActivity>()
+  for (const session of sessions) {
+    const activeDescendants = descendantsRunning.get(session.id) ?? 0
+    const hasRunningJobs = runningJobRoots.has(session.id)
+    const waiting = waitingByRoot.get(session.id)
+    const status: SessionStatus =
+      session.status === 'awaiting-input' || awaitingInputRoots.has(session.id)
+        ? 'awaiting-input'
+        : session.status === 'running' || activeDescendants > 0 || hasRunningJobs
+          ? 'running'
+          : session.status
+    result.set(session.id, {
+      status,
+      ...(waiting === undefined ? {} : { waiting }),
+      activeDescendants,
+      hasRunningJobs,
+    })
+  }
+  return result
 }

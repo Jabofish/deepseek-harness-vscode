@@ -81,6 +81,7 @@ export function sameSessionSummary(left: SessionSummary, right: SessionSummary):
     left.agentAvailable === right.agentAvailable &&
     left.formatStatus === right.formatStatus &&
     left.status === right.status &&
+    left.hasRunningJobs === right.hasRunningJobs &&
     left.createdAt === right.createdAt &&
     left.updatedAt === right.updatedAt &&
     left.modelLabel === right.modelLabel &&

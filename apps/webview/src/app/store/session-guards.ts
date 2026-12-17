@@ -73,6 +73,7 @@ export function isSessionSummary(value: unknown): value is SessionSummary {
       item.formatStatus === 'migration-required') &&
     (item.origin === undefined || item.origin === 'subagent') &&
     (item.agentAvailable === undefined || typeof item.agentAvailable === 'boolean') &&
+    (item.hasRunningJobs === undefined || typeof item.hasRunningJobs === 'boolean') &&
     (item.modelLabel === undefined || typeof item.modelLabel === 'string') &&
     (item.agentPreset === undefined || typeof item.agentPreset === 'string') &&
     projectionValid

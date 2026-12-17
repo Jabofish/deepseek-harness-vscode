@@ -16,6 +16,7 @@ import { stringList } from './list-equality.js'
 import { isSessionOpenDetail } from './session-guards.js'
 import {
   setSessionProjection,
+  updateSessionById,
   upsertOpenedSession,
   type ProjectionSequenceIndex,
 } from './session-projection.js'
@@ -59,6 +60,10 @@ export interface SessionOpenHost {
   readonly nextSessionModelDirectoryGeneration: () => number
   readonly getSessionModelDirectoryGeneration: () => number
   readonly getGoalReadGeneration: () => number
+  readonly getJobActivity?: (
+    sessionId: string,
+  ) => { readonly revision: number; readonly running: boolean } | undefined
+  readonly getJobActivityRevision?: (sessionId: string) => number
   readonly nextQueueReadGeneration: () => number
   readonly getQueueReadGeneration: () => number
   readonly setGoalActivationAvailable: () => void
@@ -67,6 +72,7 @@ export interface SessionOpenHost {
 
 interface SessionAdvisoryReads {
   readonly goalGeneration: number
+  readonly jobActivityRevision: number
   readonly queueGeneration: number
   readonly queue: Promise<readonly QueuedInput[] | undefined>
   readonly goals: Promise<readonly GoalView[] | undefined>
@@ -106,6 +112,7 @@ export function createSessionOpenController(host: SessionOpenHost): {
   const { requestFeedbackSnapshot } = feedbackCache
   const readAdvisoryData = (sessionId: string): SessionAdvisoryReads => ({
     goalGeneration: host.getGoalReadGeneration(),
+    jobActivityRevision: host.getJobActivityRevision?.(sessionId) ?? 0,
     queueGeneration: host.nextQueueReadGeneration(),
     queue: safeList<QueuedInput>(
       client,
@@ -158,7 +165,27 @@ export function createSessionOpenController(host: SessionOpenHost): {
             connectionIdentity: projectionSequences.connectionIdentity,
           },
         )
-        return { ...current, [key]: replayed[key], unavailableLists: replayed.unavailableLists ?? [] }
+        let sessions = current.sessions
+        if (
+          key === 'jobs' &&
+          items !== undefined &&
+          (host.getJobActivityRevision?.(sessionId) ?? 0) === reads.jobActivityRevision
+        ) {
+          const running = replayed.jobs.some((job) => job.status === 'running' || job.status === 'stopping')
+          sessions = updateSessionById(sessions, sessionId, (session) => {
+            if ((session.hasRunningJobs === true) === running) return session
+            if (running) return { ...session, hasRunningJobs: true }
+            const { hasRunningJobs: _removed, ...rest } = session
+            void _removed
+            return rest
+          })
+        }
+        return {
+          ...current,
+          [key]: replayed[key],
+          sessions,
+          unavailableLists: replayed.unavailableLists ?? [],
+        }
       })
     }
     // Attach after first paint, even for child reads that finished before the
@@ -229,6 +256,7 @@ export function createSessionOpenController(host: SessionOpenHost): {
     try {
       void featureActions.discardEditorContextForSessionSwitch(sessionId)
       if (version !== host.getOpenVersion()) return
+      const jobRevisionBeforeOpen = host.getJobActivityRevision?.(sessionId) ?? 0
       let result: unknown
       try {
         result = await requestSessionOpen(sessionId, version)
@@ -262,6 +290,10 @@ export function createSessionOpenController(host: SessionOpenHost): {
       const secondaryData = readAdvisoryData(sessionId)
       if (version !== host.getOpenVersion()) return
       const initialMessages = pendingOpenBuffer.messagesAfterReplay(pending)
+      const liveJobActivity =
+        (host.getJobActivityRevision?.(sessionId) ?? 0) !== jobRevisionBeforeOpen
+          ? host.getJobActivity?.(sessionId)
+          : undefined
       setState((current) => {
         const reconciled = reconcileFullWindow(
           installedTranscriptEpoch === current.connectionEpoch ? current.transcript : undefined,
@@ -284,7 +316,7 @@ export function createSessionOpenController(host: SessionOpenHost): {
               detail?.projection,
               projectionSequences,
             ),
-            sessions: upsertOpenedSession(current.sessions, detail, sessionId),
+            sessions: upsertOpenedSession(current.sessions, detail, sessionId, liveJobActivity?.running),
             configuration: isAgentConfiguration(detail?.configuration)
               ? detail.configuration
               : {

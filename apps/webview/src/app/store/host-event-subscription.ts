@@ -1,5 +1,5 @@
 import type { PluginInstallProgressView, SubagentCatalog, QuestionSettlements } from '@dsh-vscode/domain'
-import { PLAY_COMPLETION_CUE_EVENT } from '@dsh-vscode/webview-protocol'
+import { PLAY_COMPLETION_CUE_EVENT, sessionJobsActivitySchema } from '@dsh-vscode/webview-protocol'
 import type { ProtocolClient } from '../protocol-client.js'
 import type { PluginInstallRecoveryController } from '../plugin-install-recovery.js'
 import type { AppState, StateSetter } from './types.js'
@@ -38,6 +38,9 @@ export interface HostEventSubscriptionLifecycle {
   readonly clearStartupRestorePending: () => void
   readonly getOpenVersion: () => number
   readonly incrementGoalReadGeneration: () => void
+  readonly recordJobActivity: (sessionId: string, running: boolean) => void
+  readonly advanceStatusRevision: (sessionId: string) => void
+  readonly resetLiveSessionRevisions: () => void
   readonly isDisposed: () => boolean
   readonly setGoalActivationAvailable: (available: boolean) => void
 }
@@ -183,6 +186,7 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
       (message.name === 'connection.lost' || (message.name === 'connection.snapshot' && !sameConnection))
     ) {
       permissionCatalogGeneration += 1
+      lifecycle.resetLiveSessionRevisions()
       lifecycle.invalidateGlobalCatalogs()
     }
     if (
@@ -228,6 +232,20 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
     }
     if (parsedEvent?.type === 'goal.updated' && parsedEvent.sessionId === getState().activeSessionId)
       lifecycle.incrementGoalReadGeneration()
+    if (
+      parsedEvent?.type === 'session.status' ||
+      parsedEvent?.type === 'turn.started' ||
+      parsedEvent?.type === 'turn.ended'
+    )
+      lifecycle.advanceStatusRevision(parsedEvent.sessionId)
+    if (parsedEvent?.type === 'jobs.updated') {
+      const running = parsedEvent.jobs.some((job) => job.status === 'running' || job.status === 'stopping')
+      lifecycle.recordJobActivity(parsedEvent.sessionId, running)
+    }
+    if (message.type === 'event' && message.name === 'session.jobs.activity') {
+      const parsed = sessionJobsActivitySchema.safeParse(message.payload)
+      if (parsed.success) lifecycle.recordJobActivity(parsed.data.sessionId, parsed.data.running)
+    }
     if (parsedEvent?.type === 'turn.started' || parsedEvent?.type === 'turn.ended')
       turnWatchers.notify(parsedEvent)
     const messageSessionId =

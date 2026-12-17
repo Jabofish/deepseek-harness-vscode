@@ -16,14 +16,26 @@ import { isSessionSummary, isWorkspaceSummary } from './session-guards.js'
 import type { StateSetter } from './types.js'
 import { object } from './unknown-record.js'
 
+export interface RefreshSessionLiveGuards {
+  readonly getJobActivitySnapshot: () => number
+  readonly getJobActivity: (
+    sessionId: string,
+  ) => { readonly revision: number; readonly running: boolean } | undefined
+  readonly getStatusSnapshot: () => number
+  readonly getStatusRevision: (sessionId: string) => number
+}
+
 export async function refreshSessions(
   client: ProtocolClient,
   setState: StateSetter,
   refreshCatalogs: (isCurrent: () => boolean) => Promise<void>,
   isCurrent: () => boolean = () => true,
   awaitCatalogs = true,
+  liveGuards?: RefreshSessionLiveGuards,
 ): Promise<void> {
   const rowsAtRead = new Map<string, SessionSummary>()
+  const jobWatermarkAtRead = liveGuards?.getJobActivitySnapshot() ?? 0
+  const statusWatermarkAtRead = liveGuards?.getStatusSnapshot() ?? 0
   if (isCurrent())
     setState((current) => {
       for (const session of current.sessions) rowsAtRead.set(session.id, session)
@@ -91,10 +103,40 @@ export async function refreshSessions(
         : listedSessions,
     ).map((session) => {
       const live = liveRows.get(session.id)
-      // A late advisory list cannot roll back a newer runtime/Turn event.
-      return live !== undefined && live !== rowsAtRead.get(session.id) && live.status !== session.status
-        ? { ...session, status: live.status }
-        : session
+      const before = rowsAtRead.get(session.id)
+      let merged = session
+      // A late advisory list cannot roll back a newer runtime/Turn event, nor
+      // should an unrelated job/title event masquerade as a newer status event.
+      const statusAdvanced =
+        liveGuards !== undefined
+          ? liveGuards.getStatusRevision(session.id) > statusWatermarkAtRead
+          : live !== undefined && live !== before
+      if (live !== undefined && statusAdvanced && live.status !== merged.status)
+        merged = { ...merged, status: live.status }
+      const liveJob = liveGuards?.getJobActivity(session.id)
+      if (liveJob !== undefined && liveJob.revision > jobWatermarkAtRead) {
+        if (liveJob.running) {
+          if (merged.hasRunningJobs !== true) merged = { ...merged, hasRunningJobs: true }
+        } else if (merged.hasRunningJobs !== undefined) {
+          const { hasRunningJobs: _removed, ...rest } = merged
+          void _removed
+          merged = rest
+        }
+      } else if (
+        liveGuards === undefined &&
+        live !== undefined &&
+        live !== before &&
+        live.hasRunningJobs !== before?.hasRunningJobs &&
+        live.hasRunningJobs !== merged.hasRunningJobs
+      ) {
+        if (live.hasRunningJobs === true) merged = { ...merged, hasRunningJobs: true }
+        else {
+          const { hasRunningJobs: _removed, ...rest } = merged
+          void _removed
+          merged = rest
+        }
+      }
+      return merged
     })
     const stableSessions = sameSessionSummaryList(current.sessions, nextSessions)
       ? current.sessions

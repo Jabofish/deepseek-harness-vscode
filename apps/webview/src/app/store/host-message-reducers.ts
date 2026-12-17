@@ -9,6 +9,7 @@ import { CONNECTION_PHASES } from '@dsh-vscode/domain'
 import { matchesQuestionResolution } from '@dsh-vscode/domain'
 import {
   connectionOutputSchema,
+  sessionJobsActivitySchema,
   subagentLiveActivitySchema,
   transcriptPatchSchema,
   type HostMessage,
@@ -130,6 +131,16 @@ export function applyHostMessage(
     const nextActivities = updateSubagentActivity(state.subagentActivities, activity)
     if (nextActivities !== state.subagentActivities)
       setState({ ...state, subagentActivities: nextActivities ?? {} })
+    return
+  }
+  if (message.name === 'session.jobs.activity') {
+    const parsed = sessionJobsActivitySchema.safeParse(message.payload)
+    if (!parsed.success) return
+    const { sessionId, running } = parsed.data
+    const sessions = updateSessionById(state.sessions, sessionId, (session) =>
+      withRunningJobs(session, running),
+    )
+    if (sessions !== state.sessions) setState({ ...state, sessions })
     return
   }
   if (message.name === 'runtime.update.progress') {
@@ -583,7 +594,12 @@ export function applyHostMessage(
     if (!sameGoalList(next.goals, event.goals)) next = { ...next, goals: event.goals }
   } else if (event.type === 'jobs.updated' && event.sessionId === next.activeSessionId) {
     next = withAvailableList(next, 'jobs')
-    if (!sameJobList(next.jobs, event.jobs)) next = { ...next, jobs: event.jobs }
+    const running = event.jobs.some((job) => job.status === 'running' || job.status === 'stopping')
+    const sessions = updateSessionById(next.sessions, event.sessionId, (session) =>
+      (session.hasRunningJobs === true) === running ? session : withRunningJobs(session, running),
+    )
+    if (!sameJobList(next.jobs, event.jobs) || sessions !== next.sessions)
+      next = { ...next, jobs: sameJobList(next.jobs, event.jobs) ? next.jobs : event.jobs, sessions }
   } else if (event.type === 'job.follow.updated' && event.sessionId === next.activeSessionId) {
     if (next.jobFollow?.jobId === event.jobId && next.jobFollow.followId === event.followId) {
       const jobFollow = reduceJobFollow(next.jobFollow, event.jobId, event.frame)
@@ -730,6 +746,14 @@ export function sessionStatus(value: string): SessionSummary['status'] {
   if (value === 'failed') return 'failed'
   if (value === 'completed') return 'completed'
   return 'idle'
+}
+
+function withRunningJobs(session: SessionSummary, running: boolean): SessionSummary {
+  if (running) return { ...session, hasRunningJobs: true }
+  if (session.hasRunningJobs === undefined) return { ...session }
+  const { hasRunningJobs: _removed, ...rest } = session
+  void _removed
+  return rest
 }
 
 export function laterSessionTimestamp(current: string, candidateMs: number, candidate: string): string {

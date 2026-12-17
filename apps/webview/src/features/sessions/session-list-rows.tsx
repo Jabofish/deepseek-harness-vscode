@@ -1,4 +1,10 @@
-import type { PermissionRequest, SessionSummary, UserQuestion, WorkspaceSummary } from '@dsh-vscode/domain'
+import type {
+  PermissionRequest,
+  SessionEffectiveActivity,
+  SessionSummary,
+  UserQuestion,
+  WorkspaceSummary,
+} from '@dsh-vscode/domain'
 import type { ReactElement } from 'react'
 import {
   SESSION_EDITOR_DRAG_MIME,
@@ -23,6 +29,8 @@ import { displaySessionTitle } from './session-title.js'
 export interface SessionRowProps {
   readonly session: SessionSummary
   readonly active: boolean
+  /** Rolled-up activity across this session, its subagent lineage, and running Jobs. */
+  readonly activity?: SessionEffectiveActivity
   readonly workspaceName?: string
   readonly reorderWorkspaceId?: string
   readonly permissions?: readonly PermissionRequest[]
@@ -43,6 +51,7 @@ export interface SessionRowProps {
 export function SessionRow({
   session,
   active,
+  activity,
   workspaceName,
   reorderWorkspaceId,
   permissions,
@@ -59,7 +68,7 @@ export function SessionRow({
   const { locale, t } = useI18n()
   const title = displaySessionTitle(session.title, t)
   const updatedTime = formatSessionUpdatedAt(session.updatedAt, locale)
-  const waiting = permissions?.some((request) => request.sessionId === session.id)
+  const directWaiting = permissions?.some((request) => request.sessionId === session.id)
     ? 'approval'
     : questions?.some(
           (question) => question.sessionId === session.id && question.intent?.kind === 'plan-review',
@@ -68,8 +77,12 @@ export function SessionRow({
       : questions?.some((question) => question.sessionId === session.id)
         ? 'answer'
         : undefined
+  const waiting = activity?.waiting ?? directWaiting
+  const effectiveStatus =
+    activity?.status ??
+    (session.hasRunningJobs === true && session.status !== 'awaiting-input' ? 'running' : session.status)
   const statusLabel = t(
-    waiting === undefined ? `sessions.status.${session.status}` : `sessions.waiting.${waiting}`,
+    waiting === undefined ? `sessions.status.${effectiveStatus}` : `sessions.waiting.${waiting}`,
   )
   const canReorder = sorting === 'manual' && reorderWorkspaceId !== undefined && !session.blank
   const canOpenInEditor = onOpenInEditor !== undefined
@@ -132,12 +145,12 @@ export function SessionRow({
         onClick={() => onOpen(session)}
       >
         <span
-          className={`dsh-session-item__icon dsh-session-item__icon--${session.status}`}
+          className={`dsh-session-item__icon dsh-session-item__icon--${waiting === undefined ? effectiveStatus : 'awaiting-input'}`}
           role="img"
           aria-label={statusLabel}
           title={statusLabel}
         >
-          <Icon name={waiting === undefined ? sessionStatusIcon(session.status) : 'alert'} />
+          <Icon name={waiting === undefined ? sessionStatusIcon(effectiveStatus) : 'alert'} />
         </span>
         <span className="dsh-session-item__copy">
           <strong title={title}>{title}</strong>
@@ -156,7 +169,7 @@ export function SessionRow({
           )}
         </span>
         <span
-          className={`dsh-status-pill dsh-session-item__status dsh-session-item__status--${waiting === undefined ? sessionStatusTone(session.status) : 'amber'}`}
+          className={`dsh-status-pill dsh-session-item__status dsh-session-item__status--${waiting === undefined ? sessionStatusTone(effectiveStatus) : 'amber'}`}
           title={statusLabel}
         >
           <span className="dsh-session-item__status-dot" aria-hidden="true" />
