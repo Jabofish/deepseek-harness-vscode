@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, type Mock, type Mocked } from 'vitest'
 import type { DshBackend, SessionSummary } from '@dsh-vscode/domain'
+import { listScopedSessions } from './session-directory.js'
 import { createSessionNavigation, type SessionNavigation } from './session-navigation.js'
 
 const state = vi.hoisted(() => ({ trusted: true, execute: vi.fn().mockResolvedValue(undefined) }))
@@ -231,9 +232,36 @@ describe('shared Host session navigation', () => {
     await expect(navigation.archive('s1', signal)).rejects.toThrow('was archived')
   })
 
+  it('requires catalog evidence for every inherited workspace link in the session directory', async () => {
+    const { deps, signal } = fixture()
+    const root = (await deps.sessionUseCases.list({}, signal)).items[0]!
+    const child = (id: string, parentSessionId: string): SessionSummary => ({
+      ...root,
+      id,
+      workspaceId: 'w2',
+      cwd: '/other',
+      origin: 'subagent',
+      parentSessionId,
+    })
+    const parents = new Map([
+      ['nested', 'foreign'],
+      ['mismatch', 'another-root'],
+    ])
+    vi.mocked(deps.backendService.requireBackend).mockReturnValue({
+      subagents: { parentOf: (id: string) => parents.get(id) },
+    } as DshBackend)
+    vi.mocked(deps.sessionUseCases.list).mockResolvedValue({
+      items: [root, child('foreign', root.id), child('nested', 'foreign'), child('mismatch', root.id)],
+    })
+    expect((await listScopedSessions(deps, {}, signal)).items).toEqual([root])
+  })
+
   it('rolls up descendant subagent activity across worktrees, running jobs, and pending interactions', async () => {
     const { deps, request, open, ready, retitleEditorTab, signal } = fixture()
     const runningJobs = new Set<string>(['sub-worktree'])
+    vi.mocked(deps.backendService.requireBackend).mockReturnValue({
+      subagents: { parentOf: (id: string) => (id === 'sub-worktree' ? 's1' : undefined) },
+    } as DshBackend)
     const navigation = createSessionNavigation(
       {
         ...deps,
