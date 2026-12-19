@@ -26,7 +26,10 @@ type AccountEventActions = Pick<
 >
 type FeatureEventActions = Pick<
   ReturnType<typeof createFeatureActions>,
-  'applyFeatureEvent' | 'discardEditorContextForWorkspaceChange'
+  | 'setEditorVisible'
+  | 'retireForSessionSwitch'
+  | 'applyFeatureEvent'
+  | 'discardEditorContextForWorkspaceChange'
 >
 type CommandDirectory = Pick<ReturnType<typeof createCommandDirectoryCache>, 'invalidate'>
 type TurnWatchers = ReturnType<typeof createTurnWatchers>
@@ -46,6 +49,7 @@ export interface HostEventSubscriptionLifecycle {
 }
 
 export interface HostEventSubscriptionDependencies {
+  readonly editorStartup: { deferred: boolean; pending: boolean }
   readonly questionSettlements: QuestionSettlements
   readonly questionReplies: QuestionReplies
   readonly accountActions: AccountEventActions
@@ -110,6 +114,77 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
   let resyncRerun = false
   let subscriptionDisposed = false
   let resyncTimer: ReturnType<typeof setTimeout> | undefined
+  const hiddenEditor = (): boolean => {
+    const { editorVisible, surface } = getState()
+    return (
+      surface?.kind === 'editor' &&
+      (editorVisible === undefined ? typeof document !== 'undefined' && document.hidden : !editorVisible)
+    )
+  }
+  let deferredDirectoryRefresh = false
+  let membershipRead: Promise<void> | undefined
+  // A subscription replay can repeat every session in the workspace. Allow
+  // one in-flight editor read and one trailing refresh for later additions.
+  const refreshDirectoryForMembership = (): void => {
+    if (getState().surface?.kind !== 'editor') {
+      void refreshSessionDirectory()
+      return
+    }
+    if (hiddenEditor() || membershipRead !== undefined) {
+      deferredDirectoryRefresh = true
+      return
+    }
+    deferredDirectoryRefresh = false
+    const task = refreshSessionDirectory()
+    membershipRead = task
+    const finish = (): void => {
+      if (membershipRead !== task) return
+      membershipRead = undefined
+      if (deferredDirectoryRefresh && !subscriptionDisposed) refreshDirectoryForMembership()
+    }
+    void task.then(finish, finish)
+  }
+  // Follow baselines can arrive in bursts. Rebuild the child catalog at
+  // most once concurrently and catch up after the last invalidation.
+  let catalogRead: { sessionId: string; version: number; dirty: boolean; running: boolean } | undefined
+  const drainCatalog = (): void => {
+    const pending = catalogRead
+    if (!pending || pending.running || subscriptionDisposed) return
+    const current = (): boolean =>
+      !subscriptionDisposed &&
+      catalogRead === pending &&
+      lifecycle.getOpenVersion() === pending.version &&
+      getState().activeSessionId === pending.sessionId
+    if (!current()) {
+      catalogRead = undefined
+      return
+    }
+    if (hiddenEditor()) return
+    pending.running = true
+    pending.dirty = false
+    void loadSubagentCatalog(pending.sessionId).then((catalog) => {
+      if (!current()) return
+      pending.running = false
+      if (pending.dirty) {
+        drainCatalog()
+        return
+      }
+      catalogRead = undefined
+      if (catalog !== undefined) setState((state) => ({ ...state, subagents: catalog }))
+    })
+  }
+  const invalidateCatalog = (sessionId: string): void => {
+    const version = lifecycle.getOpenVersion()
+    if (catalogRead?.sessionId === sessionId && catalogRead.version === version) catalogRead.dirty = true
+    else catalogRead = { sessionId, version, running: false, dirty: true }
+    drainCatalog()
+  }
+  const onVisibilityChange = (): void => {
+    drainCatalog()
+    if (hiddenEditor() || !deferredDirectoryRefresh || subscriptionDisposed) return
+    refreshDirectoryForMembership()
+  }
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
   const recoverGlobalState = (): void => {
     resyncRerun = true
     if (resyncing || resyncTimer !== undefined || subscriptionDisposed) return
@@ -127,7 +202,13 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
           if (subscriptionDisposed || lifecycle.isDisposed()) return
           const state = getState()
           if (state.backend.kind !== 'connected') break
-          const tasks: Promise<unknown>[] = [refresh().catch(() => undefined)]
+          // A lost frame may have invalidated the command directory. Recover
+          // it even when the Host returns the same connection identity.
+          commandDirectory.invalidate()
+          const tasks: Promise<unknown>[] = [
+            refreshCommands(undefined, true).catch(() => undefined),
+            refresh().catch(() => undefined),
+          ]
           if (state.activeSessionId !== undefined) {
             tasks.push(recoverActiveTranscript().catch(() => undefined))
           }
@@ -161,6 +242,21 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
     // store side effects (opening the bound session, asking the Host to open the
     // active session in the editor area). They own their own reduction and never
     // reach the conversation pipeline.
+    if (message.type === 'event' && message.name === 'ui.surface.visibility') {
+      const visible = object(message.payload)?.visible
+      if (typeof visible === 'boolean') {
+        if (getState().editorVisible !== visible)
+          setState((current) => ({ ...current, editorVisible: visible }))
+        featureActions.setEditorVisible(visible)
+        if (visible && deps.editorStartup.deferred) {
+          drainCatalog()
+          deps.editorStartup.deferred = false
+          deferredDirectoryRefresh = false
+          void refresh().catch(() => undefined)
+        } else onVisibilityChange()
+      }
+      return
+    }
     if (surfaceActions.applySurfaceEvent(message)) return
     if (message.type === 'event' && message.name === PLAY_COMPLETION_CUE_EVENT) {
       void playCompletionCueBell()
@@ -188,6 +284,14 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
       permissionCatalogGeneration += 1
       lifecycle.resetLiveSessionRevisions()
       lifecycle.invalidateGlobalCatalogs()
+      if (
+        message.name === 'connection.lost' ||
+        object(message.payload)?.kind !== 'connected' ||
+        (nextIdentity !== undefined &&
+          projectionSequences.connectionIdentity !== undefined &&
+          nextIdentity !== projectionSequences.connectionIdentity)
+      )
+        featureActions.retireForSessionSwitch()
     }
     if (
       message.type === 'event' &&
@@ -292,6 +396,11 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
         () => void recoverActiveTranscript(),
       )
     const currentState = getState()
+    if (currentState.connectionEpoch !== previousConnectionEpoch) {
+      membershipRead = undefined
+      catalogRead = undefined
+      deferredDirectoryRefresh = false
+    }
     // The switcher only caches its rows, so a session whose title changed
     // while the drawer was closed (a missed live frame, a reconnect gap, or a
     // title generated before this client attached) would keep showing the
@@ -313,7 +422,11 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
       // startup catalog without replacing it. A new identity always refreshes.
       // applyHostMessage already reopens/refreshes a changed connection epoch.
       // Legacy snapshots without an identity still need the fallback refresh.
-      if (!sameConnection && currentState.connectionEpoch === previousConnectionEpoch)
+      if (
+        !deps.editorStartup.pending &&
+        !sameConnection &&
+        currentState.connectionEpoch === previousConnectionEpoch
+      )
         void refresh().catch(() => undefined)
       setState((current) => ({
         ...current,
@@ -405,7 +518,8 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
     if (
       message.type === 'event' &&
       message.name === 'connection.snapshot' &&
-      object(message.payload)?.kind === 'connected'
+      object(message.payload)?.kind === 'connected' &&
+      !sameConnection
     ) {
       commandDirectory.invalidate()
       void refreshCommands(undefined, true)
@@ -430,7 +544,17 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
     )
       // Workspace/session membership does not change the global model,
       // credential or preset catalogs. Their own events refresh those owners.
-      void refreshSessionDirectory()
+      if (
+        message.name === 'session.added' ||
+        message.name === 'workspace.changed' ||
+        message.name === 'workspace.order.changed'
+      )
+        refreshDirectoryForMembership()
+      else {
+        // Archive and removal changes must reach even hidden surfaces promptly.
+        deferredDirectoryRefresh = false
+        void refreshSessionDirectory()
+      }
     if (message.type === 'event' && message.name === 'session.created') {
       const created = object(message.payload)
       const createdId = typeof created?.id === 'string' ? created.id : undefined
@@ -456,12 +580,7 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
         (parentSessionId === activeSessionId ||
           getState().subagents.entries.some((entry) => entry.id === parentSessionId))
       )
-        void loadSubagentCatalog(activeSessionId).then((catalog) => {
-          if (catalog !== undefined)
-            setState((current) =>
-              current.activeSessionId === activeSessionId ? { ...current, subagents: catalog } : current,
-            )
-        })
+        invalidateCatalog(activeSessionId)
     }
     if (
       message.type === 'event' &&
@@ -476,12 +595,7 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
         (sessionId === activeSessionId ||
           getState().subagents.entries.some((entry) => entry.id === sessionId))
       )
-        void loadSubagentCatalog(activeSessionId).then((catalog) => {
-          if (catalog !== undefined)
-            setState((current) =>
-              current.activeSessionId === activeSessionId ? { ...current, subagents: catalog } : current,
-            )
-        })
+        invalidateCatalog(activeSessionId)
     }
   })
   const unsubscribeFeature =
@@ -510,6 +624,7 @@ export function subscribeHostEvents(deps: HostEventSubscriptionDependencies): ()
       : () => undefined
   return () => {
     subscriptionDisposed = true
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
     if (resyncTimer !== undefined) clearTimeout(resyncTimer)
     resyncTimer = undefined
     unsubscribe()

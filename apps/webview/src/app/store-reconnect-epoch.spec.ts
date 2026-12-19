@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostMessage } from '@dsh-vscode/webview-protocol'
 import type { ProtocolClient } from './protocol-client.js'
 import {
@@ -162,12 +162,19 @@ function sessionOpenResponse(withImage: boolean): unknown {
   }
 }
 
-function makeStore(withImage = false): {
+function makeStore(
+  withImage = false,
+  onOpen?: (attempt: number) => void,
+): {
   store: ReturnType<typeof createAppStore>
   client: FakeClient
 } {
+  let attempts = 0
   const respond: Respond = (request) => {
-    if (request.type === 'session.open') return sessionOpenResponse(withImage)
+    if (request.type === 'session.open') {
+      onOpen?.(++attempts)
+      return sessionOpenResponse(withImage)
+    }
     return baseResponse(request)
   }
   const client = new FakeClient(respond)
@@ -193,7 +200,41 @@ const flushAsync = async (): Promise<void> => {
 }
 
 describe('AppStore connection restart', () => {
-  afterEach(() => document.body.replaceChildren())
+  afterEach(() => {
+    vi.useRealTimers()
+    document.body.replaceChildren()
+  })
+
+  it.each([
+    { retryable: true, recover: true },
+    { retryable: true, recover: false },
+    { retryable: false, recover: true },
+  ])(
+    'bounds reconnect requests when retryable=$retryable and recover=$recover',
+    async ({ retryable, recover }) => {
+      vi.useFakeTimers()
+      const { store, client } = makeStore(false, (attempt) => {
+        if (attempt === 1 || (recover && attempt >= 4)) return
+        throw Object.assign(new Error('Workspace projection is settling'), {
+          code: retryable ? 'BACKEND_UNREACHABLE' : 'PERMISSION_DENIED',
+          retryable,
+        })
+      })
+      try {
+        client.emit(connectionSnapshot(1, 'connected', { dshVersion: '0.1.0' }))
+        await store.openSession(activeSession.id)
+        client.emit(connectionSnapshot(2, 'stopping'))
+        client.emit(connectionSnapshot(3, 'idle'))
+        client.emit(connectionSnapshot(4, 'connected', { dshVersion: '0.1.0' }))
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(sessionOpens(client)).toHaveLength(4)
+        expect(userMessageNodes(store.getState())).toHaveLength(5)
+      } finally {
+        store.dispose()
+        client.dispose()
+      }
+    },
+  )
 
   it('reopens the session and drops process-local surfaces when the connection restarts', async () => {
     const { store, client } = makeStore()

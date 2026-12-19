@@ -101,6 +101,91 @@ function deferred<T>(): { readonly promise: Promise<T>; readonly resolve: (value
 }
 
 describe('AppStore surface identity', () => {
+  it.each([true, false])(
+    'gives a bound editor history priority over directories (success %s)',
+    async (success) => {
+      const history = deferred<unknown>()
+      vi.stubGlobal('document', {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        getElementById: () => ({
+          textContent: JSON.stringify({
+            surface: { kind: 'editor', sessionId: 's1' },
+            connection: { kind: 'connected' },
+          }),
+        }),
+      })
+      const client = new SurfaceClient((request) =>
+        request.type === 'session.open' ? history.promise : surfaceResponse(request),
+      )
+      const store = createAppStore(client as unknown as ProtocolClient)
+      try {
+        const initialized = store.initialize()
+        client.emit('connection.snapshot', {
+          kind: 'connected',
+          backendInstanceId: 'host-1',
+          connectionGeneration: 1,
+        })
+        client.emit('ui.surface.assigned', { kind: 'editor', sessionId: 's1' })
+        await Promise.resolve()
+        const requests = requestsOfType(client, 'session.open')
+        expect(requests).toHaveLength(1)
+        expect(requestsOfType(client, 'session.list')).toHaveLength(0)
+        expect(requestsOfType(client, 'providers.list')).toHaveLength(0)
+        history.resolve(success ? surfaceResponse(requests[0]!) : undefined)
+        await initialized
+        await vi.waitFor(() => expect(requestsOfType(client, 'session.list')).toHaveLength(1))
+        expect(store.getState().activeSessionId).toBe(success ? 's1' : undefined)
+      } finally {
+        store.dispose()
+        vi.unstubAllGlobals()
+      }
+    },
+  )
+
+  it.each(['editor', 'sidebar'])(
+    'uses one directory read when a %s opens a session before ready',
+    async (kind) => {
+      const ready = deferred<void>()
+      const client = new SurfaceClient((request) => {
+        if (request.type === 'app.ready') return ready.promise
+        if (request.type === 'settings.read')
+          return {
+            schema: { version: '1', writable: true, hasDocument: true, fields: [], namespaces: [] },
+            values: { 'ui-conversation': { busyEnter: 'steer' } },
+          }
+        if (request.type === 'workspace.list') return [workspace]
+        return surfaceResponse(request)
+      })
+      const store = createAppStore(client as unknown as ProtocolClient)
+      try {
+        const initialized = store.initialize()
+        client.emit('connection.snapshot', {
+          kind: 'connected',
+          backendInstanceId: 'host-1',
+          connectionGeneration: 1,
+        })
+        if (kind === 'editor') client.emit('ui.surface.assigned', { kind, sessionId: 's1' })
+        else {
+          client.emit('ui.surface.assigned', { kind })
+          client.emit('ui.surface.openInSidebar', { sessionId: 's1' })
+        }
+        await vi.waitFor(() => expect(store.getState().activeSessionId).toBe('s1'))
+        // The connected UI reads preferences before the Host acknowledges ready.
+        await store.readDshSettings()
+        ready.resolve()
+        await initialized
+        expect(requestsOfType(client, 'settings.read')).toHaveLength(1)
+        expect(store.getState().busyEnter).toBe('steer')
+        expect(requestsOfType(client, 'session.list')).toHaveLength(1)
+        expect(requestsOfType(client, 'workspace.list')).toHaveLength(1)
+        expect(requestsOfType(client, 'session.open')).toHaveLength(1)
+      } finally {
+        store.dispose()
+      }
+    },
+  )
+
   it('keeps the originating editor unchanged when New Session reveals another editor', async () => {
     const client = new SurfaceClient((request) => {
       if (request.type === 'workspace.list') return [workspace]

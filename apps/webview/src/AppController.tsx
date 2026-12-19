@@ -56,7 +56,9 @@ import {
   type ThemePreference,
 } from './app/ui-preferences.js'
 import { useI18n } from './i18n.js'
-import { hasVsCodeApi } from './vscode-api.js'
+import { getVsCodeApi, hasVsCodeApi } from './vscode-api.js'
+import { watchNativeTitlebarLayout } from './app/native-titlebar-layout.js'
+import { useSurfaceFocusReport } from './app/useSurfaceFocusReport.js'
 import { PopupSelectRegistry } from './features/commands/popupSelectRegistry.js'
 
 const ERROR_TOAST_DISMISS_MS = 8_000
@@ -286,6 +288,13 @@ const useAppControllerImpl = () => {
     // dispose the store while the view is still mounted.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store])
+
+  // The Host can reply only after app.ready reaches this surface. Register
+  // both reporters after initialize posts it, without awaiting the directory.
+  useEffect(() => {
+    return hasVsCodeApi() ? watchNativeTitlebarLayout(getVsCodeApi()) : undefined
+  }, [])
+  useSurfaceFocusReport(store.reportSurfaceFocus)
 
   useEffect(() => {
     // `/model` is a client-owned popup decoration over the host command row.
@@ -866,6 +875,7 @@ const useAppControllerImpl = () => {
             : {
                 cost: (details: boolean, inline = false) => (
                   <BillingCost
+                    paused={state.editorVisible === false}
                     details={details}
                     labelOnly={inline}
                     cacheScope={String(state.connectionEpoch)}
@@ -888,6 +898,7 @@ const useAppControllerImpl = () => {
       state.timeline.nodeChangeStart,
       state.timeline.nodes,
       state.connectionEpoch,
+      state.editorVisible,
       store.featureRequest,
       store.subscribeFeature,
     ],

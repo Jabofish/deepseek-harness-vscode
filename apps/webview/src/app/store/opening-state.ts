@@ -24,7 +24,7 @@ export interface PendingOpenBuffer {
 /** Opening holds one replaceable view and bounded control facts, never a durable journal.
  * Failed/superseded opens release their state; the next open rereads authority.
  */
-export function createPendingOpenBuffer(onOverflow: () => void): PendingOpenBuffer {
+export function createPendingOpenBuffer(onOverflow: (sessionId: string) => void): PendingOpenBuffer {
   let active: PendingSessionOpen | undefined
   const read = (pending: PendingSessionOpen, start: number): readonly HostMessage[] => {
     pending.replayedMessages = pending.messages.length
@@ -58,7 +58,7 @@ export function createPendingOpenBuffer(onOverflow: () => void): PendingOpenBuff
       if (active !== pending) return
       active = undefined
       pending.messages.length = 0
-      if (pending.overflow) onOverflow()
+      if (pending.overflow) onOverflow(pending.sessionId)
     },
     capture: (sessionId, message) => {
       const pending = active
@@ -86,12 +86,21 @@ export function createPendingOpenBuffer(onOverflow: () => void): PendingOpenBuff
           Number(object(existing.payload)?.revision) >= Number(object(message.payload)?.revision)
         )
           return pending
-        pending.chars -= JSON.stringify(existing).length
         pending.messages.splice(previous, 1)
         if (previous < pending.replayedMessages) pending.replayedMessages--
       }
+      // The protocol already bounds the sole replaceable transcript window.
+      // Charging it against control facts reopens every large session forever.
+      if (message.name === 'session.transcript') {
+        pending.messages.push(message)
+        return pending
+      }
       const chars = JSON.stringify(message).length
-      if (pending.messages.length >= 128 || pending.chars + chars > 1024 * 1024) {
+      const controlsFull =
+        pending.messages.length >= 128 &&
+        (pending.messages.length > 128 ||
+          !pending.messages.some((entry) => entry.type === 'event' && entry.name === 'session.transcript'))
+      if (controlsFull || pending.chars + chars > 1024 * 1024) {
         pending.messages.length = 0
         pending.chars = 0
         pending.overflow = true
