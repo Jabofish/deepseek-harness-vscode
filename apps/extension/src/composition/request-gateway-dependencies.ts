@@ -73,6 +73,7 @@ export interface RequestGatewayDependencies {
   readonly listCurrentWorkspaces: SessionScope['listCurrentWorkspaces']
   readonly listCurrentArchivedSessionIds: SessionScope['listCurrentArchivedSessionIds']
   readonly ensureCurrentWorkspace: SessionScope['ensureCurrentWorkspace']
+  readonly requireSessionNavigation?: SessionScope['requireSessionNavigation']
   readonly requireCurrentWorkspaceSession: SessionScope['requireCurrentWorkspaceSession']
   readonly requireCurrentWorkspaceId: SessionScope['requireCurrentWorkspaceId']
   readonly requireOwnedQueuedInput: SessionScope['requireOwnedQueuedInput']
