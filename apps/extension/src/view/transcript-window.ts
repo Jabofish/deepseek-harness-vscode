@@ -170,6 +170,8 @@ export class TranscriptWindowService {
       readonly invalidate?: (sessionId: string) => void
       readonly consumerDriven?: boolean
       readonly refresh?: (sessionId: string) => Promise<void>
+      /** Whether `refresh` reaches a backend that can actually re-baseline follow. */
+      readonly followRefreshAvailable?: () => boolean
       readonly onCapacity?: (ready: boolean) => void
       readonly report?: (failure: { readonly attempt: number; readonly retrying: boolean }) => void
       /** A posted window/patch stayed unacknowledged past the ACK window. */
@@ -359,7 +361,11 @@ export class TranscriptWindowService {
     }
     const pending = this.pending
     if (pending !== undefined && pending.sessionId === sessionId && !pending.overflow) {
-      if (event.replayed === true && this.deps.refresh !== undefined) {
+      if (
+        event.replayed === true &&
+        this.deps.refresh !== undefined &&
+        (this.deps.followRefreshAvailable?.() ?? true)
+      ) {
         // The authoritative open page will replace this pending buffer. Drop
         // the follow snapshot instead of overflowing the live mailbox; the
         // follow stream is refreshed after install to recover events after the

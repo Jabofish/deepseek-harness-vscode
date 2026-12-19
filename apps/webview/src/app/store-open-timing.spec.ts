@@ -155,4 +155,19 @@ describe('AppStore session.open timing report', () => {
       store.dispose()
     },
   )
+
+  it('reports boot phases only for the first painted open', async () => {
+    const client = new TimingClient()
+    const store = createAppStore(client as unknown as ProtocolClient)
+
+    await store.openSession(activeSession.id)
+    await store.openSession('session-timing-2')
+
+    const phases = timingRequests(client).map((request) => request.payload.phase)
+    expect(phases.filter((phase) => phase === 'webview-boot-to-open')).toHaveLength(1)
+    expect(phases.filter((phase) => phase === 'webview-boot-to-paint')).toHaveLength(1)
+    expect(phases.filter((phase) => phase === 'webview-open-to-paint')).toHaveLength(2)
+    expect(phases.slice(3)).toEqual(['webview-open-to-paint'])
+    store.dispose()
+  })
 })

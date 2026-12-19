@@ -110,6 +110,10 @@ export function createSessionOpenController(host: SessionOpenHost): {
   // A new backend must republish image references so failed thumbnail reads
   // can retry. Share full-open rows only within the connection that installed them.
   let installedTranscriptEpoch: number | undefined
+  // Boot phases are page-load measurements; report them only after the first
+  // painted open so later session switches do not log time-since-page-load as
+  // boot latency.
+  let bootTimingsReported = false
   const { requestFeedbackSnapshot } = feedbackCache
   const timingNow = (): number => {
     try {
@@ -399,9 +403,13 @@ export function createSessionOpenController(host: SessionOpenHost): {
       pending.ready = true
       // First paint is committed; report the boot/open timings beside the open
       // flow without awaiting or reordering any subsequent read.
-      reportOpenTiming('webview-boot-to-open', openStartedAt)
+      const firstPaintAfterBoot = !bootTimingsReported
+      if (firstPaintAfterBoot) {
+        bootTimingsReported = true
+        reportOpenTiming('webview-boot-to-open', openStartedAt)
+      }
       reportOpenTiming('webview-open-to-paint', paintAt - openStartedAt)
-      reportOpenTiming('webview-boot-to-paint', paintAt)
+      if (firstPaintAfterBoot) reportOpenTiming('webview-boot-to-paint', paintAt)
       // Keep the open barrier registered until the advisory snapshots merge.
       // Events arriving after first paint must be replayed over those
       // snapshots; otherwise a stale queue/job response can overwrite a live

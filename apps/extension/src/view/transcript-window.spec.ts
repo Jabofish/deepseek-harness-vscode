@@ -736,6 +736,22 @@ describe('Host transcript windows', () => {
     service.dispose()
   })
 
+  it('keeps buffering replayed rows when the backend cannot refresh follow', () => {
+    const refresh = vi.fn(() => Promise.resolve())
+    const service = new TranscriptWindowService({
+      read: () => Promise.resolve({ events: [], hasMore: false }),
+      publicValue: (value) => sanitizePublicValue(value),
+      post: () => Promise.resolve(true),
+      refresh,
+      followRefreshAvailable: () => false,
+    })
+    const generation = service.begin(sessionId)
+    for (let seq = 1; seq <= 300; seq++) service.accept({ ...message(seq).event, replayed: true })
+    expect(service.needsRefresh(generation)).toBe(true)
+    expect(refresh).not.toHaveBeenCalled()
+    service.dispose()
+  })
+
   it('skips a deferred follow refresh after the window was superseded', async () => {
     const refresh = vi.fn(() => Promise.resolve())
     const service = new TranscriptWindowService({

@@ -204,6 +204,13 @@ export function createCompositionRoot(context: vscode.ExtensionContext): Composi
         consumerDriven: true,
         refresh: (sessionId) =>
           backendService.requireBackend().events.refreshSession?.(sessionId) ?? Promise.resolve(),
+        followRefreshAvailable: () => {
+          try {
+            return backendService.requireBackend().events.refreshSession !== undefined
+          } catch {
+            return false
+          }
+        },
         onCapacity: (ready) => sessionWatch.surfaceCapacityChanged(surfaceId, ready),
         read: (sessionId, before, signal, child) =>
           child

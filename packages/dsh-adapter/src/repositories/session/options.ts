@@ -48,7 +48,7 @@ export interface Rc6SessionRepositoryOptions {
   ) => Promise<void>
   /** Exact version adapters may select a Session preset through their Remote contract. */
   readonly selectAgentPreset?: (sessionId: string, presetId: string, signal?: AbortSignal) => Promise<void>
-  /** Version adapters may attach a logical per-session event stream lazily. */
+  /** Version adapters may attach a logical per-session event stream lazily on ordinary reads; explicit open uses onSessionOpen instead. */
   readonly onSessionAccess?: (sessionId: string) => void
   /** Version adapters may re-baseline a process-local stream on explicit open unless deferred. */
   readonly onSessionOpen?: (sessionId: string) => void | Promise<void>

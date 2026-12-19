@@ -407,7 +407,10 @@ export class Rc6SessionRepository implements SessionRepository {
   ): Promise<SessionDetail> {
     // Read history before starting the live follow: both opening snapshots
     // otherwise compete to restore the same cold log, and an early follow
-    // replay would fill the caller's pending history mailbox.
+    // replay would fill the caller's pending history mailbox. This explicit
+    // path intentionally skips onSessionAccess (used by ordinary `get` reads):
+    // the live stream is attached by onSessionOpen below, or by the caller's
+    // post-install refresh when `deferFollow` is set.
     const timing = createReadTimingSink(this.onReadTiming)
     const detail = await this.readDetail(sessionId, signal, timing)
     signal?.throwIfAborted()
