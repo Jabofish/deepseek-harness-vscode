@@ -256,19 +256,38 @@ export function resolveSessionTreeActivity(
   const byId = new Map<string, SessionActivitySummary>()
   for (const session of sessions) byId.set(session.id, session)
 
+  const roots = new Map<string, string>()
   const rootOf = (sessionId: string): string => {
-    const visited = new Set<string>([sessionId])
-    let currentId = sessionId
-    for (;;) {
-      const current = byId.get(currentId)
-      // Forked conversations also record parentSessionId, but remain independent
-      // rows in the session list; only subagent lineages roll up to their owner.
-      if (current?.origin !== 'subagent') return currentId
-      const parentId = current.parentSessionId
-      if (parentId === undefined || visited.has(parentId) || !byId.has(parentId)) return currentId
-      visited.add(parentId)
-      currentId = parentId
+    const known = roots.get(sessionId)
+    if (known !== undefined) return known
+    const path = new Set<string>()
+    let id = sessionId
+    while (!roots.has(id)) {
+      path.add(id)
+      const current = byId.get(id)
+      // Forks remain independent even when they record a parent.
+      const parent = current?.origin === 'subagent' ? current.parentSessionId : undefined
+      if (parent === undefined || !byId.has(parent)) break
+      if (path.has(parent)) {
+        // Each start inside a cycle stops immediately before revisiting itself.
+        // A prefix entering the cycle stops at the predecessor of its entry.
+        let predecessor = id
+        let inCycle = false
+        for (const member of path) {
+          if (member === parent) inCycle = true
+          if (inCycle) {
+            roots.set(member, predecessor)
+            predecessor = member
+          }
+        }
+        id = parent
+        break
+      }
+      id = parent
     }
+    const root = roots.get(id) ?? id
+    for (const member of path) if (!roots.has(member)) roots.set(member, root)
+    return roots.get(sessionId) ?? root
   }
 
   const waitingByRoot = new Map<string, SessionWaitingKind>()

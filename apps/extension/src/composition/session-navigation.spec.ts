@@ -232,6 +232,32 @@ describe('shared Host session navigation', () => {
     await expect(navigation.archive('s1', signal)).rejects.toThrow('was archived')
   })
 
+  it('checks each catalog edge once per page and forgets ownership on the next read', async () => {
+    const { deps, signal } = fixture()
+    const root = (await deps.sessionUseCases.list({}, signal)).items[0]!
+    const chain = Array.from({ length: 256 }, (_, i): SessionSummary => ({
+      ...root,
+      id: String(i),
+      origin: 'subagent',
+      workspaceId: '',
+      cwd: '/other',
+      parentSessionId: i === 0 ? root.id : String(i - 1),
+    }))
+    const parents = new Map(chain.map((row) => [row.id, row.parentSessionId]))
+    const parentOf = vi.fn((id: string) => parents.get(id))
+    vi.mocked(deps.backendService.requireBackend).mockReturnValue({
+      subagents: { parentOf },
+    } as unknown as DshBackend)
+    const items = [...chain.reverse(), root]
+    vi.mocked(deps.sessionUseCases.list).mockResolvedValue({ items })
+    expect((await listScopedSessions(deps, {}, signal)).items).toEqual(items)
+    expect(parentOf).toHaveBeenCalledTimes(chain.length)
+    parents.delete('0')
+    parentOf.mockClear()
+    expect((await listScopedSessions(deps, {}, signal)).items).toEqual([root])
+    expect(parentOf).toHaveBeenCalledTimes(chain.length)
+  })
+
   it('requires catalog evidence for every inherited workspace link in the session directory', async () => {
     const { deps, signal } = fixture()
     const root = (await deps.sessionUseCases.list({}, signal)).items[0]!
