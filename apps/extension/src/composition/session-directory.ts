@@ -48,33 +48,45 @@ export async function listScopedSessions(
     )
   }
 
-  const ownedByAncestor = (session: SessionSummary): boolean => {
-    if (session.origin !== 'subagent' || session.parentSessionId === undefined) return false
-    const visited = new Set<string>([session.id])
-    const catalog = deps.backendService.requireBackend().subagents
-    let child = session
-    while (child.parentSessionId !== undefined && !visited.has(child.parentSessionId)) {
-      const parentId = child.parentSessionId
-      // A summary describes a relationship. Only the backend catalog can attest it.
-      if (catalog.parentOf?.(child.id) !== parentId) return false
-      visited.add(parentId)
+  // Cache both accepted and rejected paths for this page only. Use row identity
+  // so duplicate IDs cannot borrow a different row's verified parent link.
+  const ownership = new Map<SessionSummary, boolean>()
+  const owned = (session: SessionSummary): boolean => {
+    const known = ownership.get(session)
+    if (known !== undefined) return known
+    const path = new Set<SessionSummary>()
+    let current = session
+    let accepted = false
+    while (!path.has(current)) {
+      const cached = ownership.get(current)
+      if (cached !== undefined) {
+        accepted = cached
+        break
+      }
+      path.add(current)
+      if (directlyOwned(current)) {
+        accepted = true
+        break
+      }
+      if (current.origin !== 'subagent' || current.parentSessionId === undefined) break
+      const parentId = current.parentSessionId
+      if (parentId === current.id || (!archived && archivedIds.has(parentId))) break
       const parent = byId.get(parentId)
-      if (parent === undefined) return false
-      if (!archived && archivedIds.has(parent.id)) return false
-      if (directlyOwned(parent)) return true
-      if (parent.origin !== 'subagent') return false
-      child = parent
+      if (
+        parent === undefined ||
+        deps.backendService.requireBackend().subagents.parentOf?.(current.id) !== parentId
+      )
+        break
+      current = parent
     }
-    return false
+    for (const row of path) ownership.set(row, accepted)
+    return accepted
   }
 
   return {
     ...page,
     items: page.items
-      .filter(
-        (session) =>
-          (directlyOwned(session) || ownedByAncestor(session)) && archivedIds.has(session.id) === archived,
-      )
+      .filter((session) => owned(session) && archivedIds.has(session.id) === archived)
       .map((session) =>
         deps.sessionWatch?.hasRunningJobs(session.id) === true
           ? { ...session, hasRunningJobs: true }
