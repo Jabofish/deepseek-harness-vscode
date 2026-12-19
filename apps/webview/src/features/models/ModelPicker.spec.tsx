@@ -252,7 +252,8 @@ describe('ModelPicker direct-open search', () => {
     openPicker()
     const search = screen.getByRole('searchbox')
     fireEvent.change(search, { target: { value: 'zzzzzzzz' } })
-    const highlighted = () => document.getElementById(search.getAttribute('aria-activedescendant')!)
+    const highlighted = (): HTMLElement | null =>
+      document.getElementById(search.getAttribute('aria-activedescendant')!)
     expect(highlighted()?.textContent).toContain('Read again')
     fireEvent.keyDown(search, { key: 'ArrowDown' })
     expect(highlighted()?.textContent).toContain('Reasoning effort')
