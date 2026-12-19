@@ -4,6 +4,7 @@ import {
   AppError,
   type DshBackend,
   type SessionDetail,
+  type SessionSummary,
   type WorkspaceSummary,
   type QuestionRequestIdentity,
 } from '@dsh-vscode/domain'
@@ -11,9 +12,10 @@ import type { BackendService, WorkspaceUseCases } from '@dsh-vscode/application'
 import type { TemporaryWorkspaceManager } from '../backend/temporary-workspace.js'
 import { registerWorkspaceFolders } from '../backend/register-workspace-folders.js'
 import { ownsCurrentWorkspaceSession } from '../view/session-ownership.js'
-import { sameWorkspacePath } from './workspace-state.js'
+import { canonicalWorkspacePath, sameWorkspacePath } from './workspace-state.js'
 import { sessionBelongsToWorkspaces } from './workspace-guards.js'
 import { sessionOpenFailure } from './session-payload.js'
+
 import {
   elapsedTimingMs,
   safeTimingReporter,
@@ -38,8 +40,8 @@ export interface SessionScopeDependencies {
   readonly reportTiming?: SessionOpenTimingReporter
 }
 
-interface SharedSessionLoad {
-  readonly promise: Promise<SessionDetail>
+interface SharedSessionLoad<T = SessionDetail> {
+  readonly promise: Promise<T>
   readonly controller: AbortController
   callers: number
   settled: boolean
@@ -62,15 +64,20 @@ interface SessionReadOptions {
  * it, so it can never authorize a read after a connection or root change.
  */
 export interface SessionOpenRetrySnapshot {
-  backend?: DshBackend
-  roots?: string
-  generation?: number
-  sessionId?: string
-  workspaces?: readonly WorkspaceSummary[]
-  archived?: boolean
+  snapshot?: {
+    backend: DshBackend
+    generation: number
+    roots: string
+    sessionId: string
+    items: readonly WorkspaceSummary[]
+    archivedSessionIds: ReadonlySet<string>
+  }
   /** Backend and deferral decision of the authoritative open read. */
   follow?: { readonly backend: DshBackend; readonly deferred: boolean }
 }
+
+/** These changes can reorder or extend a directory without revoking ownership. */
+export type NonRevokingSessionChange = 'session.added' | 'workspace.order.changed'
 
 /** Fork ownership must never open history: opening an old Session may migrate it. */
 export async function requireCatalogOwnedSession(
@@ -104,7 +111,11 @@ export async function requireCatalogOwnedSession(
 }
 
 export interface SessionScope {
-  listCurrentWorkspaces(this: void, signal?: AbortSignal): Promise<readonly WorkspaceSummary[]>
+  listCurrentWorkspaces(
+    this: void,
+    signal?: AbortSignal,
+    purpose?: 'directory',
+  ): Promise<readonly WorkspaceSummary[]>
   listCurrentArchivedSessionIds(
     this: void,
     workspaces: readonly WorkspaceSummary[],
@@ -115,13 +126,14 @@ export interface SessionScope {
     requestedWorkspaceId: string | undefined,
     signal?: AbortSignal,
   ): Promise<WorkspaceSummary>
-  invalidateCurrentWorkspaceSessionDetails(this: void): void
+  invalidateCurrentWorkspaceSessionDetails(this: void, reason?: NonRevokingSessionChange): void
   requireCurrentWorkspaceSession(
     this: void,
     sessionId: string,
     signal: AbortSignal,
     options?: SessionReadOptions,
   ): Promise<SessionDetail>
+  requireSessionNavigation(this: void, sessionId: string, signal: AbortSignal): Promise<void>
   requireCurrentWorkspaceId(this: void, workspaceId: string, signal: AbortSignal): Promise<void>
   requireOwnedQueuedInput(this: void, inputId: string, signal: AbortSignal): Promise<void>
   requireOwnedGoal(this: void, goalId: string, signal: AbortSignal): Promise<void>
@@ -138,26 +150,109 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
   const { backendService, workspaceUseCases, temporaryWorkspaceManager } = deps
   const currentWorkspaceFolders = deps.currentWorkspaceFolders
   const currentWorkspaceFolder = deps.currentWorkspaceFolder
-  const reportTiming = safeTimingReporter(deps.reportTiming)
 
+  const reportTiming = safeTimingReporter(deps.reportTiming)
   const resolveCurrentWorkspaces = async (
     paths: readonly string[],
     workspaces: readonly WorkspaceSummary[],
     signal?: AbortSignal,
+    assertCurrentScope?: () => void,
   ): Promise<readonly WorkspaceSummary[]> => {
     if (paths.length === 0) return [await temporaryWorkspaceManager.resolve(workspaces, signal)]
     return registerWorkspaceFolders(
       paths,
       workspaces,
-      (input, requestSignal) => workspaceUseCases.create(input, requestSignal),
-      sameWorkspacePath,
+      (input, requestSignal) => {
+        assertCurrentScope?.()
+        return workspaceUseCases.create(input, requestSignal)
+      },
+      canonicalWorkspacePath,
       vscode.workspace.isTrusted,
       signal,
     )
   }
-  const listCurrentWorkspaces = async (signal?: AbortSignal): Promise<readonly WorkspaceSummary[]> => {
+  type DirectoryRead = SharedSessionLoad<readonly WorkspaceSummary[]> & {
+    readonly backend: DshBackend
+    readonly generation: number
+    readonly roots: string
+    readonly trusted: boolean
+  }
+  let directoryRead: DirectoryRead | undefined
+  const archiveForDirectory = new WeakMap<
+    readonly WorkspaceSummary[],
+    { read: DirectoryRead; ids: readonly string[] }
+  >()
+  const isSameDirectoryScope = (read: DirectoryRead): boolean =>
+    read.backend === backendService.requireBackend() &&
+    read.roots === controlRoots() &&
+    read.trusted === vscode.workspace.isTrusted
+  const isCurrentDirectory = (read: DirectoryRead): boolean =>
+    !read.controller.signal.aborted &&
+    read.generation === currentWorkspaceSessionGeneration &&
+    isSameDirectoryScope(read)
+  const directoryChanged = (): never => {
+    throw new AppError({
+      code: 'REQUEST_CANCELLED',
+      message: 'The workspace changed during directory discovery.',
+      retryable: true,
+    })
+  }
+  const assertDirectoryScope = (read: DirectoryRead): void => {
+    read.controller.signal.throwIfAborted()
+    if (!isSameDirectoryScope(read)) directoryChanged()
+  }
+  const listCurrentWorkspaces = async (
+    signal?: AbortSignal,
+    purpose?: 'directory',
+  ): Promise<readonly WorkspaceSummary[]> => {
+    signal?.throwIfAborted()
     const paths = currentWorkspaceFolders().map((folder) => folder.uri.fsPath)
-    return resolveCurrentWorkspaces(paths, await workspaceUseCases.list(signal), signal)
+    // Only the two roster routes and native tree share work. Navigation,
+    // authority checks and writes still request their own fresh snapshot.
+    if (purpose !== 'directory' || !signal || !paths.length)
+      return resolveCurrentWorkspaces(paths, await workspaceUseCases.list(signal), signal)
+    if (directoryRead && isCurrentDirectory(directoryRead)) return joinSessionLoad(directoryRead, signal)
+    const backend = backendService.requireBackend()
+    if (!backend.workspaces.listWithArchiveState)
+      return resolveCurrentWorkspaces(paths, await workspaceUseCases.list(signal), signal)
+    const controller = new AbortController()
+    const read: DirectoryRead = {
+      backend,
+      roots: controlRoots(),
+      generation: currentWorkspaceSessionGeneration,
+      trusted: vscode.workspace.isTrusted,
+      controller,
+      callers: 0,
+      settled: false,
+      promise: backend.workspaces
+        .listWithArchiveState(controller.signal)
+        .then(async (snapshot) => {
+          controller.signal.throwIfAborted()
+          if (!isCurrentDirectory(read)) directoryChanged()
+          const registered = await resolveCurrentWorkspaces(paths, snapshot.items, controller.signal, () =>
+            assertDirectoryScope(read),
+          )
+          assertDirectoryScope(read)
+          // Registering a missing root can itself emit a workspace change.
+          // Accept its result without retrying, but never reuse the old archive hint.
+          if (
+            read.generation !== currentWorkspaceSessionGeneration &&
+            registered.every((item) => snapshot.items.includes(item))
+          )
+            directoryChanged()
+          // Creating a missing root can change archives. In that case retain
+          // the separate post-registration archive lookup.
+          if (isCurrentDirectory(read) && registered.every((item) => snapshot.items.includes(item)))
+            archiveForDirectory.set(registered, { read, ids: [...snapshot.archivedSessionIds] })
+          return registered
+        })
+        .finally(() => {
+          read.settled = true
+          if (directoryRead === read) directoryRead = undefined
+        }),
+    }
+    directoryRead = read
+    return joinSessionLoad(read, signal)
   }
   // Opening one session fans out into several advisory reads (queue, goals,
   // jobs, feedback, subagents, commands, and model settings). They all need
@@ -182,7 +277,17 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
       temporaryWorkspaceManager.reference?.path,
     ])
   let currentWorkspaceSessionGeneration = 0
-  const invalidateCurrentWorkspaceSessionDetails = (): void => {
+  // An addition can invalidate the directory and cached metadata, but
+  // cannot revoke membership or archive an existing session. Follow startup
+  // repeats additions while an authoritative workspace read is in flight.
+  let workspaceAuthorityGeneration = 0
+  const invalidateCurrentWorkspaceSessionDetails = (reason?: NonRevokingSessionChange): void => {
+    if (reason === undefined) {
+      workspaceAuthorityGeneration += 1
+      // Archive, removal, workspace changes and disconnect can revoke an
+      // earlier proof. Additions and ordering notifications preserve it.
+      controlSessions.clear()
+    }
     currentWorkspaceSessionGeneration += 1
     currentWorkspaceSessionDetails.clear()
     currentWorkspaceSessionLoads.clear()
@@ -191,6 +296,9 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
     workspaces: readonly WorkspaceSummary[],
     signal?: AbortSignal,
   ): Promise<readonly string[]> => {
+    signal?.throwIfAborted()
+    const snapshot = archiveForDirectory.get(workspaces)
+    if (snapshot && isCurrentDirectory(snapshot.read)) return snapshot.ids
     if (workspaces.length === 0 && currentWorkspaceFolders().length === 0) return []
     const backend = backendService.requireBackend()
     // rc.6 defines this as a registry-global snapshot. Returning it directly
@@ -231,18 +339,71 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
    */
   const ownsSession = async (
     sessionId: string,
-    detail: SessionDetail,
+    detail: Pick<SessionDetail, 'id' | 'workspaceId' | 'cwd'>,
     workspaces: readonly WorkspaceSummary[],
     signal: AbortSignal,
+    freshSummaries?: ReadonlyMap<string, SessionSummary>,
+    freshRegistry?: readonly WorkspaceSummary[],
   ): Promise<boolean> => {
     const subagents = backendService.requireBackend().subagents
+    let childId = sessionId
     try {
       return await ownsCurrentWorkspaceSession({
         sessionId,
         detail,
-        belongs: (session) => sessionBelongsToWorkspaces(session, workspaces, currentWorkspaceFolders()),
+        belongs: (session) => {
+          // A missing catalog row cannot establish ownership from a stale
+          // session detail. Its parent can still establish it below.
+          if (freshSummaries !== undefined && !freshSummaries.has(session.id)) return false
+          const folders = currentWorkspaceFolders()
+          if (folders.length === 0) return sessionBelongsToWorkspaces(session, workspaces, folders)
+          // A link can change while history or a parent is being read. Validate
+          // candidate workspace paths when ownership is decided.
+          let roots: Set<string> | undefined
+          const isCurrent = (workspace: WorkspaceSummary): boolean => {
+            if (workspace.path === undefined) return false
+            roots ??= new Set(folders.map((folder) => canonicalWorkspacePath(folder.uri.fsPath)))
+            return roots.has(canonicalWorkspacePath(workspace.path))
+          }
+          if (freshSummaries !== undefined) {
+            // A fresh registry assignment takes precedence over an older cwd.
+            const registry = freshRegistry ?? workspaces
+            const assigned = registry.filter((workspace) => workspace.sessionIds?.includes(session.id))
+            if (assigned.length > 0) return assigned.some(isCurrent)
+            const declared = registry.find((workspace) => workspace.id === session.workspaceId)
+            if (declared !== undefined) return isCurrent(declared)
+          } else {
+            if (workspaces.some((workspace) => workspace.id === session.workspaceId && isCurrent(workspace)))
+              return true
+            if (
+              workspaces.some(
+                (workspace) => workspace.sessionIds?.includes(session.id) === true && isCurrent(workspace),
+              )
+            )
+              return true
+          }
+          return sessionBelongsToWorkspaces(session, [], folders)
+        },
         parentOf: (childSessionId) => subagents.parentOf?.(childSessionId),
-        readSession: (parentId) => backendService.requireBackend().sessions.get(parentId, signal),
+        readSession: async (parentId) => {
+          if (freshSummaries === undefined)
+            return backendService.requireBackend().sessions.get(parentId, signal)
+          // A child may be absent from session.list. Revalidate the catalog
+          // edge before relying on a fresh parent summary.
+          const catalog = await subagents.list(parentId, signal)
+          if (
+            !catalog.entries.some(
+              (entry) => entry.kind === 'child' && entry.id === childId && entry.parentSessionId === parentId,
+            )
+          )
+            throw new AppError({
+              code: 'PERMISSION_DENIED',
+              message: 'The requested session is not in the parent catalog.',
+              retryable: false,
+            })
+          childId = parentId
+          return freshSummaries.get(parentId) ?? { id: parentId, workspaceId: '' }
+        },
       })
     } catch (error) {
       throw sessionOpenFailure('parent session ownership check', error)
@@ -284,21 +445,47 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
       return joinSessionLoad(pending, signal)
 
     const generation = currentWorkspaceSessionGeneration
+    let authorityGeneration = workspaceAuthorityGeneration
     const authorityBackend = backendService.requireBackend()
     const authorityRoots = controlRoots()
-    const reusedOpen =
-      options.refresh === 'open' &&
-      options.openRetry?.backend === authorityBackend &&
-      options.openRetry.roots === authorityRoots &&
-      options.openRetry.generation === generation &&
-      options.openRetry.sessionId === sessionId &&
-      options.openRetry.workspaces !== undefined &&
-      options.openRetry.archived !== undefined
-        ? options.openRetry
-        : undefined
+    const authorityTrusted = vscode.workspace.isTrusted
     const controller = new AbortController()
     const loadSignal = controller.signal
+    const assertSessionScope = (): void => {
+      loadSignal.throwIfAborted()
+      if (
+        backendService.requireBackend() !== authorityBackend ||
+        controlRoots() !== authorityRoots ||
+        vscode.workspace.isTrusted !== authorityTrusted
+      )
+        throw new AppError({
+          code: 'REQUEST_CANCELLED',
+          message: 'The workspace changed during session discovery.',
+          retryable: true,
+        })
+    }
+    const assertAuthorityGeneration = (): void => {
+      if (authorityGeneration !== workspaceAuthorityGeneration)
+        throw new AppError({
+          code: 'REQUEST_CANCELLED',
+          message: 'Session ownership changed during discovery.',
+          retryable: true,
+        })
+    }
+    const readFreshSummaries = async (): Promise<ReadonlyMap<string, SessionSummary>> => {
+      try {
+        const catalog = await authorityBackend.sessions.list(undefined, loadSignal)
+        assertSessionScope()
+        assertAuthorityGeneration()
+        return new Map(catalog.items.map((summary) => [summary.id, summary]))
+      } catch (error) {
+        throw sessionOpenFailure('session ownership refresh', error)
+      }
+    }
     const load = (async (): Promise<SessionDetail> => {
+      const initialAuthorityGeneration = authorityGeneration
+      let freshSummaries: ReadonlyMap<string, SessionSummary> | undefined
+      let registryItems: readonly WorkspaceSummary[] | undefined
       const reportOpenPhase = (phase: SessionOpenTimingPhase, startedAt: number): void => {
         if (options.refresh !== 'open') return
         reportTiming({
@@ -307,66 +494,106 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
           requestType: 'session.open',
         })
       }
+      let start = timingNow()
       let workspaces: readonly WorkspaceSummary[]
       let archiveSnapshot: ReadonlySet<string> | undefined
-      const discoveryStartedAt = timingNow()
       try {
-        if (reusedOpen !== undefined) {
-          workspaces = reusedOpen.workspaces!
+        const paths = currentWorkspaceFolders().map((folder) => folder.uri.fsPath)
+        const retry =
+          options.refresh === 'open' && options.allowArchived !== true ? options.openRetry : undefined
+        const previous = retry?.snapshot
+        const snapshot =
+          paths.length > 0 && authorityBackend.workspaces.listWithArchiveState !== undefined
+            ? previous?.backend === authorityBackend &&
+              previous.roots === authorityRoots &&
+              previous.generation === generation &&
+              previous.sessionId === sessionId
+              ? previous
+              : await authorityBackend.workspaces.listWithArchiveState(loadSignal)
+            : undefined
+        assertSessionScope()
+        if (snapshot === undefined || authorityGeneration !== workspaceAuthorityGeneration) {
+          // A change during discovery can invalidate the combined archive cut.
+          // Use the original fresh workspace and archive reads in that case.
+          authorityGeneration = workspaceAuthorityGeneration
+          const items = await workspaceUseCases.list(loadSignal)
+          assertSessionScope()
+          registryItems = items
+          workspaces = await resolveCurrentWorkspaces(paths, items, loadSignal, assertSessionScope)
         } else {
-          const paths = currentWorkspaceFolders().map((folder) => folder.uri.fsPath)
-          const snapshot =
-            options.refresh === 'open' && options.allowArchived !== true && paths.length > 0
-              ? await authorityBackend.workspaces.listWithArchiveState?.(loadSignal)
-              : undefined
-          loadSignal.throwIfAborted()
-          if (
-            snapshot === undefined ||
-            backendService.requireBackend() !== authorityBackend ||
-            controlRoots() !== authorityRoots
-          ) {
-            workspaces = await listCurrentWorkspaces(loadSignal)
-          } else {
-            const registered = snapshot.items.filter(
-              (workspace) =>
-                workspace.path !== undefined &&
-                paths.some((folder) => sameWorkspacePath(folder, workspace.path!)),
-            )
-            if (
-              paths.every((folder) =>
-                registered.some((workspace) => sameWorkspacePath(folder, workspace.path!)),
-              )
-            ) {
-              workspaces = registered
-              archiveSnapshot = snapshot.archivedSessionIds
-            } else {
-              // Registration can change the registry. Recheck archives afterwards
-              // in that case, as the separate discovery path does.
-              workspaces = await resolveCurrentWorkspaces(paths, snapshot.items, loadSignal)
-            }
+          // Identical spellings already identify the same path. Resolve links
+          // only for unmatched roots, within this synchronous comparison.
+          const unmatched = new Set(paths)
+          for (const workspace of snapshot.items) {
+            if (workspace.path !== undefined) unmatched.delete(workspace.path)
+            if (unmatched.size === 0) break
           }
+          if (unmatched.size > 0) {
+            const unresolved = new Set([...unmatched].map(canonicalWorkspacePath))
+            for (const workspace of snapshot.items) {
+              if (workspace.path !== undefined) unresolved.delete(canonicalWorkspacePath(workspace.path))
+              if (unresolved.size === 0) break
+            }
+            if (unresolved.size === 0) unmatched.clear()
+          }
+          if (unmatched.size === 0) {
+            // Ownership is checked after history is read. Keep the registry
+            // snapshot and resolve only matching IDs against the current roots.
+            workspaces = snapshot.items
+            archiveSnapshot = snapshot.archivedSessionIds
+            if (
+              retry !== undefined &&
+              previous !== snapshot &&
+              currentWorkspaceSessionGeneration === generation
+            )
+              retry.snapshot = {
+                backend: authorityBackend,
+                generation,
+                roots: authorityRoots,
+                sessionId,
+                items: snapshot.items,
+                archivedSessionIds: archiveSnapshot,
+              }
+          } else {
+            // Registration can change the registry. Recheck archives afterwards
+            // in that case, as the separate discovery path does.
+            workspaces = await resolveCurrentWorkspaces(paths, snapshot.items, loadSignal, assertSessionScope)
+          }
+        }
+        assertSessionScope()
+        if (authorityGeneration !== workspaceAuthorityGeneration) {
+          // Registration can itself publish a workspace change. Take a fresh
+          // cut after that write before reading history or accepting ownership.
+          authorityGeneration = workspaceAuthorityGeneration
+          const items = await workspaceUseCases.list(loadSignal)
+          assertSessionScope()
+          registryItems = items
+          workspaces = await resolveCurrentWorkspaces(paths, items, loadSignal, assertSessionScope)
+          archiveSnapshot = undefined
+          assertAuthorityGeneration()
         }
       } catch (error) {
         throw sessionOpenFailure('workspace discovery', error)
       } finally {
-        reportOpenPhase('session-open.workspace-discovery', discoveryStartedAt)
+        reportOpenPhase('session-open.workspace-discovery', start)
       }
+      start = timingNow()
 
       let archived: boolean
-      const archiveStartedAt = timingNow()
       try {
         archived =
-          reusedOpen !== undefined
-            ? reusedOpen.archived!
-            : (archiveSnapshot?.has(sessionId) ??
-              (await backendService.requireBackend().workspaces.listArchivedSessionIds(loadSignal)).includes(
-                sessionId,
-              ))
+          archiveSnapshot?.has(sessionId) ??
+          (await backendService.requireBackend().workspaces.listArchivedSessionIds(loadSignal)).includes(
+            sessionId,
+          )
       } catch (error) {
         throw sessionOpenFailure('archive state lookup', error)
       } finally {
-        reportOpenPhase('session-open.archive-lookup', archiveStartedAt)
+        reportOpenPhase('session-open.archive-lookup', start)
       }
+      assertSessionScope()
+      assertAuthorityGeneration()
+      start = timingNow()
       if (archived && options.allowArchived !== true)
         throw sessionOpenFailure(
           'archive state lookup',
@@ -376,23 +603,15 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
             retryable: false,
           }),
         )
-      if (
-        reusedOpen === undefined &&
-        options.refresh === 'open' &&
-        options.openRetry !== undefined &&
-        backendService.requireBackend() === authorityBackend &&
-        controlRoots() === authorityRoots
-      ) {
-        options.openRetry.backend = authorityBackend
-        options.openRetry.roots = authorityRoots
-        options.openRetry.generation = generation
-        options.openRetry.sessionId = sessionId
-        options.openRetry.workspaces = workspaces
-        options.openRetry.archived = archived
+
+      if (initialAuthorityGeneration !== authorityGeneration) {
+        // A change during discovery also invalidates the adapter's list hint.
+        // Refresh it before the history read so a stale workspace ID cannot
+        // authorize the session. Normal opens do not need this extra list.
+        freshSummaries = await readFreshSummaries()
       }
 
       let detail: SessionDetail
-      const sessionReadStartedAt = timingNow()
       try {
         const readBackend = backendService.requireBackend()
         const sessions = readBackend.sessions
@@ -408,15 +627,72 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
       } catch (error) {
         throw sessionOpenFailure('session summary and history read', error)
       } finally {
-        reportOpenPhase('session-open.session-read', sessionReadStartedAt)
+        reportOpenPhase('session-open.session-read', start)
       }
-      const ownershipStartedAt = timingNow()
-      let owned: boolean
-      try {
-        owned = await ownsSession(sessionId, detail, workspaces, loadSignal)
-      } finally {
-        reportOpenPhase('session-open.ownership-check', ownershipStartedAt)
+      assertSessionScope()
+      if (authorityGeneration !== workspaceAuthorityGeneration) {
+        if (freshSummaries !== undefined) assertAuthorityGeneration()
+        // A notification may be unrelated to this session. Recheck its
+        // current catalog ownership and archive state once. sessions.get can
+        // reuse a stale list hint, so the new list supplies the ownership.
+        authorityGeneration = workspaceAuthorityGeneration
+        const snapshot = await authorityBackend.workspaces.listWithArchiveState?.(loadSignal)
+        assertSessionScope()
+        const items = snapshot?.items ?? (await workspaceUseCases.list(loadSignal))
+        assertSessionScope()
+        const current = await resolveCurrentWorkspaces(
+          currentWorkspaceFolders().map((folder) => folder.uri.fsPath),
+          items,
+          loadSignal,
+          assertSessionScope,
+        )
+        workspaces = current
+        registryItems = items
+        // Registration can itself change the registry after the snapshot.
+        const archivedNow =
+          snapshot !== undefined && current.every((workspace) => snapshot.items.includes(workspace))
+            ? snapshot.archivedSessionIds.has(sessionId)
+            : (await authorityBackend.workspaces.listArchivedSessionIds(loadSignal)).includes(sessionId)
+        assertSessionScope()
+        assertAuthorityGeneration()
+        if (archivedNow && options.allowArchived !== true)
+          throw sessionOpenFailure(
+            'archive state lookup',
+            new AppError({
+              code: 'PERMISSION_DENIED',
+              message: 'The requested session is archived.',
+              retryable: false,
+            }),
+          )
+        try {
+          freshSummaries = await readFreshSummaries()
+          // A child can be absent from session.list. Only a catalog-attested
+          // parent can authorize that case during the ownership check.
+          if (freshSummaries.has(sessionId) || authorityBackend.subagents.parentOf?.(sessionId) !== undefined)
+            detail = await authorityBackend.sessions.get(sessionId, loadSignal)
+          assertSessionScope()
+          assertAuthorityGeneration()
+        } catch (error) {
+          throw sessionOpenFailure('session ownership refresh', error)
+        }
       }
+      assertAuthorityGeneration()
+      start = timingNow()
+      let freshRegistry: readonly WorkspaceSummary[] | undefined
+      if (freshSummaries !== undefined && registryItems !== undefined) {
+        const known = new Set(registryItems.map((item) => item.id))
+        freshRegistry = [...registryItems, ...workspaces.filter((workspace) => !known.has(workspace.id))]
+      }
+      const ownership = freshSummaries?.get(sessionId) ?? detail
+      const owned = await ownsSession(
+        sessionId,
+        ownership,
+        workspaces,
+        loadSignal,
+        freshSummaries,
+        freshRegistry,
+      )
+      reportOpenPhase('session-open.ownership-check', start)
       if (!owned)
         throw sessionOpenFailure(
           'current workspace ownership check',
@@ -426,7 +702,8 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
             retryable: false,
           }),
         )
-      loadSignal.throwIfAborted()
+      assertSessionScope()
+      assertAuthorityGeneration()
       if (generation === currentWorkspaceSessionGeneration && canShare) {
         // Ownership/advisory reads need metadata, never a retained transcript body.
         const { history: _history, ...metadata } = detail
@@ -464,6 +741,42 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
     }
     void load.then(finish, finish)
     return joinSessionLoad(shared, signal)
+  }
+  // Navigation needs only proof of membership. The destination still opens a
+  // fresh history window and revalidates ownership before returning any data.
+  const requireSessionNavigation = async (sessionId: string, signal: AbortSignal): Promise<void> => {
+    signal.throwIfAborted()
+    const backend = backendService.requireBackend()
+    const folders = currentWorkspaceFolders()
+    const roots = controlRoots()
+    if (folders.length > 0 && backend.workspaces.listWithArchiveState !== undefined) {
+      const snapshot = await backend.workspaces.listWithArchiveState(signal)
+      signal.throwIfAborted()
+      if (backendService.requireBackend() !== backend || roots !== controlRoots())
+        throw new AppError({
+          code: 'REQUEST_CANCELLED',
+          message: 'The workspace changed during navigation.',
+          retryable: true,
+        })
+      if (snapshot.archivedSessionIds.has(sessionId))
+        throw new AppError({
+          code: 'PERMISSION_DENIED',
+          message: 'The requested session is archived.',
+          retryable: false,
+        })
+      if (
+        snapshot.items.some(
+          (workspace) =>
+            workspace.path !== undefined &&
+            workspace.sessionIds?.includes(sessionId) === true &&
+            folders.some((folder) => sameWorkspacePath(folder.uri.fsPath, workspace.path!)),
+        )
+      )
+        return
+    }
+    // Older runtimes, temporary workspaces and catalog-only children still
+    // need the normal detail/parent-chain check.
+    await requireCurrentWorkspaceSession(sessionId, signal, { refresh: 'detail' })
   }
   const requireCurrentWorkspaceId = async (workspaceId: string, signal: AbortSignal): Promise<void> => {
     const workspaces = await listCurrentWorkspaces(signal)
@@ -529,6 +842,7 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
     ensureCurrentWorkspace,
     invalidateCurrentWorkspaceSessionDetails,
     requireCurrentWorkspaceSession,
+    requireSessionNavigation,
     requireCurrentWorkspaceId,
     requireOwnedQueuedInput,
     requireOwnedGoal,
@@ -537,7 +851,7 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
   }
 }
 
-function joinSessionLoad(load: SharedSessionLoad, signal: AbortSignal): Promise<SessionDetail> {
+function joinSessionLoad<T>(load: SharedSessionLoad<T>, signal: AbortSignal): Promise<T> {
   load.callers += 1
   return new Promise((resolve, reject) => {
     let settled = false
