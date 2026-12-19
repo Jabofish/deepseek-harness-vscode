@@ -25,11 +25,16 @@ export class Rc12VersionAdapter extends Rc11VersionAdapter {
     transport: DshTransport,
     workspaces: Rc6WorkspaceRepository,
   ): Rc6SessionRepository {
-    return new Rc6SessionRepository(transport, workspaces, this.options.samePath, {
-      preallocatedSessionId: true,
-      commandAttachmentWire: 'images',
-      maxPromptAttachmentBytes: RC12_MAX_PROMPT_ATTACHMENT_BYTES,
-      maxPromptAttachmentTotalBytes: RC12_MAX_PROMPT_ATTACHMENT_TOTAL_BYTES,
-    })
+    return new Rc6SessionRepository(
+      transport,
+      workspaces,
+      this.options.samePath,
+      this.sessionRepositoryOptions({
+        preallocatedSessionId: true,
+        commandAttachmentWire: 'images',
+        maxPromptAttachmentBytes: RC12_MAX_PROMPT_ATTACHMENT_BYTES,
+        maxPromptAttachmentTotalBytes: RC12_MAX_PROMPT_ATTACHMENT_TOTAL_BYTES,
+      }),
+    )
   }
 }

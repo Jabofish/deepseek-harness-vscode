@@ -662,4 +662,130 @@ describe('Host transcript windows', () => {
     ).toBe(false)
     client.service.dispose()
   })
+
+  it('drops follow replay rows during an open and refreshes the follow after install', async () => {
+    const refresh = vi.fn(() => Promise.resolve())
+    const posted: TranscriptWindow[] = []
+    const service = new TranscriptWindowService({
+      read: () => Promise.resolve({ events: [], hasMore: false }),
+      publicValue: (value) => sanitizePublicValue(value),
+      post: (value) => {
+        posted.push(value)
+        return Promise.resolve(true)
+      },
+      refresh,
+    })
+    const generation = service.begin(sessionId)
+    for (let seq = 1; seq <= 300; seq++) service.accept({ ...message(seq).event, replayed: true })
+    expect(service.needsRefresh(generation)).toBe(false)
+
+    const window = service.installPage(
+      sessionId,
+      { events: [message(10, 'Installed cut')], hasMore: false },
+      generation,
+    )
+    expect(window.nodes.at(-1)).toMatchObject({ id: 'm-10', markdown: 'Installed cut' })
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledExactlyOnceWith(sessionId))
+
+    service.accept({ ...message(11, 'After cut').event, replayed: true })
+    await vi.waitFor(() => {
+      expect(posted.at(-1)?.nodes.at(-1)).toMatchObject({ id: 'm-11', markdown: 'After cut' })
+    })
+    service.dispose()
+  })
+
+  it('invalidates the installed window when the deferred follow refresh fails', async () => {
+    const invalidated = vi.fn()
+    const onCapacity = vi.fn()
+    const refresh = vi.fn(() => Promise.reject(new Error('follow stream failed')))
+    const service = new TranscriptWindowService({
+      read: () => Promise.resolve({ events: [], hasMore: false }),
+      publicValue: (value) => sanitizePublicValue(value),
+      post: () => Promise.resolve(true),
+      invalidate: invalidated,
+      onCapacity,
+      refresh,
+    })
+    const generation = service.begin(sessionId)
+    service.accept({ ...message(1).event, replayed: true })
+    expect(service.needsRefresh(generation)).toBe(false)
+    const window = service.installPage(sessionId, { events: [message(1)], hasMore: false }, generation)
+    expect(window.nodes.at(-1)).toMatchObject({ id: 'm-1' })
+    await vi.waitFor(() => {
+      expect(invalidated).toHaveBeenCalledExactlyOnceWith(sessionId)
+    })
+    expect(onCapacity).toHaveBeenCalledWith(false)
+    service.dispose()
+  })
+
+  it('lets an explicit open caller own the deferred follow refresh', async () => {
+    const refresh = vi.fn(() => Promise.resolve())
+    const service = new TranscriptWindowService({
+      read: () => Promise.resolve({ events: [], hasMore: false }),
+      publicValue: (value) => sanitizePublicValue(value),
+      post: () => Promise.resolve(true),
+      refresh,
+    })
+    const generation = service.begin(sessionId)
+    service.accept({ ...message(1).event, replayed: true })
+    service.installPage(sessionId, { events: [message(1)], hasMore: false }, generation, undefined, {
+      refreshFollow: false,
+    })
+    await Promise.resolve()
+    expect(refresh).not.toHaveBeenCalled()
+    service.dispose()
+  })
+
+  it('keeps buffering replayed rows when the backend cannot refresh follow', () => {
+    const refresh = vi.fn(() => Promise.resolve())
+    const service = new TranscriptWindowService({
+      read: () => Promise.resolve({ events: [], hasMore: false }),
+      publicValue: (value) => sanitizePublicValue(value),
+      post: () => Promise.resolve(true),
+      refresh,
+      followRefreshAvailable: () => false,
+    })
+    const generation = service.begin(sessionId)
+    for (let seq = 1; seq <= 300; seq++) service.accept({ ...message(seq).event, replayed: true })
+    expect(service.needsRefresh(generation)).toBe(true)
+    expect(refresh).not.toHaveBeenCalled()
+    service.dispose()
+  })
+
+  it('skips a deferred follow refresh after the window was superseded', async () => {
+    const refresh = vi.fn(() => Promise.resolve())
+    const service = new TranscriptWindowService({
+      read: () => Promise.resolve({ events: [], hasMore: false }),
+      publicValue: (value) => sanitizePublicValue(value),
+      post: () => Promise.resolve(true),
+      refresh,
+    })
+    const generation = service.begin(sessionId)
+    service.accept({ ...message(1).event, replayed: true })
+    service.installPage(sessionId, { events: [message(1)], hasMore: false }, generation)
+    service.begin('other-session')
+    await Promise.resolve()
+    expect(refresh).not.toHaveBeenCalled()
+    service.dispose()
+  })
+
+  it('does not rebase when a post-install replay repeats a buffered live event', async () => {
+    const invalidated = vi.fn()
+    const service = new TranscriptWindowService({
+      read: () => Promise.resolve({ events: [], hasMore: false }),
+      publicValue: (value) => sanitizePublicValue(value),
+      post: () => Promise.resolve(true),
+      invalidate: invalidated,
+    })
+    const generation = service.begin(sessionId)
+    service.accept(message(11).event)
+    service.accept(message(12).event)
+    service.installPage(sessionId, { events: [message(10)], hasMore: false }, generation, undefined, {
+      refreshFollow: false,
+    })
+    service.accept({ ...message(11).event, replayed: true })
+    await Promise.resolve()
+    expect(invalidated).not.toHaveBeenCalled()
+    service.dispose()
+  })
 })

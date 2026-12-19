@@ -9,6 +9,7 @@ import {
   type ExtensionSettings,
   type ExtensionSettingsSummary,
 } from '@dsh-vscode/domain'
+import type { WebviewBootConnection } from '@dsh-vscode/webview-protocol'
 import { redactText } from '@dsh-vscode/dsh-adapter/redaction'
 import { sanitizePublicValue } from '../view/public-value.js'
 
@@ -52,6 +53,40 @@ export function publicState(state: BackendState, output?: readonly ConnectionLog
     ...(state.kind === 'runtime-missing'
       ? { searchedLocations: publicRuntimeLocations(state.searchedLocations) }
       : {}),
+  }
+}
+
+/**
+ * The safe connection summary embedded in an editor Webview's first-paint HTML.
+ * It carries only the same redacted facts a `connection.snapshot` may contain;
+ * endpoints, process handles, command lines and raw diagnostics stay Host-only.
+ */
+export function publicBootConnection(state: BackendState): WebviewBootConnection {
+  switch (state.kind) {
+    case 'connected':
+      return { kind: 'connected' }
+    case 'discovering':
+    case 'connecting':
+      return state.phase === undefined ? { kind: state.kind } : { kind: state.kind, phase: state.phase }
+    case 'failed':
+      return { kind: 'failed', message: safeStateMessage(state.message), retryable: state.retryable }
+    case 'port-conflict':
+      return {
+        kind: 'port-conflict',
+        port: state.port,
+        message: 'The configured DSH port is unavailable.',
+        retryable: state.retryable,
+      }
+    case 'runtime-missing':
+      return {
+        kind: 'runtime-missing',
+        searchedLocations: [...publicRuntimeLocations(state.searchedLocations)],
+      }
+    case 'idle':
+    case 'locating-runtime':
+    case 'starting':
+    case 'stopping':
+      return { kind: state.kind }
   }
 }
 

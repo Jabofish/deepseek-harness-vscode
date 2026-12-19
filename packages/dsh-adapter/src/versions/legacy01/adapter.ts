@@ -48,12 +48,17 @@ export class LegacyRc1VersionAdapter extends Rc6VersionAdapter {
     transport: DshTransport,
     workspaces: Rc6WorkspaceRepository,
   ): Rc6SessionRepository {
-    return new Rc6SessionRepository(transport, workspaces, this.options.samePath, {
-      preallocatedSessionId: true,
-      includeClientTimeZone: false,
-      executeSessionConfigCommand: (sessionId, command, signal) =>
-        executeLegacySessionConfigCommand(transport, sessionId, command, signal),
-    })
+    return new Rc6SessionRepository(
+      transport,
+      workspaces,
+      this.options.samePath,
+      this.sessionRepositoryOptions({
+        preallocatedSessionId: true,
+        includeClientTimeZone: false,
+        executeSessionConfigCommand: (sessionId, command, signal) =>
+          executeLegacySessionConfigCommand(transport, sessionId, command, signal),
+      }),
+    )
   }
 
   protected override createSubagentRepository(transport: DshTransport): Rc6SubagentRepository {

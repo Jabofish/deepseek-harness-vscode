@@ -1,5 +1,6 @@
 import type { ModelSelection, PromptMode, SubagentCatalog } from '@dsh-vscode/domain'
-import type { AppState } from './types.js'
+import type { WebviewBootState } from '@dsh-vscode/webview-protocol'
+import type { AppState, SurfaceAssignment, WebviewBackendState } from './types.js'
 
 export interface ComposerPreferences {
   readonly model?: ModelSelection
@@ -17,9 +18,32 @@ export interface PersistedWebviewState {
 
 export const EMPTY_SUBAGENT_CATALOG: SubagentCatalog = { entries: [], parentAvailable: false }
 
-export function createInitialState(composerPreferences: ComposerPreferences): AppState {
+function bootBackend(bootState: WebviewBootState | undefined): WebviewBackendState {
+  const connection = bootState?.connection
+  if (connection === undefined) return { kind: 'idle' }
+  if (connection.kind === 'discovering' || connection.kind === 'connecting')
+    return connection.phase === undefined
+      ? { kind: connection.kind }
+      : { kind: connection.kind, phase: connection.phase }
+  return connection
+}
+
+function bootSurface(bootState: WebviewBootState | undefined): SurfaceAssignment | undefined {
+  const surface = bootState?.surface
+  if (surface === undefined) return undefined
+  return surface.parentSessionId === undefined
+    ? { kind: 'editor', sessionId: surface.sessionId }
+    : { kind: 'editor', sessionId: surface.sessionId, parentSessionId: surface.parentSessionId }
+}
+
+export function createInitialState(
+  composerPreferences: ComposerPreferences,
+  bootState?: WebviewBootState,
+): AppState {
   return {
-    backend: { kind: 'idle' },
+    // Seeded only from the Host's safe first-paint projection; the regular
+    // connection snapshot and surface assignment still replace it on arrival.
+    backend: bootBackend(bootState),
     connectionEpoch: 0,
     connectedDshVersion: undefined,
     subagentImagePrompts: false,
@@ -104,7 +128,7 @@ export function createInitialState(composerPreferences: ComposerPreferences): Ap
     questions: [],
     busyEnter: 'queue',
     drawer: undefined,
-    surface: undefined,
+    surface: bootSurface(bootState),
     editorChats: 0,
   }
 }

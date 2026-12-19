@@ -42,6 +42,7 @@ import { createAppLifecycleActions } from './store/app-lifecycle-actions.js'
 import { parseGoalViews, parseQueuedInputs } from './store/event-values.js'
 import { parseDshSettingsSnapshot } from './store/host-settings.js'
 import { createInitialState } from './store/initial-state.js'
+import { readWebviewBootState } from './boot-state.js'
 import {
   sameGoalList,
   sameQueuedInputList,
@@ -88,7 +89,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
   let composerPreferences = persistedWebviewState.composerPreferences ?? {}
   const savedDrafts = persistedWebviewState.drafts ?? {}
   let savedDraftsTaken = false
-  let state = createInitialState(composerPreferences)
+  let state = createInitialState(composerPreferences, readWebviewBootState())
   let disposed = false
   const questionSettlements = new QuestionSettlements()
   const retryDelays = createRetryDelays()

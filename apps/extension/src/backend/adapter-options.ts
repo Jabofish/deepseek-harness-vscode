@@ -18,6 +18,8 @@ export interface AdapterOptionsDependencies {
   readonly allowLocalInspector?: (endpoint: BackendEndpoint) => boolean
   /** Advisory observability for the optional transient assistant preview. */
   readonly onAssistantPreview?: NonNullable<AlphaAdapterOptions['onAssistantPreview']>
+  /** Advisory per-phase timing for explicit session.open history reads. */
+  readonly onReadTiming?: NonNullable<Rc6AdapterOptions['onReadTiming']>
 }
 
 /**
@@ -45,6 +47,7 @@ export function createAdapterOptions(
     ...(dependencies.onAssistantPreview === undefined
       ? {}
       : { onAssistantPreview: dependencies.onAssistantPreview }),
+    ...(dependencies.onReadTiming === undefined ? {} : { onReadTiming: dependencies.onReadTiming }),
     ...(dependencies.webSocket === undefined ? {} : { webSocket: dependencies.webSocket }),
   }
 }

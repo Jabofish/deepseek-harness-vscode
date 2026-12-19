@@ -33,8 +33,11 @@ export class Rc8VersionAdapter extends Rc7VersionAdapter {
   ): Rc6SessionRepository {
     // rc.8's commands/execute Remote requires the images array even for the
     // attachment-free /permission and /plan configuration commands.
-    return new Rc6SessionRepository(transport, workspaces, this.options.samePath, {
-      commandAttachmentWire: 'images',
-    })
+    return new Rc6SessionRepository(
+      transport,
+      workspaces,
+      this.options.samePath,
+      this.sessionRepositoryOptions({ commandAttachmentWire: 'images' }),
+    )
   }
 }

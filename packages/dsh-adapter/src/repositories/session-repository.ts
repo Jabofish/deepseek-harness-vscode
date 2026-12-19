@@ -13,6 +13,7 @@ import {
   type SessionHistoryPage,
   type SessionHistoryQueryOptions,
   type SessionListQuery,
+  type SessionOpenOptions,
   type SessionPage,
   type SessionProjectionValues,
   type SessionRepository,
@@ -34,7 +35,12 @@ import {
   safeAttachmentName,
   type PromptContentLimits,
 } from '../attachment-codec.js'
-import type { Rc6SessionRepositoryOptions } from './session/options.js'
+import type {
+  Rc6SessionRepositoryOptions,
+  SessionHistoryTimingPhase,
+  SessionHistoryTimingReporter,
+  SessionReadTimingSink,
+} from './session/options.js'
 import { setSessionConfiguration } from './session/set-configuration.js'
 import { SessionPromptQueue } from './session/prompt-queue.js'
 import { SessionSummaryCache } from './session/summary-cache.js'
@@ -71,6 +77,35 @@ function validHistoryPageSize(value: number | undefined): number {
     : HISTORY_PAGE_MESSAGES
 }
 
+function timingMark(): number {
+  try {
+    return performance.now()
+  } catch {
+    return 0
+  }
+}
+
+function createReadTimingSink(
+  report: SessionHistoryTimingReporter | undefined,
+): SessionReadTimingSink | undefined {
+  if (report === undefined) return undefined
+  return (phase: SessionHistoryTimingPhase, startedAt: number, count?: number): void => {
+    try {
+      const elapsed = timingMark() - startedAt
+      const durationMs = Number.isFinite(elapsed) ? Math.max(0, Math.round(elapsed)) : 0
+      const boundedCount =
+        count === undefined || !Number.isFinite(count) ? undefined : Math.max(0, Math.floor(count))
+      report({
+        phase,
+        durationMs,
+        ...(boundedCount === undefined ? {} : { count: boundedCount }),
+      })
+    } catch {
+      // Timing is advisory and must never alter the read.
+    }
+  }
+}
+
 export class Rc6SessionRepository implements SessionRepository {
   /** The list projection is a hint that can be reused by the following open.
    * The history page remains the authoritative payload; keeping this local
@@ -95,6 +130,7 @@ export class Rc6SessionRepository implements SessionRepository {
       options.maxPromptAttachmentTotalBytes ?? MAX_PROMPT_ATTACHMENT_TOTAL_BYTES
     this.onSessionAccess = options.onSessionAccess
     this.onSessionOpen = options.onSessionOpen
+    this.onReadTiming = options.onReadTiming
     this.deriveTitleFromCwd = options.deriveTitleFromCwd === true
     this.queueBaseline = options.queueBaseline ?? 'subscription'
     this.includesClientTimeZone = options.includeClientTimeZone ?? true
@@ -138,6 +174,7 @@ export class Rc6SessionRepository implements SessionRepository {
   private readonly maxPromptAttachmentTotalBytes: number
   private readonly onSessionAccess: ((sessionId: string) => void) | undefined
   private readonly onSessionOpen: ((sessionId: string) => void | Promise<void>) | undefined
+  private readonly onReadTiming: SessionHistoryTimingReporter | undefined
   private readonly deriveTitleFromCwd: boolean
   private readonly queueBaseline: 'subscription' | 'control' | 'control-follow'
   private readonly includesClientTimeZone: boolean
@@ -268,17 +305,32 @@ export class Rc6SessionRepository implements SessionRepository {
     }
   }
 
-  public async get(sessionId: string, signal?: AbortSignal): Promise<SessionDetail> {
+  /** The optional timing sink is carried only by an explicit open read. */
+  public async get(
+    sessionId: string,
+    signal?: AbortSignal,
+    timing?: SessionReadTimingSink,
+  ): Promise<SessionDetail> {
     this.onSessionAccess?.(sessionId)
-    return this.readDetail(sessionId, signal)
+    return this.readDetail(sessionId, signal, timing)
   }
 
-  private async readDetail(sessionId: string, signal?: AbortSignal): Promise<SessionDetail> {
+  private async readDetail(
+    sessionId: string,
+    signal?: AbortSignal,
+    timing?: SessionReadTimingSink,
+  ): Promise<SessionDetail> {
     // Do not turn session.open into session.list + session.history. The
     // upstream history endpoint is the authoritative read path, and the list
     // projection is already cached when the switcher has loaded it.
     let summary = this.sessionSummaries.get(sessionId)
-    const firstPage = await this.readHistoryPage(sessionId, undefined, signal, { pagePurpose: 'transcript' })
+    const firstPage = await this.readHistoryPage(
+      sessionId,
+      undefined,
+      signal,
+      { pagePurpose: 'transcript' },
+      timing,
+    )
     const history = firstPage.page
     const rawHistory = firstPage.rawEvents
     if (summary === undefined) {
@@ -348,19 +400,32 @@ export class Rc6SessionRepository implements SessionRepository {
     }
   }
 
-  public async open(sessionId: string, signal?: AbortSignal): Promise<SessionDetail> {
-    // Start the live follow after the passive read on hosts that support it.
-    // Both opening snapshots otherwise compete to restore the same cold log.
-    const detail =
-      this.transport.sessionPassiveReads === true && this.onSessionOpen !== undefined
-        ? await this.readDetail(sessionId, signal)
-        : await this.get(sessionId, signal)
+  public async open(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: SessionOpenOptions,
+  ): Promise<SessionDetail> {
+    // Read history before starting the live follow: both opening snapshots
+    // otherwise compete to restore the same cold log, and an early follow
+    // replay would fill the caller's pending history mailbox. This explicit
+    // path intentionally skips onSessionAccess (used by ordinary `get` reads):
+    // the live stream is attached by onSessionOpen below, or by the caller's
+    // post-install refresh when `deferFollow` is set.
+    const timing = createReadTimingSink(this.onReadTiming)
+    const detail = await this.readDetail(sessionId, signal, timing)
     signal?.throwIfAborted()
     // Re-baseline after the authoritative history read. This ensures a
     // process-local alpha13 assistant snapshot cannot predate the durable cut
     // returned by session.open, while still restoring transient chunks that
     // were produced during the read.
-    await this.onSessionOpen?.(sessionId)
+    if (this.onSessionOpen !== undefined && options?.deferFollow !== true) {
+      const rebaselineStartedAt = timingMark()
+      try {
+        await this.onSessionOpen(sessionId)
+      } finally {
+        timing?.('session-open.rebaseline', rebaselineStartedAt)
+      }
+    }
     // Summary facts can advance while the live baseline is being restored.
     // Keep the detail's authoritative history/projection and refresh only the
     // summary fields, so the reply cannot undo those newly received events.
@@ -420,30 +485,38 @@ export class Rc6SessionRepository implements SessionRepository {
       readonly pageSize?: number
       readonly pagePurpose?: SessionHistoryQueryOptions['pagePurpose']
     } = {},
+    timing?: SessionReadTimingSink,
   ): Promise<{ readonly page: SessionHistoryPage; readonly rawEvents: readonly unknown[] }> {
     const useTurnWindow =
       options.pagePurpose === 'transcript' && this.transport.sessionHistoryTurnWindow === true
     const requestedPageSize = validHistoryPageSize(options.pageSize)
-    const response = await callRpc<unknown>(
-      this.transport,
-      'session.history',
-      {
-        sessionId,
-        maxMessages: useTurnWindow ? 500 : requestedPageSize,
-        ...(useTurnWindow ? { turnWindow: { minMessages: requestedPageSize, minTurns: 2 } } : {}),
-        ...(beforeSequence === undefined ? {} : { beforeSeq: beforeSequence }),
-        ...(options.pagePurpose === 'changes' && this.transport.sessionPassiveReads === true
-          ? { rowsOnly: true }
-          : {}),
-      },
-      signal,
-    )
+    const rpcStartedAt = timingMark()
+    let response: unknown
+    try {
+      response = await callRpc<unknown>(
+        this.transport,
+        'session.history',
+        {
+          sessionId,
+          maxMessages: useTurnWindow ? 500 : requestedPageSize,
+          ...(useTurnWindow ? { turnWindow: { minMessages: requestedPageSize, minTurns: 2 } } : {}),
+          ...(beforeSequence === undefined ? {} : { beforeSeq: beforeSequence }),
+          ...(options.pagePurpose === 'changes' && this.transport.sessionPassiveReads === true
+            ? { rowsOnly: true }
+            : {}),
+        },
+        signal,
+      )
+    } finally {
+      timing?.('session-open.history-rpc', rpcStartedAt)
+    }
     const historyValue = readHistoryResponse(response)
     if (historyValue === undefined) throw malformedSessionResponse('session history')
     // Always map the internal marker rows while calculating the raw page
     // boundary. A public page omits the prompt marker, but its cursor must
     // still point at the real oldest durable record or pagination can stall
     // on a page whose first record is system/message.
+    const decodeStartedAt = timingMark()
     const rawMapped = rc6Mapper.history(historyValue, sessionId, { includeSystemMarkers: true })
     const mapped =
       rawMapped.projection === undefined || this.mapProjectionValues === undefined
@@ -455,6 +528,7 @@ export class Rc6SessionRepository implements SessionRepository {
               values: this.mapProjectionValues(rawMapped.projection.values),
             },
           }
+    timing?.('session-open.history-decode', decodeStartedAt)
     this.rememberProjectionValues(sessionId, mapped.projection?.values, mapped.projection !== undefined)
     const rawEvents = Array.isArray(historyValue.events) ? historyValue.events : []
     const sequences = mapped.events.map((entry) => entry.sequence).filter((value) => value >= 0)
@@ -464,9 +538,12 @@ export class Rc6SessionRepository implements SessionRepository {
       options.includeSystemMarkers === true
         ? mapped.events
         : mapped.events.filter((entry) => entry.event.type !== 'session.system')
+    const compactStartedAt = timingMark()
+    const compacted = options.compact === false ? events : compactHistoryEvents(events)
+    timing?.('session-open.history-compact', compactStartedAt, compacted.length)
     return {
       page: {
-        events: options.compact === false ? events : compactHistoryEvents(events),
+        events: compacted,
         hasMore: mapped.hasMore,
         ...(oldest === undefined ? {} : { beforeSequence: oldest }),
         ...(coveredSequenceRanges.length === 0 ? {} : { coveredSequenceRanges }),
@@ -765,4 +842,11 @@ export class Rc6SessionRepository implements SessionRepository {
 }
 
 export { historyGapRecovery } from './session/history-recovery.js'
-export type { Rc6SessionRepositoryOptions } from './session/options.js'
+export {
+  withSessionReadTiming,
+  type Rc6SessionRepositoryOptions,
+  type SessionHistoryTiming,
+  type SessionHistoryTimingPhase,
+  type SessionHistoryTimingReporter,
+  type SessionReadTimingSink,
+} from './session/options.js'

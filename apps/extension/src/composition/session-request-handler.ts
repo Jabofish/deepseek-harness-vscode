@@ -1,14 +1,20 @@
 import * as vscode from 'vscode'
-import { AppError, type SessionSummary } from '@dsh-vscode/domain'
+import { AppError, type DshBackend, type SessionDetail, type SessionSummary } from '@dsh-vscode/domain'
 import type { WebviewRequest } from '@dsh-vscode/webview-protocol'
 import { publicList } from './public-projection.js'
 import { listScopedSessions } from './session-directory.js'
 import { pathExists } from './runtime.js'
-import { requireCatalogOwnedSession } from './session-scope.js'
+import { requireCatalogOwnedSession, type SessionOpenRetrySnapshot } from './session-scope.js'
 import type { RequestGatewayDependencies } from './request-gateway-dependencies.js'
 import type { TranscriptWindowService } from '../view/transcript-window.js'
 import { unsupportedRequest } from './request-routing.js'
 import { exportFileBaseName } from './export-file-name.js'
+import {
+  elapsedTimingMs,
+  safeTimingReporter,
+  timingNow,
+  type SessionOpenTimingReporter,
+} from './session-open-timing.js'
 
 type SessionRequest = Extract<WebviewRequest, { type: `session.${string}` }>
 type SessionDependencies = Pick<
@@ -35,6 +41,8 @@ type SessionDependencies = Pick<
   readonly sessionWatch?: Pick<RequestGatewayDependencies['sessionWatch'], 'hasRunningJobs'>
   readonly transcript: TranscriptWindowService
   readonly publicValue: (value: unknown) => unknown
+  /** Advisory per-phase timings for the explicit session.open route. */
+  readonly reportOpenTiming?: SessionOpenTimingReporter
 }
 
 export function isSessionRequest(request: WebviewRequest): request is SessionRequest {
@@ -67,6 +75,7 @@ export function createSessionRequestHandler(
     requireOwnedQueuedInput,
     publicValue,
   } = deps
+  const reportOpenTiming = safeTimingReporter(deps.reportOpenTiming)
 
   /**
    * State the VS Code folder that guards a session's paths. Only this id is
@@ -109,29 +118,123 @@ export function createSessionRequestHandler(
 
     if (request.type === 'session.open') {
       const { sessionId } = request.payload
-      assertOpenCurrent(sessionId)
-      const generation = deps.transcript.begin(sessionId)
+      const totalStartedAt = timingNow()
       try {
-        let detail = await requireCurrentWorkspaceSession(sessionId, signal, { refresh: 'open' })
         assertOpenCurrent(sessionId)
-        for (let retry = 0; retry < 3 && deps.transcript.needsRefresh(generation); retry++) {
-          deps.transcript.restart(generation)
-          detail = await requireCurrentWorkspaceSession(sessionId, signal, { refresh: 'open' })
+        const generation = deps.transcript.begin(sessionId)
+        const openRetry: SessionOpenRetrySnapshot = {}
+        const readOpen = (): Promise<SessionDetail> =>
+          requireCurrentWorkspaceSession(sessionId, signal, {
+            refresh: 'open',
+            deferFollow: true,
+            openRetry,
+          })
+        try {
+          const scopeReadStartedAt = timingNow()
+          let detail: SessionDetail
+          try {
+            detail = await readOpen()
+          } finally {
+            reportOpenTiming({
+              phase: 'session-open.scope-read',
+              durationMs: elapsedTimingMs(scopeReadStartedAt),
+              requestType: 'session.open',
+            })
+          }
           assertOpenCurrent(sessionId)
+          let retries = 0
+          const retryLoopStartedAt = timingNow()
+          try {
+            for (let retry = 0; retry < 3 && deps.transcript.needsRefresh(generation); retry++) {
+              retries += 1
+              deps.transcript.restart(generation)
+              const retryReadStartedAt = timingNow()
+              try {
+                detail = await readOpen()
+              } finally {
+                reportOpenTiming({
+                  phase: 'session-open.scope-read',
+                  durationMs: elapsedTimingMs(retryReadStartedAt),
+                  requestType: 'session.open',
+                })
+              }
+              assertOpenCurrent(sessionId)
+            }
+          } finally {
+            reportOpenTiming({
+              phase: 'session-open.retry-loop',
+              durationMs: elapsedTimingMs(retryLoopStartedAt),
+              count: retries,
+              requestType: 'session.open',
+            })
+          }
+          const installStartedAt = timingNow()
+          const transcript = deps.transcript.install(detail, generation, { refreshFollow: false })
+          reportOpenTiming({
+            phase: 'session-open.transcript-install',
+            durationMs: elapsedTimingMs(installStartedAt),
+            count: transcript.nodes.length,
+            requestType: 'session.open',
+          })
+          // The history read deferred the follow baseline so a replay could
+          // not fill the pending mailbox while it was in flight. Start or
+          // re-baseline the live stream only after the window owns the cut.
+          const follow = openRetry.follow
+          let currentBackend: DshBackend | undefined
+          try {
+            currentBackend = backendService.requireBackend()
+          } catch {
+            currentBackend = undefined
+          }
+          const events =
+            follow === undefined
+              ? currentBackend?.events
+              : follow.deferred && currentBackend === follow.backend
+                ? follow.backend.events
+                : undefined
+          const selectionCurrent = (): boolean => {
+            if (signal.aborted) return false
+            try {
+              assertOpenCurrent(sessionId)
+              return true
+            } catch {
+              return false
+            }
+          }
+          if (events?.refreshSession !== undefined && selectionCurrent()) {
+            const rebaselineStartedAt = timingNow()
+            try {
+              await events.refreshSession(sessionId)
+            } catch {
+              // The authoritative window is already installed; a failed
+              // follow re-baseline is recovered by stream/connection lifecycle.
+            } finally {
+              reportOpenTiming({
+                phase: 'session-open.rebaseline',
+                durationMs: elapsedTimingMs(rebaselineStartedAt),
+                requestType: 'session.open',
+              })
+            }
+          }
+          return publicValue(
+            withSessionWorkspaceScope({
+              ...detail,
+              ...(deps.sessionWatch?.hasRunningJobs(detail.id) === true ? { hasRunningJobs: true } : {}),
+              history: [],
+              transcript,
+              historyHasMore: transcript.hasMore,
+              historyBeforeSequence: transcript.beforeSequence,
+            }),
+          )
+        } finally {
+          deps.transcript.cancel(generation)
         }
-        const transcript = deps.transcript.install(detail, generation)
-        return publicValue(
-          withSessionWorkspaceScope({
-            ...detail,
-            ...(deps.sessionWatch?.hasRunningJobs(detail.id) === true ? { hasRunningJobs: true } : {}),
-            history: [],
-            transcript,
-            historyHasMore: transcript.hasMore,
-            historyBeforeSequence: transcript.beforeSequence,
-          }),
-        )
       } finally {
-        deps.transcript.cancel(generation)
+        reportOpenTiming({
+          phase: 'session-open.total',
+          durationMs: elapsedTimingMs(totalStartedAt),
+          requestType: 'session.open',
+        })
       }
     }
 

@@ -22,6 +22,7 @@ const routesAllowedWhileUntrusted = [
   'connection.retry',
   'diagnostics.show',
   'diagnostics.snapshot',
+  'diagnostics.timing',
   'extensionSettings.read',
   'models.discover',
   'models.list',

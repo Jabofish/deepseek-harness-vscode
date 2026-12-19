@@ -182,6 +182,8 @@ function route(request: WebviewRequest): unknown {
         canReconnect: true,
         recentEvents: [],
       }
+    case 'diagnostics.timing':
+      return { reported: true }
     case 'workspace.list':
       return [
         {

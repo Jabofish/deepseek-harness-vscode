@@ -14,6 +14,7 @@ import { requestOptionalProviderApiKey, requestProviderSecret } from '../vscode/
 import { createAttachmentRequestHandler, isAttachmentRequest } from './attachment-request-handler.js'
 import {
   publicValue as projectPublicValue,
+  publicBootConnection,
   publicDiagnosticsSnapshot,
   publicExtensionSettings,
   publicList,
@@ -24,6 +25,7 @@ import { questionResponse } from './session-payload.js'
 import { createSessionRequestHandler, isSessionRequest } from './session-request-handler.js'
 import { requiresTrustedWorkspace } from './workspace-guards.js'
 import { createSessionNavigation, type SessionNavigation } from './session-navigation.js'
+import { createDiagnosticsTimingReporter, elapsedTimingMs, timingNow } from './session-open-timing.js'
 export type { RequestGatewayDependencies } from './request-gateway-dependencies.js'
 
 export interface OpenLinkResult {
@@ -147,6 +149,20 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
         ? []
         : [temporaryWorkspaceManager.reference.path]),
     ])
+  const reportTiming = createDiagnosticsTimingReporter(diagnostics)
+  const timeEditorPreopenRead = async <T>(requestType: string, read: () => Promise<T>): Promise<T> => {
+    const startedAt = timingNow()
+    try {
+      return await read()
+    } finally {
+      reportTiming({
+        phase: 'editor-preopen.read',
+        durationMs: elapsedTimingMs(startedAt),
+        surface: 'editor',
+        requestType,
+      })
+    }
+  }
   const openMarkdownLink = async (href: string, revealInFolder = false): Promise<OpenLinkResult> => {
     const target = href.trim()
     const fileUri = target.toLowerCase().startsWith('file:') ? vscode.Uri.parse(target) : undefined
@@ -220,8 +236,12 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       return { opened: false, message: 'The linked workspace file could not be opened.' }
     }
   }
-  const sessionRequestFor = (surfaceId: string | undefined): ReturnType<typeof createSessionRequestHandler> =>
-    createSessionRequestHandler({
+  const sessionRequestFor = (
+    surfaceId: string | undefined,
+  ): ReturnType<typeof createSessionRequestHandler> => {
+    const surfaceKind =
+      surfaces.get(surfaceId ?? SIDEBAR_SURFACE_ID)?.kind ?? (surfaceId === undefined ? 'sidebar' : undefined)
+    return createSessionRequestHandler({
       ...(deps.prepareEditorSession === undefined ? {} : { prepareEditorSession: deps.prepareEditorSession }),
       transcript: deps.transcript.forSurface(surfaceId ?? SIDEBAR_SURFACE_ID),
       backendService,
@@ -243,7 +263,10 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       requireOwnedQueuedInput,
       sessionWatch: deps.sessionWatch,
       publicValue,
+      reportOpenTiming: (timing) =>
+        reportTiming({ ...timing, ...(surfaceKind === undefined ? {} : { surface: surfaceKind }) }),
     })
+  }
   const handleAttachmentRequest = createAttachmentRequestHandler({
     backendService,
     sessionUseCases,
@@ -510,6 +533,16 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
           configuration.read().connection.mode,
         ),
       )
+    if (request.type === 'diagnostics.timing') {
+      const surface = surfaceId === undefined ? undefined : surfaces.get(surfaceId)?.kind
+      reportTiming({
+        phase: request.payload.phase,
+        durationMs: request.payload.durationMs,
+        ...(surface === undefined ? {} : { surface }),
+        requestType: 'diagnostics.timing',
+      })
+      return { reported: true }
+    }
     const isTemporarySessionCreate =
       request.type === 'session.create' && currentWorkspaceFolders().length === 0
     if (
@@ -529,7 +562,9 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       const navigation = {}
       if (editor !== undefined) editorOpenRequests.set(editor.surfaceId, navigation)
       try {
-        await requireCurrentWorkspaceSession(sessionId, signal)
+        await timeEditorPreopenRead('surface.openInEditor', () =>
+          requireCurrentWorkspaceSession(sessionId, signal),
+        )
         if (
           signal.aborted ||
           (editor !== undefined && editorOpenRequests.get(editor.surfaceId) !== navigation)
@@ -1096,6 +1131,13 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
   }
   // A surface that becomes ready after a handoff broadcast never saw it, so the
   // current editor-tab count is re-announced together with the surface identity.
+  const editorParentSessionId = (sessionId: string): string | undefined => {
+    try {
+      return backendService.requireBackend().subagents?.parentOf?.(sessionId)
+    } catch {
+      return undefined
+    }
+  }
   const announceSurface = async (surface: WebviewSurface, signal: AbortSignal): Promise<void> => {
     const { surfaceId, kind } = surface
     const isCurrent = (): boolean => !signal.aborted && surfaces.get(surfaceId) === surface
@@ -1108,14 +1150,8 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       isCurrent,
     )
     const { sessionId } = surface
-    let parentSessionId: string | undefined
-    if (kind === 'editor' && sessionId !== undefined) {
-      try {
-        parentSessionId = backendService.requireBackend().subagents?.parentOf?.(sessionId)
-      } catch {
-        parentSessionId = undefined
-      }
-    }
+    const parentSessionId =
+      kind === 'editor' && sessionId !== undefined ? editorParentSessionId(sessionId) : undefined
     await postEventTo(
       surfaceId,
       'ui.surface.assigned',
@@ -1164,6 +1200,13 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
   const editorSurfaceManager = new EditorChatSurfaceManager({
     surfaces,
     extensionUri: context.extensionUri,
+    bootState: (sessionId) => {
+      const parentSessionId = editorParentSessionId(sessionId)
+      return {
+        ...(parentSessionId === undefined ? {} : { parentSessionId }),
+        connection: publicBootConnection(coordinator.getState()),
+      }
+    },
     onMessage: (surfaceId, message) => router.handle(message, surfaceId),
     onMessageError: logWebviewMessageError,
     onBecameReady: (surface) => {
@@ -1189,7 +1232,9 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
   ): Promise<void> => {
     if (!vscode.workspace.isTrusted) throw workspaceTrustRequired()
     if (coordinator.getState().kind !== 'connected') await connect(signal)
-    const session = await requireCurrentWorkspaceSession(sessionId, signal)
+    const session = await timeEditorPreopenRead('editor.openDroppedSession', () =>
+      requireCurrentWorkspaceSession(sessionId, signal),
+    )
     if (signal.aborted) return
     const surface = editorSurfaceManager.open(sessionId, editorTabTitle(session.title), column)
     selectDisplayedSession(surface.surfaceId, sessionId)

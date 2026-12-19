@@ -261,6 +261,17 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
     state.sessions.length === 0 &&
     state.workspaces.length > 0 &&
     welcomeVisible
+  // A bound editor tab is loading its one Host-assigned session: do not show
+  // the connection log or the new-session workspace composer for that wait.
+  // Real connection failures still render their existing recovery views.
+  const connectionFailed =
+    backend.kind === 'failed' || backend.kind === 'port-conflict' || backend.kind === 'runtime-missing'
+  const openingBoundEditor =
+    active === undefined &&
+    state.pendingSession === undefined &&
+    state.surface?.kind === 'editor' &&
+    state.surface.sessionId !== undefined &&
+    !connectionFailed
   const showConnectionAlert = connectionMessage !== undefined && connectionKey !== dismissedConnection
   const notices: AppNotice[] = []
   if (error !== undefined) {
@@ -490,8 +501,13 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
               ) : active === undefined ? (
                 <>
                   {sessionControl}
-                  <div className="dsh-app__empty">
-                    {backend.kind === 'connected' && state.workspaces.length > 0 ? (
+                  <div className="dsh-app__empty" aria-busy={openingBoundEditor ? true : undefined}>
+                    {openingBoundEditor ? (
+                      <EmptyState
+                        title={t('app.openingSession')}
+                        description={t('app.openingSessionDescription')}
+                      />
+                    ) : backend.kind === 'connected' && state.workspaces.length > 0 ? (
                       <EmptySessionPosture
                         workspaces={state.workspaces}
                         presets={state.presets}

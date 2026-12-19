@@ -147,6 +147,7 @@ const DIAGNOSTIC_EVENTS = new Set([
   'account-default-model-initialization-failed',
   'job-follow-failed',
   'assistant-preview',
+  'session-open-timing',
   'request-unexpected',
   'webview-message-unhandled',
   'transcript-delivery-failed',

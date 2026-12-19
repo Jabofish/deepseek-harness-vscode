@@ -53,9 +53,18 @@ interface PendingOpen {
   events: TranscriptEventBuffer
   chars: number
   overflow: boolean
+  replaySeen: boolean
   cwd?: string
   cwdSequence?: number
   cwdKnown?: boolean
+}
+interface InstallOptions {
+  /**
+   * Refresh the follow stream after install when replay rows arrived during
+   * the read. An explicit session open owns that refresh itself so it can
+   * measure and await the new baseline once.
+   */
+  readonly refreshFollow?: boolean
 }
 interface Resident {
   expanded?: boolean
@@ -161,6 +170,8 @@ export class TranscriptWindowService {
       readonly invalidate?: (sessionId: string) => void
       readonly consumerDriven?: boolean
       readonly refresh?: (sessionId: string) => Promise<void>
+      /** Whether `refresh` reaches a backend that can actually re-baseline follow. */
+      readonly followRefreshAvailable?: () => boolean
       readonly onCapacity?: (ready: boolean) => void
       readonly report?: (failure: { readonly attempt: number; readonly retrying: boolean }) => void
       /** A posted window/patch stayed unacknowledged past the ACK window. */
@@ -191,6 +202,7 @@ export class TranscriptWindowService {
       events: new TranscriptEventBuffer(),
       chars: 0,
       overflow: false,
+      replaySeen: false,
     }
     return generation
   }
@@ -205,9 +217,10 @@ export class TranscriptWindowService {
     pending.events.clear()
     pending.chars = 0
     pending.overflow = false
+    pending.replaySeen = false
   }
 
-  public install(detail: SessionDetail, generation: number): TranscriptWindow {
+  public install(detail: SessionDetail, generation: number, options: InstallOptions = {}): TranscriptWindow {
     return this.installPage(
       detail.id,
       {
@@ -219,6 +232,7 @@ export class TranscriptWindowService {
       },
       generation,
       detail.cwd,
+      options,
     )
   }
 
@@ -227,6 +241,7 @@ export class TranscriptWindowService {
     page: SessionHistoryPage,
     generation: number,
     cwd?: string,
+    options: InstallOptions = {},
   ): TranscriptWindow {
     if (this.pending?.generation !== generation || this.pending.sessionId !== sessionId) throw stale()
     if (this.pending.overflow) throw stale()
@@ -246,6 +261,7 @@ export class TranscriptWindowService {
       else resident.cwd = this.pending.cwd
     }
     const pending = this.pending.events.take()
+    const replaySeen = this.pending.replaySeen
     this.pending = undefined
     this.tail = resident
     this.displayed = resident
@@ -281,7 +297,9 @@ export class TranscriptWindowService {
     this.published = undefined
     this.clearPendingAcks()
     this.deps.onCapacity?.(this.previewCanResume())
-    return this.snapshot()
+    const window = this.snapshot()
+    if (replaySeen && options.refreshFollow !== false) this.refreshAfterDeferredReplay(sessionId, generation)
+    return window
   }
 
   public cancel(generation: number): void {
@@ -343,7 +361,17 @@ export class TranscriptWindowService {
     }
     const pending = this.pending
     if (pending !== undefined && pending.sessionId === sessionId && !pending.overflow) {
-      if (!pending.events.push(event)) pending.overflow = true
+      if (
+        event.replayed === true &&
+        this.deps.refresh !== undefined &&
+        (this.deps.followRefreshAvailable?.() ?? true)
+      ) {
+        // The authoritative open page will replace this pending buffer. Drop
+        // the follow snapshot instead of overflowing the live mailbox; the
+        // follow stream is refreshed after install to recover events after the
+        // installed cut.
+        pending.replaySeen = true
+      } else if (!pending.events.push(event)) pending.overflow = true
     }
     if (this.tail !== undefined && this.tail.sessionId === sessionId) {
       if (this.needsRebase) {
@@ -838,6 +866,23 @@ export class TranscriptWindowService {
   private cancelRebaseRetry(): void {
     if (this.rebaseTimer !== undefined) clearTimeout(this.rebaseTimer)
     this.rebaseTimer = undefined
+  }
+
+  private refreshAfterDeferredReplay(sessionId: string, generation: number): void {
+    const refresh = this.deps.refresh
+    if (refresh === undefined) return
+    void Promise.resolve()
+      .then(() => {
+        if (this.generation !== generation || this.tail?.sessionId !== sessionId) return undefined
+        return refresh(sessionId)
+      })
+      .catch(() => {
+        if (this.generation !== generation || this.tail?.sessionId !== sessionId) return
+        this.needsRebase = true
+        this.deps.onCapacity?.(false)
+        this.invalidateIngress()
+        this.retryRebase(generation)
+      })
   }
 
   private retryRebase(generation: number): void {
@@ -1684,8 +1729,10 @@ function empty(sessionId: string): TimelineState {
   return { sessionId, nodes: [], lastSequence: -1, eventCount: 0 }
 }
 function eventIdentity(event: BackendEvent, sequence: number): string {
+  const { replayed: _replayed, ...identity } = event
+  void _replayed
   return createHash('sha256')
-    .update(JSON.stringify({ ...event, sequence }))
+    .update(JSON.stringify({ ...identity, sequence }))
     .digest('hex')
 }
 

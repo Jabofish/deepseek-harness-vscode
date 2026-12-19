@@ -14,6 +14,13 @@ import { ownsCurrentWorkspaceSession } from '../view/session-ownership.js'
 import { sameWorkspacePath } from './workspace-state.js'
 import { sessionBelongsToWorkspaces } from './workspace-guards.js'
 import { sessionOpenFailure } from './session-payload.js'
+import {
+  elapsedTimingMs,
+  safeTimingReporter,
+  timingNow,
+  type SessionOpenTimingPhase,
+  type SessionOpenTimingReporter,
+} from './session-open-timing.js'
 
 /**
  * Workspace scope and session ownership for every Webview route. The guards are
@@ -27,6 +34,8 @@ export interface SessionScopeDependencies {
   readonly temporaryWorkspaceManager: TemporaryWorkspaceManager
   readonly currentWorkspaceFolders: () => readonly vscode.WorkspaceFolder[]
   readonly currentWorkspaceFolder: () => vscode.WorkspaceFolder | undefined
+  /** Advisory per-phase timings, emitted only for an explicit session open. */
+  readonly reportTiming?: SessionOpenTimingReporter
 }
 
 interface SharedSessionLoad {
@@ -40,6 +49,27 @@ interface SessionReadOptions {
   readonly refresh?: 'open' | 'detail'
   readonly allowArchived?: boolean
   readonly controlOnly?: boolean
+  /** Return authoritative history before re-baselining the live follow stream. */
+  readonly deferFollow?: boolean
+  /** Per-open retry cache for workspace and archive discovery. */
+  readonly openRetry?: SessionOpenRetrySnapshot
+}
+
+/**
+ * Reuses the workspace and archive discovery from the first read of one
+ * explicit open across its pending-overflow retries. It stays local to the
+ * open request and is bound to the backend and workspace roots that produced
+ * it, so it can never authorize a read after a connection or root change.
+ */
+export interface SessionOpenRetrySnapshot {
+  backend?: DshBackend
+  roots?: string
+  generation?: number
+  sessionId?: string
+  workspaces?: readonly WorkspaceSummary[]
+  archived?: boolean
+  /** Backend and deferral decision of the authoritative open read. */
+  follow?: { readonly backend: DshBackend; readonly deferred: boolean }
 }
 
 /** Fork ownership must never open history: opening an old Session may migrate it. */
@@ -108,6 +138,7 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
   const { backendService, workspaceUseCases, temporaryWorkspaceManager } = deps
   const currentWorkspaceFolders = deps.currentWorkspaceFolders
   const currentWorkspaceFolder = deps.currentWorkspaceFolder
+  const reportTiming = safeTimingReporter(deps.reportTiming)
 
   const resolveCurrentWorkspaces = async (
     paths: readonly string[],
@@ -255,56 +286,86 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
     const generation = currentWorkspaceSessionGeneration
     const authorityBackend = backendService.requireBackend()
     const authorityRoots = controlRoots()
+    const reusedOpen =
+      options.refresh === 'open' &&
+      options.openRetry?.backend === authorityBackend &&
+      options.openRetry.roots === authorityRoots &&
+      options.openRetry.generation === generation &&
+      options.openRetry.sessionId === sessionId &&
+      options.openRetry.workspaces !== undefined &&
+      options.openRetry.archived !== undefined
+        ? options.openRetry
+        : undefined
     const controller = new AbortController()
     const loadSignal = controller.signal
     const load = (async (): Promise<SessionDetail> => {
+      const reportOpenPhase = (phase: SessionOpenTimingPhase, startedAt: number): void => {
+        if (options.refresh !== 'open') return
+        reportTiming({
+          phase,
+          durationMs: elapsedTimingMs(startedAt),
+          requestType: 'session.open',
+        })
+      }
       let workspaces: readonly WorkspaceSummary[]
       let archiveSnapshot: ReadonlySet<string> | undefined
+      const discoveryStartedAt = timingNow()
       try {
-        const paths = currentWorkspaceFolders().map((folder) => folder.uri.fsPath)
-        const snapshot =
-          options.refresh === 'open' && options.allowArchived !== true && paths.length > 0
-            ? await authorityBackend.workspaces.listWithArchiveState?.(loadSignal)
-            : undefined
-        loadSignal.throwIfAborted()
-        if (
-          snapshot === undefined ||
-          backendService.requireBackend() !== authorityBackend ||
-          controlRoots() !== authorityRoots
-        ) {
-          workspaces = await listCurrentWorkspaces(loadSignal)
+        if (reusedOpen !== undefined) {
+          workspaces = reusedOpen.workspaces!
         } else {
-          const registered = snapshot.items.filter(
-            (workspace) =>
-              workspace.path !== undefined &&
-              paths.some((folder) => sameWorkspacePath(folder, workspace.path!)),
-          )
+          const paths = currentWorkspaceFolders().map((folder) => folder.uri.fsPath)
+          const snapshot =
+            options.refresh === 'open' && options.allowArchived !== true && paths.length > 0
+              ? await authorityBackend.workspaces.listWithArchiveState?.(loadSignal)
+              : undefined
+          loadSignal.throwIfAborted()
           if (
-            paths.every((folder) =>
-              registered.some((workspace) => sameWorkspacePath(folder, workspace.path!)),
-            )
+            snapshot === undefined ||
+            backendService.requireBackend() !== authorityBackend ||
+            controlRoots() !== authorityRoots
           ) {
-            workspaces = registered
-            archiveSnapshot = snapshot.archivedSessionIds
+            workspaces = await listCurrentWorkspaces(loadSignal)
           } else {
-            // Registration can change the registry. Recheck archives afterwards
-            // in that case, as the separate discovery path does.
-            workspaces = await resolveCurrentWorkspaces(paths, snapshot.items, loadSignal)
+            const registered = snapshot.items.filter(
+              (workspace) =>
+                workspace.path !== undefined &&
+                paths.some((folder) => sameWorkspacePath(folder, workspace.path!)),
+            )
+            if (
+              paths.every((folder) =>
+                registered.some((workspace) => sameWorkspacePath(folder, workspace.path!)),
+              )
+            ) {
+              workspaces = registered
+              archiveSnapshot = snapshot.archivedSessionIds
+            } else {
+              // Registration can change the registry. Recheck archives afterwards
+              // in that case, as the separate discovery path does.
+              workspaces = await resolveCurrentWorkspaces(paths, snapshot.items, loadSignal)
+            }
           }
         }
       } catch (error) {
         throw sessionOpenFailure('workspace discovery', error)
+      } finally {
+        reportOpenPhase('session-open.workspace-discovery', discoveryStartedAt)
       }
 
       let archived: boolean
+      const archiveStartedAt = timingNow()
       try {
         archived =
-          archiveSnapshot?.has(sessionId) ??
-          (await backendService.requireBackend().workspaces.listArchivedSessionIds(loadSignal)).includes(
-            sessionId,
-          )
+          reusedOpen !== undefined
+            ? reusedOpen.archived!
+            : (archiveSnapshot?.has(sessionId) ??
+              (await backendService.requireBackend().workspaces.listArchivedSessionIds(loadSignal)).includes(
+                sessionId,
+              ))
       } catch (error) {
         throw sessionOpenFailure('archive state lookup', error)
+      } finally {
+        reportOpenPhase('session-open.archive-lookup', archiveStartedAt)
       }
       if (archived && options.allowArchived !== true)
         throw sessionOpenFailure(
@@ -315,18 +376,48 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
             retryable: false,
           }),
         )
+      if (
+        reusedOpen === undefined &&
+        options.refresh === 'open' &&
+        options.openRetry !== undefined &&
+        backendService.requireBackend() === authorityBackend &&
+        controlRoots() === authorityRoots
+      ) {
+        options.openRetry.backend = authorityBackend
+        options.openRetry.roots = authorityRoots
+        options.openRetry.generation = generation
+        options.openRetry.sessionId = sessionId
+        options.openRetry.workspaces = workspaces
+        options.openRetry.archived = archived
+      }
 
       let detail: SessionDetail
+      const sessionReadStartedAt = timingNow()
       try {
-        const sessions = backendService.requireBackend().sessions
+        const readBackend = backendService.requireBackend()
+        const sessions = readBackend.sessions
+        const useOpen = options.refresh === 'open' && sessions.open !== undefined
+        const deferFollow =
+          useOpen && options.deferFollow === true && readBackend.events?.refreshSession !== undefined
         detail =
-          options.refresh === 'open' && sessions.open !== undefined
-            ? await sessions.open(sessionId, loadSignal)
+          useOpen && sessions.open !== undefined
+            ? await sessions.open(sessionId, loadSignal, deferFollow ? { deferFollow: true } : undefined)
             : await sessions.get(sessionId, loadSignal)
+        if (options.refresh === 'open' && options.openRetry !== undefined)
+          options.openRetry.follow = { backend: readBackend, deferred: deferFollow }
       } catch (error) {
         throw sessionOpenFailure('session summary and history read', error)
+      } finally {
+        reportOpenPhase('session-open.session-read', sessionReadStartedAt)
       }
-      if (!(await ownsSession(sessionId, detail, workspaces, loadSignal)))
+      const ownershipStartedAt = timingNow()
+      let owned: boolean
+      try {
+        owned = await ownsSession(sessionId, detail, workspaces, loadSignal)
+      } finally {
+        reportOpenPhase('session-open.ownership-check', ownershipStartedAt)
+      }
+      if (!owned)
         throw sessionOpenFailure(
           'current workspace ownership check',
           new AppError({

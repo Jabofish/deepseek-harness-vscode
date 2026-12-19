@@ -4,11 +4,15 @@ import type { SessionDetail } from '@dsh-vscode/domain'
 const host = vi.hoisted(() => {
   const panels: {
     readonly title: string
+    readonly webview: { html: string }
     disposeCount: number
     revealCount: number
     receive(message: unknown): void
     setVisible(visible: boolean): void
   }[] = []
+  let connectionState: { readonly kind: string; readonly message?: string; readonly retryable?: boolean } = {
+    kind: 'idle',
+  }
   return {
     panels,
     isTrusted: true,
@@ -24,6 +28,12 @@ const host = vi.hoisted(() => {
     createStarted: false,
     reuseBlank: false,
     connectCount: 0,
+    get connectionState() {
+      return connectionState
+    },
+    setConnectionState(next: typeof connectionState) {
+      connectionState = next
+    },
     windowFocused: false,
     responseRendered: vi.fn(() => ({ bell: true })),
   }
@@ -108,6 +118,12 @@ import { createRequestGateway } from './request-handler.js'
 import { WebviewSurfaceRegistry } from '../view/webview-surface-registry.js'
 import { transcriptWindowFixture } from '../view/transcript-window.fixture.js'
 
+type DiagnosticsLog = {
+  readonly level: string
+  readonly event: string
+  readonly fields: Record<string, unknown>
+}
+
 type Sent = {
   readonly surfaceId: string | undefined
   readonly type: string
@@ -128,6 +144,7 @@ interface Harness {
   readonly watchShown: { readonly surfaceId: string; readonly sessionId: string }[]
   readonly watchReleased: string[]
   readonly watchVisibility: { readonly surfaceId: string; readonly visible: boolean }[]
+  readonly logs: DiagnosticsLog[]
   readonly openSidebar: () => void
   readonly setSidebarVisible: (visible: boolean) => void
   readonly receive: (message: unknown) => void
@@ -176,6 +193,7 @@ function buildGateway(): Harness {
   host.createStarted = false
   host.reuseBlank = false
   host.connectCount = 0
+  host.setConnectionState({ kind: 'idle' })
   host.windowFocused = false
   host.responseRendered.mockClear()
   const sent: Sent[] = []
@@ -197,6 +215,7 @@ function buildGateway(): Harness {
   const watchShown: { readonly surfaceId: string; readonly sessionId: string }[] = []
   const watchReleased: string[] = []
   const watchVisibility: { readonly surfaceId: string; readonly visible: boolean }[] = []
+  const logs: DiagnosticsLog[] = []
   let sidebarVisible: ((visible: boolean) => void) | undefined
   const backend = {
     get connection() {
@@ -232,7 +251,13 @@ function buildGateway(): Harness {
       return Promise.resolve(!host.deliveryFails)
     },
     surfaces,
-    diagnostics: { log: () => {}, show: () => {}, recentEvents: () => [] },
+    diagnostics: {
+      log: (level: string, event: string, fields?: Record<string, unknown>) => {
+        logs.push({ level, event, fields: fields ?? {} })
+      },
+      show: () => {},
+      recentEvents: () => [],
+    },
     context: {
       extensionUri: { fsPath: '/extension' },
       subscriptions: [],
@@ -263,7 +288,7 @@ function buildGateway(): Harness {
       host.connectCount += 1
       return Promise.resolve()
     },
-    coordinator: { getState: () => ({ kind: 'idle' }) },
+    coordinator: { getState: () => host.connectionState },
     workspaceFolderIdForSession: () => undefined,
     temporaryWorkspaceManager: {},
     listCurrentWorkspaces: () => Promise.resolve([{ id: 'w1', sessionIds: ['session-1'] }]),
@@ -323,6 +348,7 @@ function buildGateway(): Harness {
     watchShown,
     watchReleased,
     watchVisibility,
+    logs,
     openSidebar,
     setSidebarVisible: (visible) => sidebarVisible?.(visible),
     receive: (message: unknown) => {
@@ -342,6 +368,49 @@ describe('request gateway editor surface routes', () => {
 
   beforeEach(() => {
     harness = buildGateway()
+  })
+
+  it('logs validated Webview timing reports with the requesting surface kind only', async () => {
+    await harness.gateway.router.handle(
+      request('diagnostics.timing', 'timing-1', { phase: 'webview-open-to-paint', durationMs: 42 }),
+      'sidebar',
+    )
+
+    expect(harness.logs).toContainEqual({
+      level: 'info',
+      event: 'session-open-timing',
+      fields: {
+        phase: 'webview-open-to-paint',
+        durationMs: 42,
+        surface: 'sidebar',
+        requestType: 'diagnostics.timing',
+      },
+    })
+  })
+
+  it('reports session.open and editor pre-open read timings with their surface kinds', async () => {
+    await harness.gateway.router.handle(
+      request('session.open', 'open-timed', { sessionId: 'session-1' }),
+      'sidebar',
+    )
+    await harness.gateway.openDroppedSession('session-1', 2, new AbortController().signal)
+
+    const openTotal = harness.logs.find(
+      (entry) => entry.event === 'session-open-timing' && entry.fields.phase === 'session-open.total',
+    )
+    expect(openTotal).toMatchObject({
+      level: 'info',
+      event: 'session-open-timing',
+      fields: { surface: 'sidebar', requestType: 'session.open' },
+    })
+    const preopenRead = harness.logs.find(
+      (entry) => entry.event === 'session-open-timing' && entry.fields.phase === 'editor-preopen.read',
+    )
+    expect(preopenRead).toMatchObject({
+      level: 'info',
+      event: 'session-open-timing',
+      fields: { surface: 'editor', requestType: 'editor.openDroppedSession' },
+    })
   })
 
   it('accepts response render receipts only from the ready surface displaying that session', async () => {
@@ -860,12 +929,24 @@ describe('request gateway editor surface routes', () => {
   })
 
   it('announces parentSessionId when an editor tab is assigned to a known subagent', async () => {
+    host.setConnectionState({
+      kind: 'failed',
+      message: 'auth token=fixture-secret failed',
+      retryable: true,
+    })
     await harness.gateway.router.handle(
       request('surface.openInEditor', 'r-child', { sessionId: 'child-1', title: 'reviewer · Audit' }),
       'sidebar',
     )
     const surfaceId = harness.gateway.editorSurfaces.forSession('child-1')?.surfaceId
     expect(surfaceId).toBeDefined()
+    const boot = host.panels[0]?.webview.html.match(
+      /<script type="application\/json" id="dsh-boot" nonce="[^"]+">([\s\S]*?)<\/script>/u,
+    )?.[1]
+    expect(JSON.parse(boot!)).toEqual({
+      surface: { kind: 'editor', sessionId: 'child-1', parentSessionId: 'session-1' },
+      connection: { kind: 'failed', message: 'auth token=[redacted] failed', retryable: true },
+    })
     await harness.gateway.router.handle(request('app.ready', 'ready-child'), surfaceId)
 
     expect(harness.events).toContainEqual(

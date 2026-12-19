@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { CONNECTION_PHASES, type ExtensionSettings } from '@dsh-vscode/domain'
-import { publicExtensionSettings, publicState, publicValue } from './public-projection.js'
+import {
+  publicBootConnection,
+  publicExtensionSettings,
+  publicState,
+  publicValue,
+} from './public-projection.js'
 
 function extensionSettings(serverUrl?: string): ExtensionSettings {
   return {
@@ -100,5 +105,76 @@ describe('public extension settings', () => {
         },
       }),
     ).toEqual({ result: { connection: { mode: 'custom' } } })
+  })
+})
+
+describe('public first-paint connection summary', () => {
+  it('keeps only the safe connection facts for each state', () => {
+    expect(publicBootConnection({ kind: 'idle' })).toEqual({ kind: 'idle' })
+    expect(publicBootConnection({ kind: 'discovering', attempt: 2, phase: 'discovery' })).toEqual({
+      kind: 'discovering',
+      phase: 'discovery',
+    })
+    expect(
+      publicBootConnection({
+        kind: 'connecting',
+        phase: 'authorization',
+        candidate: {
+          endpoint: { host: '127.0.0.1', port: 3939, baseUrl: 'http://127.0.0.1:3939' },
+          source: 'process-scan',
+          confidence: 100,
+          pid: 1234,
+          commandLine: 'private-runtime --token=fixture-private',
+        },
+      }),
+    ).toEqual({ kind: 'connecting', phase: 'authorization' })
+    expect(
+      publicBootConnection({
+        kind: 'connected',
+        backend: {
+          endpoint: { host: '127.0.0.1', port: 3939, baseUrl: 'http://127.0.0.1:3939' },
+          ownership: 'managed',
+          pid: 1234,
+          capabilities: {
+            protocolVersion: '1',
+            dshVersion: '0.3.0',
+            sessionRestore: true,
+            blankSessionReuse: true,
+            jobController: true,
+            features: new Set(),
+          },
+        },
+      }),
+    ).toEqual({ kind: 'connected' })
+    expect(
+      publicBootConnection({
+        kind: 'failed',
+        message: 'access token=private-token rejected',
+        retryable: true,
+      }),
+    ).toEqual({
+      kind: 'failed',
+      message: 'access token=[redacted] rejected',
+      retryable: true,
+    })
+    expect(
+      publicBootConnection({
+        kind: 'port-conflict',
+        port: 4096,
+        message: 'private detail',
+        retryable: false,
+      }),
+    ).toEqual({
+      kind: 'port-conflict',
+      port: 4096,
+      message: 'The configured DSH port is unavailable.',
+      retryable: false,
+    })
+    expect(
+      publicBootConnection({ kind: 'runtime-missing', searchedLocations: ['/private/secret/dsh'] }),
+    ).toEqual({
+      kind: 'runtime-missing',
+      searchedLocations: ['secret/dsh'],
+    })
   })
 })
