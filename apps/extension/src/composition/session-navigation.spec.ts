@@ -92,6 +92,223 @@ function fixture(): Fixture {
 }
 
 describe('shared Host session navigation', () => {
+  it('does not refresh the directory when reopened tabs repeat scoped title and status facts', async () => {
+    const { navigation, deps, retitleEditorTab, signal } = fixture()
+    const first = (await deps.sessionUseCases.list({}, signal)).items[0]!
+    const sessions = Array.from({ length: 12 }, (_, index) => ({
+      ...first,
+      id: `s${index}`,
+      title: `Chat ${index}`,
+    }))
+    vi.mocked(deps.sessionUseCases.list).mockResolvedValue({ items: sessions })
+    const changes: string[] = []
+    const subscription = navigation.onDidChange((change) => changes.push(change))
+    vi.useFakeTimers()
+    try {
+      await navigation.read(signal)
+      for (const session of sessions) {
+        navigation.acceptEvent('session.subscribed', {
+          sessionId: session.id,
+          projection: { asOfSequence: 10, values: { title: session.title } },
+        })
+        navigation.acceptEvent('session.status', { sessionId: session.id, status: session.status })
+      }
+      expect(changes).toEqual([])
+      expect(retitleEditorTab).toHaveBeenCalledTimes(12)
+      navigation.acceptEvent('session.subscribed', {
+        sessionId: 's0',
+        projection: { asOfSequence: 11, values: { title: 'Renamed' } },
+      })
+      navigation.acceptEvent('session.status', { sessionId: 's1', status: 'running' })
+      vi.advanceTimersByTime(1000)
+      expect(changes).toEqual(['directory', 'directory'])
+    } finally {
+      subscription.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not seed directory facts from a read superseded by an invalidation', async () => {
+    const { navigation, deps, signal } = fixture()
+    const page = await deps.sessionUseCases.list({}, signal)
+    let release!: () => void
+    let entered!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    vi.mocked(deps.sessionUseCases.list).mockImplementationOnce(async () => {
+      entered()
+      await gate
+      return page
+    })
+    const changes: string[] = []
+    const subscription = navigation.onDidChange((change) => changes.push(change))
+    const pending = navigation.read(signal)
+    await started
+    navigation.invalidate()
+    release()
+    await pending
+    navigation.acceptEvent('session.subscribed', {
+      sessionId: 's1',
+      projection: { asOfSequence: 10, values: { title: 'Chat' } },
+    })
+    expect(changes).toEqual(['directory', 'directory'])
+    subscription.dispose()
+  })
+
+  it('refreshes when title and status return to an earlier value after a newer directory read', async () => {
+    const { navigation, deps, signal } = fixture()
+    const page = await deps.sessionUseCases.list({}, signal)
+    const changes: string[] = []
+    const subscription = navigation.onDidChange((change) => changes.push(change))
+    vi.useFakeTimers()
+    try {
+      await navigation.read(signal)
+      navigation.acceptEvent('session.title', { sessionId: 's1', title: 'Chat', sequence: 10 })
+      navigation.acceptEvent('session.status', { sessionId: 's1', status: 'idle' })
+      vi.mocked(deps.sessionUseCases.list).mockResolvedValue({
+        items: page.items.map((session) =>
+          session.id === 's1' ? { ...session, title: 'New title', status: 'running' } : session,
+        ),
+      })
+      await navigation.read(signal)
+      navigation.acceptEvent('session.title', { sessionId: 's1', title: 'Chat', sequence: 11 })
+      navigation.acceptEvent('session.status', { sessionId: 's1', status: 'idle' })
+      vi.advanceTimersByTime(1000)
+      expect(changes).toEqual(['directory', 'directory'])
+    } finally {
+      subscription.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('queues another read when a change returns to the old value during discovery', async () => {
+    const { navigation, deps, signal } = fixture()
+    const page = await deps.sessionUseCases.list({}, signal)
+    const changes: string[] = []
+    const subscription = navigation.onDidChange((change) => changes.push(change))
+    vi.useFakeTimers()
+    try {
+      await navigation.read(signal)
+      navigation.acceptEvent('session.title', { sessionId: 's1', title: 'Chat', sequence: 10 })
+      navigation.acceptEvent('session.status', { sessionId: 's1', status: 'idle' })
+      navigation.acceptEvent('session.title', { sessionId: 's1', title: 'New title', sequence: 11 })
+      navigation.acceptEvent('session.status', { sessionId: 's1', status: 'running' })
+      let release!: () => void
+      let entered!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const started = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      vi.mocked(deps.sessionUseCases.list).mockImplementationOnce(async () => {
+        entered()
+        await gate
+        return {
+          items: page.items.map((session) =>
+            session.id === 's1' ? { ...session, title: 'New title', status: 'running' } : session,
+          ),
+        }
+      })
+      const pending = navigation.read(signal)
+      await started
+      navigation.acceptEvent('session.title', { sessionId: 's1', title: 'Chat', sequence: 12 })
+      navigation.acceptEvent('session.status', { sessionId: 's1', status: 'idle' })
+      release()
+      await pending
+      vi.advanceTimersByTime(1000)
+      expect(changes).toEqual(['directory', 'directory', 'directory'])
+    } finally {
+      subscription.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['trust', 'backend'] as const)(
+    'rejects a directory read when %s changes during discovery',
+    async (change) => {
+      const { navigation, deps, signal } = fixture()
+      const page = await deps.sessionUseCases.list({}, signal)
+      let release!: () => void
+      let entered!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const started = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      vi.mocked(deps.sessionUseCases.list).mockImplementationOnce(async () => {
+        entered()
+        await gate
+        return page
+      })
+      const pending = navigation.read(signal)
+      await started
+      if (change === 'trust') state.trusted = false
+      else vi.mocked(deps.backendService.requireBackend).mockReturnValue({} as DshBackend)
+      release()
+      try {
+        await expect(pending).rejects.toThrow()
+      } finally {
+        state.trusted = true
+      }
+    },
+  )
+
+  it('does not treat a directory from the initial backend as current after a switch', async () => {
+    const { navigation, deps, signal } = fixture()
+    await navigation.read(signal)
+    expect(navigation.connected).toBe(true)
+    vi.mocked(deps.backendService.requireBackend).mockReturnValue({} as DshBackend)
+    expect(navigation.connected).toBe(false)
+    navigation.acceptEvent('connection.snapshot', { kind: 'connected' })
+    expect(navigation.connected).toBe(true)
+    await expect(navigation.read(signal)).resolves.toBeDefined()
+  })
+
+  it.each([
+    ['workspace.changed', 'directory'],
+    ['workspace.removed', 'directory'],
+    ['archived.sessions.changed', 'directory'],
+    ['session.removed', 'directory'],
+    ['connection.lost', 'connection'],
+  ])('invalidates the native directory on %s', async (event, expected) => {
+    const { navigation, signal } = fixture()
+    await navigation.read(signal)
+    const changes: string[] = []
+    const subscription = navigation.onDidChange((change) => changes.push(change))
+    navigation.acceptEvent(event, { sessionIds: ['s1'], sessionId: 's1' })
+    expect(changes).toEqual([expected])
+    subscription.dispose()
+  })
+
+  it('ignores replayed activity already included in the directory and coalesces newer activity', async () => {
+    const { navigation, deps, signal } = fixture()
+    const session = (await deps.sessionUseCases.list({}, signal)).items[0]!
+    const changes: string[] = []
+    const subscription = navigation.onDidChange((change) => changes.push(change))
+    vi.useFakeTimers()
+    try {
+      await navigation.read(signal)
+      const time = Date.parse(session.updatedAt)
+      navigation.acceptEvent('session.activity', { sessionId: session.id, updatedAt: time - 1 })
+      navigation.acceptEvent('session.activity', { sessionId: session.id, updatedAt: time })
+      vi.advanceTimersByTime(1000)
+      expect(changes).toEqual([])
+      navigation.acceptEvent('session.activity', { sessionId: session.id, updatedAt: time + 1 })
+      navigation.acceptEvent('session.activity', { sessionId: session.id, updatedAt: time + 2 })
+      vi.advanceTimersByTime(1000)
+      expect(changes).toEqual(['directory'])
+    } finally {
+      subscription.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('reuses the scoped directory and projects only lightweight rows without paths, history or children', async () => {
     const { navigation, deps, signal } = fixture()
     expect(await navigation.read(signal)).toEqual({
@@ -108,8 +325,8 @@ describe('shared Host session navigation', () => {
     await navigation.open('s1', false, signal)
     expect(deps.requireCurrentWorkspaceSession).toHaveBeenCalledWith('s1', signal)
     expect(deps.postEventTo).toHaveBeenCalledWith('sidebar', 'ui.surface.openInSidebar', { sessionId: 's1' })
-    await navigation.open('s1', true, signal)
-    expect(open).toHaveBeenCalledWith('s1', undefined, signal)
+    await navigation.open('s1', true, signal, 'Chat')
+    expect(open).toHaveBeenCalledWith('s1', undefined, signal, 'Chat')
     ready.mockResolvedValue(false)
     await expect(navigation.open('s1', false, signal)).rejects.toThrow('not ready')
     expect(deps.postEventTo).toHaveBeenCalledOnce()
@@ -376,7 +593,8 @@ describe('shared Host session navigation', () => {
       sessions: [{ id: 's1', workspaceId: 'w1', title: 's1', blank: false, status: 'running' }],
     })
 
-    // Repeated identical status/job notifications do not spam directory refreshes.
+    // The directory already contains the status, and repeated job notifications
+    // produce only the one refresh needed for the new job state.
     navigation.acceptEvent('session.status', { sessionId: 'sub-worktree', status: 'running' })
     navigation.acceptEvent('session.status', { sessionId: 'sub-worktree', status: 'running' })
     navigation.acceptEvent('session.jobs.activity', { sessionId: 'sub-worktree', running: true })

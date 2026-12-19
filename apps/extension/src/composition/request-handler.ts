@@ -59,6 +59,7 @@ export interface RequestGateway {
     sessionId: string,
     column: vscode.ViewColumn | undefined,
     signal: AbortSignal,
+    title?: string,
   ) => Promise<void>
   readonly moveChatToSidebar: (surfaceId?: string, signal?: AbortSignal) => Promise<void>
   /** Focus and a chime target for a needs-input cue in this session. */
@@ -114,6 +115,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     listCurrentArchivedSessionIds,
     ensureCurrentWorkspace,
     requireCurrentWorkspaceSession,
+    requireSessionNavigation = requireCurrentWorkspaceSession,
     requireCurrentWorkspaceId,
     requireOwnedQueuedInput,
     requireOwnedGoal,
@@ -327,7 +329,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
         throw editorNavigationCancelled()
     }
     if (sessionId !== undefined)
-      await requireCurrentWorkspaceSession(sessionId, signal ?? new AbortController().signal)
+      await requireSessionNavigation(sessionId, signal ?? new AbortController().signal)
     assertSourceUnchanged()
     await vscode.commands.executeCommand(`${VIEW_ID}.focus`)
     if (!(await provider.waitUntilReady())) throw surfaceRoutesUnavailable()
@@ -562,8 +564,8 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       const navigation = {}
       if (editor !== undefined) editorOpenRequests.set(editor.surfaceId, navigation)
       try {
-        await timeEditorPreopenRead('surface.openInEditor', () =>
-          requireCurrentWorkspaceSession(sessionId, signal),
+        await timeEditorPreopenRead<unknown>('surface.openInEditor', () =>
+          requireSessionNavigation(sessionId, signal),
         )
         if (
           signal.aborted ||
@@ -662,7 +664,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     if (isAttachmentRequest(request)) return handleAttachmentRequest(request, signal)
 
     if (request.type === 'workspace.list') {
-      const workspaces = await listCurrentWorkspaces(signal)
+      const workspaces = await listCurrentWorkspaces(signal, 'directory')
       const archivedSessionIds = await listCurrentArchivedSessionIds(workspaces, signal)
       return publicValue({ items: workspaces.map(publicWorkspaceSummary), archivedSessionIds })
     }
@@ -1138,6 +1140,16 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       return undefined
     }
   }
+  // Retained editor iframes can report document.visible while their tab is hidden.
+  const publishEditorVisibility = (surface: WebviewSurface): Promise<boolean> => {
+    const visible = surface.visible
+    return postEventTo(
+      surface.surfaceId,
+      'ui.surface.visibility',
+      { visible },
+      () => surfaces.get(surface.surfaceId) === surface && surface.visible === visible,
+    )
+  }
   const announceSurface = async (surface: WebviewSurface, signal: AbortSignal): Promise<void> => {
     const { surfaceId, kind } = surface
     const isCurrent = (): boolean => !signal.aborted && surfaces.get(surfaceId) === surface
@@ -1149,6 +1161,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       publicState(coordinator.getState(), diagnostics.connectionOutput?.()),
       isCurrent,
     )
+    if (kind === 'editor' && isCurrent()) await publishEditorVisibility(surface)
     const { sessionId } = surface
     const parentSessionId =
       kind === 'editor' && sessionId !== undefined ? editorParentSessionId(sessionId) : undefined
@@ -1215,6 +1228,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     },
     onDisposed: (surface) => onSurfaceWorkCancelled(surface.surfaceId),
     onVisibilityChanged: (surface) => {
+      if (surface.isReady) void publishEditorVisibility(surface).catch(logWebviewMessageError)
       deps.transcript.setVisible(surface.surfaceId, surface.visible && surface.isReady)
       syncSessionDisplay(surface.surfaceId)
     },
@@ -1229,14 +1243,16 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     sessionId: string,
     column: vscode.ViewColumn | undefined,
     signal: AbortSignal,
+    title?: string,
   ): Promise<void> => {
     if (!vscode.workspace.isTrusted) throw workspaceTrustRequired()
     if (coordinator.getState().kind !== 'connected') await connect(signal)
-    const session = await timeEditorPreopenRead('editor.openDroppedSession', () =>
-      requireCurrentWorkspaceSession(sessionId, signal),
-    )
+    await timeEditorPreopenRead('editor.openDroppedSession', async () => {
+      if (title === undefined) title = (await requireCurrentWorkspaceSession(sessionId, signal)).title
+      else await requireSessionNavigation(sessionId, signal)
+    })
     if (signal.aborted) return
-    const surface = editorSurfaceManager.open(sessionId, editorTabTitle(session.title), column)
+    const surface = editorSurfaceManager.open(sessionId, editorTabTitle(title), column)
     selectDisplayedSession(surface.surfaceId, sessionId)
   }
   const sessionNavigation = createSessionNavigation(

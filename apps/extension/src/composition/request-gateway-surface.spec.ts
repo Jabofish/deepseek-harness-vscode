@@ -948,6 +948,13 @@ describe('request gateway editor surface routes', () => {
       connection: { kind: 'failed', message: 'auth token=[redacted] failed', retryable: true },
     })
     await harness.gateway.router.handle(request('app.ready', 'ready-child'), surfaceId)
+    expect(harness.events).toContainEqual(
+      expect.objectContaining({
+        surfaceId,
+        name: 'ui.surface.visibility',
+        payload: { visible: true },
+      }),
+    )
 
     expect(harness.events).toContainEqual(
       expect.objectContaining({
