@@ -1,6 +1,28 @@
 import type { CommandAttachmentWire } from '../command-repository.js'
 import type { PermissionPresetCatalog, SessionProjectionValues } from '@dsh-vscode/domain'
 
+/** Phases of one explicit `session.open` history read. */
+export type SessionHistoryTimingPhase =
+  | 'session-open.history-rpc'
+  | 'session-open.history-decode'
+  | 'session-open.history-compact'
+  | 'session-open.rebaseline'
+
+export interface SessionHistoryTiming {
+  readonly phase: SessionHistoryTimingPhase
+  readonly durationMs: number
+  readonly count?: number
+}
+
+export type SessionHistoryTimingReporter = (timing: SessionHistoryTiming) => void
+
+/** Internal sink carried only through an explicit open; marks elapsed time. */
+export type SessionReadTimingSink = (
+  phase: SessionHistoryTimingPhase,
+  startedAt: number,
+  count?: number,
+) => void
+
 export interface Rc6SessionRepositoryOptions {
   /** Exact version adapters may normalize selected projection DTOs at the wire boundary. */
   readonly mapProjectionValues?: (values: Readonly<Record<string, unknown>>) => SessionProjectionValues
@@ -30,6 +52,8 @@ export interface Rc6SessionRepositoryOptions {
   readonly onSessionAccess?: (sessionId: string) => void
   /** Version adapters may re-baseline a process-local stream on session.open. */
   readonly onSessionOpen?: (sessionId: string) => void | Promise<void>
+  /** Advisory per-phase timings for an explicit session.open read, never other reads. */
+  readonly onReadTiming?: SessionHistoryTimingReporter
   /** Alpha's list projection derives a display title from cwd when no title exists. */
   readonly deriveTitleFromCwd?: boolean
   /**
@@ -54,4 +78,15 @@ export interface Rc6SessionRepositoryOptions {
    * projection; a missing Inbox value is an authoritative empty queue.
    */
   readonly queueBaseline?: 'subscription' | 'control' | 'control-follow'
+}
+
+/**
+ * Carry the Host-provided timing callback into every version adapter's session
+ * repository options without dropping the profile-specific options.
+ */
+export function withSessionReadTiming(
+  options: Rc6SessionRepositoryOptions,
+  onReadTiming: SessionHistoryTimingReporter | undefined,
+): Rc6SessionRepositoryOptions {
+  return onReadTiming === undefined ? options : { ...options, onReadTiming }
 }

@@ -209,4 +209,43 @@ describe('RedactedDiagnostics', () => {
     expect(entry.fields.reason).toContain('token=[redacted]')
     diagnostics.dispose()
   })
+
+  it('keeps session-open timings at info while dropping sensitive context', () => {
+    const { lines, channel } = fakeChannel()
+    const diagnostics = new RedactedDiagnostics(channel)
+    diagnostics.log('info', 'session-open-timing', {
+      phase: 'session-open.history-rpc',
+      durationMs: 4_210,
+      count: 3,
+      surface: 'editor',
+      requestType: 'session.open',
+      sessionId: 'session-private',
+      title: 'Private session title',
+      path: '/home/user/private-project',
+      endpoint: 'http://127.0.0.1:3939',
+      prompt: 'private prompt text',
+    })
+
+    expect(lines).toHaveLength(1)
+    const entry = JSON.parse(lines[0] ?? '') as {
+      level: string
+      event: string
+      fields: Record<string, unknown>
+    }
+    expect(entry.level).toBe('info')
+    expect(entry.event).toBe('session-open-timing')
+    expect(entry.fields).toEqual({
+      phase: 'session-open.history-rpc',
+      durationMs: 4_210,
+      count: 3,
+      surface: 'editor',
+      requestType: 'session.open',
+    })
+    expect(lines[0]).not.toContain('session-private')
+    expect(lines[0]).not.toContain('Private session title')
+    expect(lines[0]).not.toContain('/home/user/private-project')
+    expect(lines[0]).not.toContain('127.0.0.1')
+    expect(lines[0]).not.toContain('private prompt text')
+    diagnostics.dispose()
+  })
 })

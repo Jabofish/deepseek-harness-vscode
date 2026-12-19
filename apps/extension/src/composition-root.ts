@@ -37,6 +37,7 @@ import { readExtensionVersion, endpointFromServerUrl } from './composition/runti
 import { AppError, type BackendEndpoint, type ConnectedBackend } from '@dsh-vscode/domain'
 import { sameWorkspacePath } from './composition/workspace-state.js'
 import { createSessionScope } from './composition/session-scope.js'
+import { createDiagnosticsTimingReporter } from './composition/session-open-timing.js'
 import { createUseCasesAssembly } from './composition/use-cases-assembly.js'
 import { createConnectionLifecycle, createRuntimeAssembly } from './composition/connection-assembly.js'
 import { createHostEventPipeline, isBulkEvent } from './composition/host-event-pipeline.js'
@@ -168,6 +169,7 @@ export function createCompositionRoot(context: vscode.ExtensionContext): Composi
     editorContextUseCases,
     navigationUseCases,
   } = createUseCasesAssembly({ backendService, context })
+  const reportSessionOpenTiming = createDiagnosticsTimingReporter(diagnostics)
   const {
     listCurrentWorkspaces,
     listCurrentArchivedSessionIds,
@@ -185,6 +187,7 @@ export function createCompositionRoot(context: vscode.ExtensionContext): Composi
     temporaryWorkspaceManager,
     currentWorkspaceFolders,
     currentWorkspaceFolder,
+    reportTiming: reportSessionOpenTiming,
   })
   const featureOwner = (): EditorContextOwner => ({
     ownerId: DSH_CHAT_VIEW_OWNER_ID,

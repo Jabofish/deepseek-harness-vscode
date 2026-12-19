@@ -30,7 +30,13 @@ import { Rc6ModelRepository } from '../../repositories/model-repository.js'
 import { Rc6PluginRepository } from '../../repositories/plugin-repository.js'
 import { Rc6PresetRepository } from '../../repositories/preset-repository.js'
 import { Rc6ReferenceRepository } from '../../repositories/reference-repository.js'
-import { historyGapRecovery, Rc6SessionRepository } from '../../repositories/session-repository.js'
+import {
+  historyGapRecovery,
+  Rc6SessionRepository,
+  withSessionReadTiming,
+  type Rc6SessionRepositoryOptions,
+  type SessionHistoryTimingReporter,
+} from '../../repositories/session-repository.js'
 import { Rc6SettingsRepository } from '../../repositories/settings-repository.js'
 import { Rc6SkillRepository } from '../../repositories/skill-repository.js'
 import { Rc6SubagentRepository } from '../../repositories/subagent-repository.js'
@@ -45,6 +51,8 @@ export type Rc6AdapterOptions = Omit<LoopbackApiClientOptions, 'endpoint'> & {
   readonly samePath?: (left: string, right: string) => boolean
   /** Authorized Extension-Host writer for user-selected export destinations. */
   readonly exportFileSystem?: ExportFileSystem
+  /** Advisory per-phase timing for explicit session.open history reads. */
+  readonly onReadTiming?: SessionHistoryTimingReporter
 }
 
 export class Rc6VersionAdapter extends DshVersionAdapterBase {
@@ -234,6 +242,16 @@ export class Rc6VersionAdapter extends DshVersionAdapterBase {
     transport: DshTransport,
     workspaces: Rc6WorkspaceRepository,
   ): Rc6SessionRepository {
-    return new Rc6SessionRepository(transport, workspaces, this.options.samePath)
+    return new Rc6SessionRepository(
+      transport,
+      workspaces,
+      this.options.samePath,
+      this.sessionRepositoryOptions(),
+    )
+  }
+
+  /** Carry the Host timing callback into each profile's repository options. */
+  protected sessionRepositoryOptions(options: Rc6SessionRepositoryOptions = {}): Rc6SessionRepositoryOptions {
+    return withSessionReadTiming(options, this.options.onReadTiming)
   }
 }

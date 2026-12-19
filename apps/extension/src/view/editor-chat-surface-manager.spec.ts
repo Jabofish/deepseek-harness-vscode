@@ -76,6 +76,7 @@ vi.mock('vscode', () => ({
 import { EditorChatSurfaceManager } from './editor-chat-surface-manager.js'
 
 import { WebviewSurfaceRegistry } from './webview-surface-registry.js'
+import type { WebviewBootConnection } from '@dsh-vscode/webview-protocol'
 
 const extensionUri = { toString: () => 'extension-root' } as never
 
@@ -89,7 +90,12 @@ interface Harness {
   readonly lastPanel: () => (typeof vscodeMock.panels)[number]
 }
 
-function createHarness(): Harness {
+function createHarness(
+  bootState: (sessionId: string) => {
+    readonly parentSessionId?: string
+    readonly connection: WebviewBootConnection
+  } = () => ({ connection: { kind: 'connected' } }),
+): Harness {
   const counts: number[] = []
   const ready: string[] = []
   const disposed: string[] = []
@@ -98,6 +104,7 @@ function createHarness(): Harness {
   const manager = new EditorChatSurfaceManager({
     surfaces,
     extensionUri,
+    bootState,
     onMessage: (surfaceId) => {
       messages.push(surfaceId)
       return Promise.resolve()
@@ -138,6 +145,53 @@ describe('EditorChatSurfaceManager', () => {
     expect(harness.surfaces.get('editor:session-1')).toBe(first)
     expect(harness.lastPanel().title).toBe('First session')
     await Promise.resolve()
+  })
+
+  it('seeds a fresh editor panel with its surface identity and safe connection state', () => {
+    const harness = createHarness((sessionId) => ({
+      parentSessionId: `parent-${sessionId}`,
+      connection: { kind: 'failed', message: 'DSH did not start.', retryable: true },
+    }))
+
+    harness.manager.open('session-1', 'First session')
+
+    const html = harness.lastPanel().webview.html
+    const boot = html.match(
+      /<script type="application\/json" id="dsh-boot" nonce="[^"]+">([\s\S]*?)<\/script>/u,
+    )?.[1]
+    expect(JSON.parse(boot!)).toEqual({
+      surface: {
+        kind: 'editor',
+        sessionId: 'session-1',
+        parentSessionId: 'parent-session-1',
+      },
+      connection: { kind: 'failed', message: 'DSH did not start.', retryable: true },
+    })
+  })
+
+  it('omits boot data when a restored session id fails the safe schema', () => {
+    const harness = createHarness()
+    const restored = {
+      title: 'Restored session',
+      visible: true,
+      webview: {
+        options: undefined,
+        html: '',
+        cspSource: 'vscode-resource:',
+        asWebviewUri: (uri: unknown) => uri,
+        postMessage: () => Promise.resolve(true),
+        onDidReceiveMessage: () => ({ dispose: () => undefined }),
+      },
+      onDidDispose: () => ({ dispose: () => undefined }),
+      onDidChangeViewState: () => ({ dispose: () => undefined }),
+      reveal: () => undefined,
+      dispose: () => undefined,
+    }
+
+    const surface = harness.manager.adopt(restored as never, 'x'.repeat(257))
+
+    expect(surface.surfaceId.startsWith('editor:')).toBe(true)
+    expect(restored.webview.html).not.toContain('dsh-boot')
   })
 
   it('opens into the native drop group and moves an existing tab there without duplicating it', () => {
@@ -184,6 +238,7 @@ describe('EditorChatSurfaceManager', () => {
 
     expect(vscodeMock.panels).toHaveLength(0)
     expect(surface.surfaceId).toBe('editor:session-9')
+    expect(restored.webview.html).toContain('dsh-boot')
     expect(harness.manager.count).toBe(1)
     expect(harness.manager.forSession('session-9')).toBe(surface)
     expect(harness.counts).toEqual([1])

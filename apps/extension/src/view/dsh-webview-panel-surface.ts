@@ -1,4 +1,5 @@
 import * as vscode from 'vscode'
+import type { WebviewBootState } from '@dsh-vscode/webview-protocol'
 import { EDITOR_CHAT_VIEW_TYPE } from '../constants.js'
 import { createWebviewHtml } from './webview-html.js'
 import { WebviewSurfaceChannel, type WebviewSurface } from './webview-surface.js'
@@ -8,6 +9,11 @@ export interface DshWebviewPanelSurfaceDependencies {
   readonly surfaceId: string
   /** The session this editor chat is bound to, when it is known. */
   readonly sessionId: string | undefined
+  /**
+   * Safe first-paint hint for the fresh Webview. The regular Host events still
+   * arrive after `app.ready` and remain authoritative.
+   */
+  readonly bootState?: WebviewBootState
   readonly extensionUri: vscode.Uri
   readonly onMessage: (message: unknown) => Promise<void>
   readonly onMessageError?: (error: unknown) => void
@@ -63,7 +69,12 @@ export class DshWebviewPanelSurface implements WebviewSurface {
       enableScripts: true,
       localResourceRoots: [vscode.Uri.joinPath(dependencies.extensionUri, 'media')],
     }
-    panel.webview.html = createWebviewHtml(panel.webview, dependencies.extensionUri, vscode.env.language)
+    panel.webview.html = createWebviewHtml(
+      panel.webview,
+      dependencies.extensionUri,
+      vscode.env.language,
+      dependencies.bootState,
+    )
     this.channel = new WebviewSurfaceChannel(panel.webview, {
       onMessage: dependencies.onMessage,
       ...(dependencies.onMessageError === undefined ? {} : { onMessageError: dependencies.onMessageError }),

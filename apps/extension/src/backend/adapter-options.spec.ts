@@ -28,4 +28,18 @@ describe('createAdapterOptions', () => {
 
     expect(() => options.requestTimeoutMs).toThrowError('settings must not be read while adapters are built')
   })
+
+  it('carries the optional session open timing reporter to every adapter', () => {
+    const onReadTiming = vi.fn()
+    const options = createAdapterOptions({
+      requestTimeoutMs: () => 1_000,
+      fetch: globalThis.fetch,
+      samePath: (left, right) => left === right,
+      exportFileSystem,
+      authCookie: () => undefined,
+      onReadTiming,
+    })
+
+    expect(options.onReadTiming).toBe(onReadTiming)
+  })
 })

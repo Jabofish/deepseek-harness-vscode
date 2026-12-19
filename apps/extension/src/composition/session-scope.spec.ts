@@ -25,6 +25,7 @@ vi.mock(
 )
 
 import { createSessionScope, requireCatalogOwnedSession } from './session-scope.js'
+import type { SessionOpenTimingRecord } from './session-open-timing.js'
 
 const workspace: WorkspaceSummary = { id: 'ws-1', name: 'project', path: '/project' } as WorkspaceSummary
 
@@ -69,6 +70,7 @@ function scopeWith(overrides: {
   readonly open?: ReturnType<typeof vi.fn>
   readonly interactionOwner?: string
   readonly questionOwner?: (id: string, identity?: QuestionRequestIdentity) => string | undefined
+  readonly reportTiming?: (timing: SessionOpenTimingRecord) => void
 }): {
   readonly scope: ReturnType<typeof createSessionScope>
   readonly get: ReturnType<typeof vi.fn>
@@ -104,11 +106,60 @@ function scopeWith(overrides: {
     temporaryWorkspaceManager: {} as never,
     currentWorkspaceFolders: () => [{ uri: { fsPath: '/project' } }] as never,
     currentWorkspaceFolder: () => ({ uri: { fsPath: '/project' } }) as never,
+    ...(overrides.reportTiming === undefined ? {} : { reportTiming: overrides.reportTiming }),
   })
   return { scope, get, legacyArchiveRead, listWorkspaces, gate, release: () => resolveGate?.() }
 }
 
 describe('workspace snapshot on session open', () => {
+  it('reports the open read sub-phases only for refresh open', async () => {
+    const timings: SessionOpenTimingRecord[] = []
+    const open = vi.fn(() => Promise.resolve({ id: 's1' }))
+    const { scope } = scopeWith({
+      archivedSessionIds: [],
+      open,
+      reportTiming: (timing) => timings.push(timing),
+    })
+    const signal = new AbortController().signal
+
+    await expect(
+      scope.requireCurrentWorkspaceSession('s1', signal, { refresh: 'open' }),
+    ).resolves.toMatchObject({ id: 's1' })
+    expect(open).toHaveBeenCalledOnce()
+    expect(timings.map((timing) => timing.phase)).toEqual([
+      'session-open.workspace-discovery',
+      'session-open.archive-lookup',
+      'session-open.session-read',
+      'session-open.ownership-check',
+    ])
+    for (const timing of timings) {
+      expect(Number.isInteger(timing.durationMs)).toBe(true)
+      expect(timing.durationMs).toBeGreaterThanOrEqual(0)
+      expect(timing.requestType).toBe('session.open')
+    }
+
+    const quiet: SessionOpenTimingRecord[] = []
+    const ordinary = scopeWith({
+      archivedSessionIds: [],
+      reportTiming: (timing) => quiet.push(timing),
+    })
+    await ordinary.scope.requireCurrentWorkspaceSession('s1', signal)
+    await ordinary.scope.requireCurrentWorkspaceSession('s1', signal, { refresh: 'detail' })
+    expect(quiet).toEqual([])
+  })
+
+  it('keeps an open read working when the timing reporter throws', async () => {
+    const { scope } = scopeWith({
+      archivedSessionIds: [],
+      reportTiming: () => {
+        throw new Error('timing failed')
+      },
+    })
+    await expect(
+      scope.requireCurrentWorkspaceSession('s1', new AbortController().signal, { refresh: 'open' }),
+    ).resolves.toMatchObject({ id: 's1' })
+  })
+
   it('uses one fresh snapshot per open and refuses an archived session before touching history', async () => {
     const open = vi.fn(() => Promise.resolve({ id: 's1' }))
     const listWithArchiveState = vi

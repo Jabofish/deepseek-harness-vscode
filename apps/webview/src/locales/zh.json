@@ -2142,5 +2142,7 @@
   "toolrow.unansweredQuestion.title": "未回答的问题",
   "toolrow.unansweredQuestion.hint": "可在此查看原问题。如需作答，请让智能体重新提问。",
   "toolrow.unansweredQuestion.options": "选项",
-  "toolrow.unansweredQuestion.multiSelect": "允许多选。"
+  "toolrow.unansweredQuestion.multiSelect": "允许多选。",
+  "app.openingSession": "正在打开会话…",
+  "app.openingSessionDescription": "正在加载此会话的对话内容…"
 }

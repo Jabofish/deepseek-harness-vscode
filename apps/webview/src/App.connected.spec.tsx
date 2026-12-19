@@ -484,8 +484,68 @@ describe('App connected rendering', () => {
     const setDrawer = vi.spyOn(currentStore, 'setDrawer')
     render(<App />)
 
+    expect(screen.getByRole('heading', { name: 'Opening session…' })).toBeDefined()
+    expect(screen.queryByText('Choose a session from the session menu.')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'New session here' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Loading sessions' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Open sessions' }))
     expect(setDrawer).toHaveBeenCalledWith('sessions')
+  })
+
+  it.each([
+    {
+      backend: { kind: 'failed' as const, message: 'DSH did not start.', retryable: true },
+      heading: 'DSH connection failed',
+    },
+    {
+      backend: {
+        kind: 'port-conflict' as const,
+        port: 4096,
+        message: 'The configured DSH port is unavailable.',
+        retryable: true,
+      },
+      heading: 'DSH connection failed',
+    },
+    {
+      backend: { kind: 'runtime-missing' as const, searchedLocations: ['DSH'] },
+      heading: 'DSH was not found',
+    },
+  ])(
+    'keeps the existing connection failure UI instead of the editor opening placeholder (%o)',
+    ({ backend, heading }) => {
+      const initial = connectedState(true)
+      currentStore = storeFor({
+        ...initial,
+        backend,
+        activeSessionId: undefined,
+        surface: { kind: 'editor', sessionId: 's1' },
+      })
+      render(<App />)
+
+      expect(screen.getByRole('heading', { name: heading })).toBeDefined()
+      expect(screen.queryByRole('heading', { name: 'Opening session…' })).toBeNull()
+    },
+  )
+
+  it('renders the loaded conversation instead of the editor opening placeholder', () => {
+    const initial = connectedState(true)
+    currentStore = storeFor({
+      ...initial,
+      surface: { kind: 'editor', sessionId: 's1' },
+    })
+    render(<App />)
+
+    expect(screen.getByTestId('timeline')).toBeDefined()
+    expect(screen.queryByRole('heading', { name: 'Opening session…' })).toBeNull()
+  })
+
+  it('keeps the sidebar empty-session behaviour unchanged', () => {
+    const initial = connectedState(false)
+    currentStore = storeFor(initial)
+    render(<App />)
+
+    expect(screen.getByText('Create a session to begin.')).toBeDefined()
+    expect(screen.queryByRole('heading', { name: 'Opening session…' })).toBeNull()
   })
 
   it('coalesces diagnostics opened from conversation tools while the conversation renders', async () => {

@@ -1,5 +1,6 @@
 import { translate } from '../../i18n.js'
 import type { GoalView, JobView, QueuedInput, SubagentCatalog, SubagentView } from '@dsh-vscode/domain'
+import { MAX_DIAGNOSTICS_TIMING_DURATION_MS, type WebviewTimingPhase } from '@dsh-vscode/webview-protocol'
 import type { ProtocolClient } from '../protocol-client.js'
 import { requestId } from './ids.js'
 import { createDefaultConfiguration, isAgentConfiguration } from './model-catalog.js'
@@ -110,6 +111,31 @@ export function createSessionOpenController(host: SessionOpenHost): {
   // can retry. Share full-open rows only within the connection that installed them.
   let installedTranscriptEpoch: number | undefined
   const { requestFeedbackSnapshot } = feedbackCache
+  const timingNow = (): number => {
+    try {
+      return performance.now()
+    } catch {
+      return 0
+    }
+  }
+  const reportOpenTiming = (phase: WebviewTimingPhase, durationMs: number): void => {
+    const bounded = Number.isFinite(durationMs)
+      ? Math.min(MAX_DIAGNOSTICS_TIMING_DURATION_MS, Math.max(0, Math.round(durationMs)))
+      : 0
+    try {
+      // Fire-and-forget: the Host log is advisory and must never block, reorder
+      // or duplicate the open flow's own requests.
+      void client
+        .request<unknown>({
+          type: 'diagnostics.timing',
+          requestId: requestId(),
+          payload: { phase, durationMs: bounded },
+        })
+        .catch(() => undefined)
+    } catch {
+      // A synchronous client failure must not disturb the open either.
+    }
+  }
   const readAdvisoryData = (sessionId: string): SessionAdvisoryReads => ({
     goalGeneration: host.getGoalReadGeneration(),
     jobActivityRevision: host.getJobActivityRevision?.(sessionId) ?? 0,
@@ -221,6 +247,7 @@ export function createSessionOpenController(host: SessionOpenHost): {
     requestedSessionId: string,
     options: { readonly startup?: boolean; readonly parentSessionId?: string } = {},
   ): Promise<void> => {
+    const openStartedAt = timingNow()
     let sessionId = requestedSessionId
     // Claims the intent slot before any await. A root open stays fully
     // synchronous up to its buffer registration, or an event delivered while
@@ -368,7 +395,13 @@ export function createSessionOpenController(host: SessionOpenHost): {
           projectionSequences,
         )
       })
+      const paintAt = timingNow()
       pending.ready = true
+      // First paint is committed; report the boot/open timings beside the open
+      // flow without awaiting or reordering any subsequent read.
+      reportOpenTiming('webview-boot-to-open', openStartedAt)
+      reportOpenTiming('webview-open-to-paint', paintAt - openStartedAt)
+      reportOpenTiming('webview-boot-to-paint', paintAt)
       // Keep the open barrier registered until the advisory snapshots merge.
       // Events arriving after first paint must be replayed over those
       // snapshots; otherwise a stale queue/job response can overwrite a live

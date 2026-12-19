@@ -66,6 +66,25 @@ export const diagnosticsStateSchema = z.enum([
   'stopping',
 ])
 
+/**
+ * Webview boot/open timing phases. A report carries only the phase and a
+ * bounded elapsed duration; session identity, titles and paths never cross.
+ */
+export const webviewTimingPhaseSchema = z.enum([
+  'webview-boot-to-open',
+  'webview-open-to-paint',
+  'webview-boot-to-paint',
+])
+export type WebviewTimingPhase = z.infer<typeof webviewTimingPhaseSchema>
+/** A day bounds a boot-to-paint duration while still covering a long-lived tab. */
+export const MAX_DIAGNOSTICS_TIMING_DURATION_MS = 24 * 60 * 60 * 1_000
+export const diagnosticsTimingPayloadSchema = z
+  .object({
+    phase: webviewTimingPhaseSchema,
+    durationMs: z.number().int().min(0).max(MAX_DIAGNOSTICS_TIMING_DURATION_MS),
+  })
+  .strict()
+
 /** Host-owned, redacted, and bounded data for the in-app diagnostics surface. */
 export const diagnosticsSnapshotSchema = z
   .object({

@@ -45,6 +45,7 @@ import { Rc6ReferenceRepository } from '../../repositories/reference-repository.
 import {
   historyGapRecovery,
   Rc6SessionRepository,
+  withSessionReadTiming,
   type Rc6SessionRepositoryOptions,
 } from '../../repositories/session-repository.js'
 import { Rc6SettingsRepository } from '../../repositories/settings-repository.js'
@@ -232,23 +233,30 @@ export class Alpha1VersionAdapter extends DshVersionAdapterBase {
     const workspaces = new Rc6WorkspaceRepository(transport, {
       supportsSessionRestore: this.supportsSessionRestore,
     })
-    const sessions = this.createSessionRepository(transport, workspaces, {
-      preallocatedSessionId: true,
-      supportsSessionRestore: this.supportsSessionRestore,
-      supportsFileUploads: this.supportsFileUploads,
-      readPermissionCatalog: this.permissionCatalogReader(transport),
-      commandAttachmentWire: this.commandAttachmentWire,
-      maxPromptAttachmentBytes: 20 * 1024 * 1024,
-      maxPromptAttachmentTotalBytes: 200 * 1024 * 1024,
-      onSessionAccess: (sessionId) => eventsHolder.value?.watchSession(sessionId),
-      onSessionOpen: (sessionId) => eventsHolder.value?.refreshSession(sessionId),
-      deriveTitleFromCwd: true,
-      // Older alpha profiles baseline queues on the host-wide control stream.
-      // Alpha171+ derives the complete queue from each V4 follow projection,
-      // because fork children can inherit Inbox state without a control event.
-      queueBaseline: this.queueBaselineMode,
-      mapProjectionValues: (values) => this.mapProjectionValues(values),
-    })
+    const sessions = this.createSessionRepository(
+      transport,
+      workspaces,
+      withSessionReadTiming(
+        {
+          preallocatedSessionId: true,
+          supportsSessionRestore: this.supportsSessionRestore,
+          supportsFileUploads: this.supportsFileUploads,
+          readPermissionCatalog: this.permissionCatalogReader(transport),
+          commandAttachmentWire: this.commandAttachmentWire,
+          maxPromptAttachmentBytes: 20 * 1024 * 1024,
+          maxPromptAttachmentTotalBytes: 200 * 1024 * 1024,
+          onSessionAccess: (sessionId) => eventsHolder.value?.watchSession(sessionId),
+          onSessionOpen: (sessionId) => eventsHolder.value?.refreshSession(sessionId),
+          deriveTitleFromCwd: true,
+          // Older alpha profiles baseline queues on the host-wide control stream.
+          // Alpha171+ derives the complete queue from each V4 follow projection,
+          // because fork children can inherit Inbox state without a control event.
+          queueBaseline: this.queueBaselineMode,
+          mapProjectionValues: (values) => this.mapProjectionValues(values),
+        },
+        this.options.onReadTiming,
+      ),
+    )
     const goals = new Rc6GoalRepository(transport, this.supportsLiveGoal)
     const jobs = this.createJobRepository(transport)
     const schedules = this.createScheduleRepository(transport)

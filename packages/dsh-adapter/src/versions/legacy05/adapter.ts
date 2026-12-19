@@ -22,8 +22,11 @@ export class LegacyRc5VersionAdapter extends Rc6VersionAdapter {
     transport: DshTransport,
     workspaces: Rc6WorkspaceRepository,
   ): Rc6SessionRepository {
-    return new Rc6SessionRepository(transport, workspaces, this.options.samePath, {
-      preallocatedSessionId: true,
-    })
+    return new Rc6SessionRepository(
+      transport,
+      workspaces,
+      this.options.samePath,
+      this.sessionRepositoryOptions({ preallocatedSessionId: true }),
+    )
   }
 }

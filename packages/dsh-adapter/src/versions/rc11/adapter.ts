@@ -21,9 +21,14 @@ export class Rc11VersionAdapter extends Rc8VersionAdapter {
     transport: DshTransport,
     workspaces: Rc6WorkspaceRepository,
   ): Rc6SessionRepository {
-    return new Rc6SessionRepository(transport, workspaces, this.options.samePath, {
-      reuseWorkspaceBlank: true,
-      commandAttachmentWire: 'images',
-    })
+    return new Rc6SessionRepository(
+      transport,
+      workspaces,
+      this.options.samePath,
+      this.sessionRepositoryOptions({
+        reuseWorkspaceBlank: true,
+        commandAttachmentWire: 'images',
+      }),
+    )
   }
 }

@@ -1,10 +1,24 @@
 import * as vscode from 'vscode'
 import { randomBytes } from 'node:crypto'
+import type { WebviewBootState } from '@dsh-vscode/webview-protocol'
+
+/**
+ * Serialize first-paint boot data for an inline JSON script block. JSON.parse
+ * restores the exact value while `<`, `>` and `&` can never close the script
+ * block or start an HTML comment, and the line separators stay valid JSON.
+ */
+export function serializeWebviewBootState(bootState: WebviewBootState): string {
+  return JSON.stringify(bootState).replace(
+    /[<>&\u2028\u2029]/gu,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  )
+}
 
 export function createWebviewHtml(
   webview: vscode.Webview,
   extensionUri: vscode.Uri,
   hostLanguage: string,
+  bootState?: WebviewBootState,
 ): string {
   const nonce = randomBytes(16).toString('base64url')
   const script = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', 'webview.js'))
@@ -24,6 +38,10 @@ export function createWebviewHtml(
     "connect-src 'none'",
     "frame-src 'none'",
   ].join('; ')
+  const bootScript =
+    bootState === undefined
+      ? ''
+      : `\n    <script type="application/json" id="dsh-boot" nonce="${nonce}">${serializeWebviewBootState(bootState)}</script>`
   return `<!doctype html>
 <html lang="${documentLanguage}">
   <head>
@@ -36,7 +54,7 @@ export function createWebviewHtml(
   </head>
   <body>
     <main id="root" aria-live="polite"></main>
-    <script type="module" nonce="${nonce}" src="${script.toString()}"></script>
+    <script type="module" nonce="${nonce}" src="${script.toString()}"></script>${bootScript}
   </body>
 </html>`
 }

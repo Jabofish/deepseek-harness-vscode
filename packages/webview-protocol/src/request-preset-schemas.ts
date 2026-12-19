@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { id, requestBase } from './request-common.js'
+import { diagnosticsTimingPayloadSchema, id, requestBase } from './request-common.js'
 
 export const presetRequestSchemas = [
   z.object({ type: z.literal('plugin.inventory'), ...requestBase }).strict(),
@@ -44,6 +44,13 @@ export const presetRequestSchemas = [
     .strict(),
   z.object({ type: z.literal('diagnostics.show'), ...requestBase }).strict(),
   z.object({ type: z.literal('diagnostics.snapshot'), ...requestBase }).strict(),
+  z
+    .object({
+      type: z.literal('diagnostics.timing'),
+      ...requestBase,
+      payload: diagnosticsTimingPayloadSchema,
+    })
+    .strict(),
   z
     .object({
       type: z.literal('view.openLink'),

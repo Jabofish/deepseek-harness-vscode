@@ -14,6 +14,13 @@ import { ownsCurrentWorkspaceSession } from '../view/session-ownership.js'
 import { sameWorkspacePath } from './workspace-state.js'
 import { sessionBelongsToWorkspaces } from './workspace-guards.js'
 import { sessionOpenFailure } from './session-payload.js'
+import {
+  elapsedTimingMs,
+  safeTimingReporter,
+  timingNow,
+  type SessionOpenTimingPhase,
+  type SessionOpenTimingReporter,
+} from './session-open-timing.js'
 
 /**
  * Workspace scope and session ownership for every Webview route. The guards are
@@ -27,6 +34,8 @@ export interface SessionScopeDependencies {
   readonly temporaryWorkspaceManager: TemporaryWorkspaceManager
   readonly currentWorkspaceFolders: () => readonly vscode.WorkspaceFolder[]
   readonly currentWorkspaceFolder: () => vscode.WorkspaceFolder | undefined
+  /** Advisory per-phase timings, emitted only for an explicit session open. */
+  readonly reportTiming?: SessionOpenTimingReporter
 }
 
 interface SharedSessionLoad {
@@ -108,6 +117,7 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
   const { backendService, workspaceUseCases, temporaryWorkspaceManager } = deps
   const currentWorkspaceFolders = deps.currentWorkspaceFolders
   const currentWorkspaceFolder = deps.currentWorkspaceFolder
+  const reportTiming = safeTimingReporter(deps.reportTiming)
 
   const resolveCurrentWorkspaces = async (
     paths: readonly string[],
@@ -258,8 +268,17 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
     const controller = new AbortController()
     const loadSignal = controller.signal
     const load = (async (): Promise<SessionDetail> => {
+      const reportOpenPhase = (phase: SessionOpenTimingPhase, startedAt: number): void => {
+        if (options.refresh !== 'open') return
+        reportTiming({
+          phase,
+          durationMs: elapsedTimingMs(startedAt),
+          requestType: 'session.open',
+        })
+      }
       let workspaces: readonly WorkspaceSummary[]
       let archiveSnapshot: ReadonlySet<string> | undefined
+      const discoveryStartedAt = timingNow()
       try {
         const paths = currentWorkspaceFolders().map((folder) => folder.uri.fsPath)
         const snapshot =
@@ -294,9 +313,12 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
         }
       } catch (error) {
         throw sessionOpenFailure('workspace discovery', error)
+      } finally {
+        reportOpenPhase('session-open.workspace-discovery', discoveryStartedAt)
       }
 
       let archived: boolean
+      const archiveStartedAt = timingNow()
       try {
         archived =
           archiveSnapshot?.has(sessionId) ??
@@ -305,6 +327,8 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
           )
       } catch (error) {
         throw sessionOpenFailure('archive state lookup', error)
+      } finally {
+        reportOpenPhase('session-open.archive-lookup', archiveStartedAt)
       }
       if (archived && options.allowArchived !== true)
         throw sessionOpenFailure(
@@ -317,6 +341,7 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
         )
 
       let detail: SessionDetail
+      const sessionReadStartedAt = timingNow()
       try {
         const sessions = backendService.requireBackend().sessions
         detail =
@@ -325,8 +350,17 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
             : await sessions.get(sessionId, loadSignal)
       } catch (error) {
         throw sessionOpenFailure('session summary and history read', error)
+      } finally {
+        reportOpenPhase('session-open.session-read', sessionReadStartedAt)
       }
-      if (!(await ownsSession(sessionId, detail, workspaces, loadSignal)))
+      const ownershipStartedAt = timingNow()
+      let owned: boolean
+      try {
+        owned = await ownsSession(sessionId, detail, workspaces, loadSignal)
+      } finally {
+        reportOpenPhase('session-open.ownership-check', ownershipStartedAt)
+      }
+      if (!owned)
         throw sessionOpenFailure(
           'current workspace ownership check',
           new AppError({

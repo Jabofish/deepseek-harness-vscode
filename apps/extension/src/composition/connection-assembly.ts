@@ -68,6 +68,7 @@ import {
 } from './runtime.js'
 import { createExportFileSystem } from './export-file-system.js'
 import { sameWorkspacePath } from './workspace-state.js'
+import { createDiagnosticsTimingReporter } from './session-open-timing.js'
 import { EndpointNetwork } from '../backend/endpoint-network.js'
 import { ExternalConnectionAccess } from '../backend/external-connection-access.js'
 import { createCredentialScope } from '../backend/credential-scope.js'
@@ -258,6 +259,7 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
   const endpointLaunchUrls = new Map<string, string>()
   // One shared object for every adapter: spreading it would evaluate the
   // getters here, and building the composition root must never read settings.
+  const reportSessionOpenTiming = createDiagnosticsTimingReporter(diagnostics)
   const adapterOptions = createAdapterOptions({
     requestTimeoutMs: () => configuration.read().connection.requestTimeoutMs,
     fetch: network.fetch,
@@ -283,6 +285,9 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
         status: state.status,
         phase: state.phase,
       }),
+    // Explicit `session.open` is the only path that asks the repository for
+    // these timings, so the adapter callback is reportable as that request.
+    onReadTiming: (timing) => reportSessionOpenTiming({ ...timing, requestType: 'session.open' }),
   })
   const rememberReadyEndpoint = createManagedEndpointLoginHandler(
     endpointCookies,

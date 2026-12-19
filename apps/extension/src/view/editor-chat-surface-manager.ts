@@ -1,5 +1,10 @@
 import * as vscode from 'vscode'
 import {
+  webviewBootStateSchema,
+  type WebviewBootConnection,
+  type WebviewBootState,
+} from '@dsh-vscode/webview-protocol'
+import {
   DshWebviewPanelSurface,
   type DshWebviewPanelSurfaceDependencies,
 } from './dsh-webview-panel-surface.js'
@@ -17,6 +22,15 @@ export interface EditorChatSurfaceManagerDependencies {
   readonly onVisibilityChanged?: (surface: DshWebviewPanelSurface) => void
   /** Fired after every create/restore/dispose with the new editor-surface count. */
   readonly onCountChanged: (count: number) => void
+  /**
+   * Safe first-paint data for a bound editor tab: the redacted connection
+   * summary and the parent session the Host knows for this session. The Host
+   * remains authoritative after the Webview handshake.
+   */
+  readonly bootState: (sessionId: string) => {
+    readonly parentSessionId?: string
+    readonly connection: WebviewBootConnection
+  }
 }
 
 const DEFAULT_EDITOR_CHAT_TITLE = 'JaboDSH'
@@ -155,9 +169,11 @@ export class EditorChatSurfaceManager implements vscode.Disposable {
     surfaceId: string,
     sessionId: string | undefined,
   ): DshWebviewPanelSurfaceDependencies {
+    const bootState = this.bootStateFor(sessionId)
     return {
       surfaceId,
       sessionId,
+      ...(bootState === undefined ? {} : { bootState }),
       extensionUri: this.dependencies.extensionUri,
       onMessage: (message) => this.dependencies.onMessage(surfaceId, message),
       onMessageError: this.dependencies.onMessageError,
@@ -170,6 +186,25 @@ export class EditorChatSurfaceManager implements vscode.Disposable {
         this.dependencies.onDisposed(surface)
       },
     }
+  }
+
+  /**
+   * Validate the Host-owned boot data before embedding it in HTML. A restored
+   * Webview's persisted session id is untrusted, so an invalid identity simply
+   * omits the seed and falls back to the ordinary host assignment flow.
+   */
+  private bootStateFor(sessionId: string | undefined): WebviewBootState | undefined {
+    if (sessionId === undefined) return undefined
+    const boot = this.dependencies.bootState(sessionId)
+    const parsed = webviewBootStateSchema.safeParse({
+      surface: {
+        kind: 'editor',
+        sessionId,
+        ...(boot.parentSessionId === undefined ? {} : { parentSessionId: boot.parentSessionId }),
+      },
+      connection: boot.connection,
+    })
+    return parsed.success ? parsed.data : undefined
   }
 
   private track(surfaceId: string, surface: DshWebviewPanelSurface): void {
