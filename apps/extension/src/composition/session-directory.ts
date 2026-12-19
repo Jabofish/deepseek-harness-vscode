@@ -7,6 +7,7 @@ export type DirectoryDependencies = Pick<
   RequestGatewayDependencies,
   'currentWorkspaceFolders' | 'listCurrentWorkspaces' | 'listCurrentArchivedSessionIds'
 > & {
+  readonly backendService: Pick<RequestGatewayDependencies['backendService'], 'requireBackend'>
   readonly sessionUseCases: Pick<RequestGatewayDependencies['sessionUseCases'], 'list'>
   readonly sessionWatch?: Pick<SessionWatchController, 'hasRunningJobs'>
 }
@@ -50,15 +51,19 @@ export async function listScopedSessions(
   const ownedByAncestor = (session: SessionSummary): boolean => {
     if (session.origin !== 'subagent' || session.parentSessionId === undefined) return false
     const visited = new Set<string>([session.id])
-    let parentId: string | undefined = session.parentSessionId
-    while (parentId !== undefined && !visited.has(parentId)) {
+    const catalog = deps.backendService.requireBackend().subagents
+    let child = session
+    while (child.parentSessionId !== undefined && !visited.has(child.parentSessionId)) {
+      const parentId = child.parentSessionId
+      // A summary describes a relationship. Only the backend catalog can attest it.
+      if (catalog.parentOf?.(child.id) !== parentId) return false
       visited.add(parentId)
       const parent = byId.get(parentId)
       if (parent === undefined) return false
       if (!archived && archivedIds.has(parent.id)) return false
       if (directlyOwned(parent)) return true
       if (parent.origin !== 'subagent') return false
-      parentId = parent.parentSessionId
+      child = parent
     }
     return false
   }

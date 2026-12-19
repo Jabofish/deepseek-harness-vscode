@@ -29,7 +29,6 @@ export interface SessionDirectoryView {
 
 type NavigationDependencies = DirectoryDependencies &
   Pick<RequestGatewayDependencies, 'requireCurrentWorkspaceSession' | 'postEventTo' | 'postEvent'> & {
-    readonly backendService: Pick<RequestGatewayDependencies['backendService'], 'requireBackend'>
     /** Keep an open editor tab's label in step with a session title change. */
     readonly retitleEditorTab?: (sessionId: string, title: string) => void
   }
