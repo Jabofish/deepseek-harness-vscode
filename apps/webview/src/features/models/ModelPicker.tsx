@@ -770,6 +770,7 @@ function resolveActiveIndex(
   hasRetry: boolean,
   hasEffort: boolean,
 ): number {
+  if (rawIndex === -1 && hasEffort) return -1
   if (modelCount === 0) return hasRetry ? -2 : -1
   if (rawIndex === -2 && hasRetry) return -2
   if (rawIndex < 0 && hasEffort) return -1

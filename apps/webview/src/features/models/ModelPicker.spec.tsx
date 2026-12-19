@@ -246,6 +246,21 @@ describe('ModelPicker direct-open search', () => {
     expect(screen.getByRole('status').textContent).toContain('No models are available for this session.')
   })
 
+  it('cycles between Retry and reasoning effort when the search has no matches', () => {
+    const onRetry = vi.fn()
+    renderPicker({ value: REASONER, error: 'lost connection', onRetry })
+    openPicker()
+    const search = screen.getByRole('searchbox')
+    fireEvent.change(search, { target: { value: 'zzzzzzzz' } })
+    const highlighted = () => document.getElementById(search.getAttribute('aria-activedescendant')!)
+    expect(highlighted()?.textContent).toContain('Read again')
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    expect(highlighted()?.textContent).toContain('Reasoning effort')
+    fireEvent.keyDown(search, { key: 'ArrowUp' })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
   it('reaches Retry through the keyboard highlight cycle after a failed read', () => {
     const onRetry = vi.fn()
     renderPicker({ error: 'lost connection', onRetry })
