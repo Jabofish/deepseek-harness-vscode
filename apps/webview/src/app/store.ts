@@ -239,7 +239,10 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     }
     statusRevisionBySession.set(sessionId, next)
   }
+  let refreshVersion = 0
   const resetLiveSessionRevisions = (): void => {
+    // A new baseline invalidates the whole roster read, including workspace metadata.
+    refreshVersion++
     jobActivityBaseline = ++jobActivityCounter
     jobActivityBySession.clear()
     statusBaseline = ++statusCounter
@@ -300,7 +303,6 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     persistWebviewState()
   }
   const callbacks: { openCreatedSession?: (sessionId: string) => Promise<void> } = {}
-  let refreshVersion = 0
   let archivedLoadVersion = 0
   let goalActivationAvailable = false
   let queueReadGeneration = 0
@@ -428,6 +430,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
         getStatusRevision,
       },
     )
+    if (disposed || version !== refreshVersion) return
     // The first session.list can legitimately be an empty projection while a
     // workspace attach is still being committed. Retry the automatic restore
     // after every authoritative refresh until a session has been opened.
@@ -435,7 +438,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     // The command directory is also advisory during startup. The session
     // opener starts the same deduplicated load for the active session, while
     // keeping slow command/skill providers off the first-paint critical path.
-    if (version === refreshVersion) void refreshCommands().catch(() => undefined)
+    void refreshCommands().catch(() => undefined)
   }
   /**
    * The switcher's archived section is a recovery surface, so it is fetched

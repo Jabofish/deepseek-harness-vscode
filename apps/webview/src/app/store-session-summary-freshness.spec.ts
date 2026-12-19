@@ -141,6 +141,31 @@ describe('Reopened session summaries in the Webview store', () => {
     }
   })
 
+  it('discards an outstanding directory read when the connection is lost', async () => {
+    const client = new SummaryClient()
+    const store = createAppStore(client as unknown as ProtocolClient)
+    try {
+      await store.refreshSessions()
+      client.emit('session.jobs.activity', { sessionId: SESSION, running: true })
+      const finish = client.deferNext('session.list')
+      const oldRead = store.refreshSessions()
+      client.emit('connection.lost', { reason: 'Disconnected' }, 3)
+      const afterLoss = store.getState().sessions
+      finish({ items: [{ ...listed, title: 'Departed host' }] })
+      await oldRead
+      expect(store.getState().sessions).toEqual(afterLoss)
+
+      const reply = client.deferNext('session.list')
+      const freshRead = store.refreshSessions()
+      reply({ items: [{ ...listed, title: 'Fresh roster', status: 'idle' }] })
+      await freshRead
+      expect(store.getState().sessions[0]).toMatchObject({ title: 'Fresh roster', status: 'idle' })
+      expect(store.getState().sessions[0]?.hasRunningJobs).toBeUndefined()
+    } finally {
+      store.dispose()
+    }
+  })
+
   it('prevents stale session.open and session.list snapshots from clobbering live job activity or newer statuses', async () => {
     const client = new SummaryClient()
     const store = createAppStore(client as unknown as ProtocolClient)
