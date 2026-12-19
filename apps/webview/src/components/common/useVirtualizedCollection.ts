@@ -73,6 +73,7 @@ export interface VirtualizedCollectionOptions<T> {
   readonly scrollRef: RefObject<HTMLDivElement | null>
   readonly enabled?: boolean
   readonly estimateSize?: (index: number) => number
+  readonly startAtEnd?: boolean
   readonly overscan?: number
   readonly getItemKey?: (item: T, index: number) => string | number
   /** Keep the currently focused row mounted while it is outside the viewport. */
@@ -141,7 +142,13 @@ export function useVirtualizedCollection<T>(
   // collection is enabled again. Seed that offset from the scroll owner so an
   // internal lifecycle write cannot reset a reader who is already at the
   // bottom (or intentionally reading elsewhere) to zero.
-  const initialOffset = useCallback(() => scrollRef.current?.scrollTop ?? 0, [scrollRef])
+  function initialOffset(): number {
+    const owner = scrollRef.current
+    if (owner !== null || !options.startAtEnd) return owner?.scrollTop ?? 0
+    // On a cold mount the viewport has no rect yet. Use the virtualizer's
+    // existing estimates and cover the full Webview until scroll follow runs.
+    return Math.max(0, virtualizer.getTotalSize() - window.innerHeight)
+  }
   const rangeExtractor = useCallback(
     (range: Range): number[] => {
       const indexes = defaultRangeExtractor(range)
