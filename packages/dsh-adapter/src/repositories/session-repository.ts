@@ -183,6 +183,10 @@ export class Rc6SessionRepository implements SessionRepository {
   private readonly selectAgentPreset:
     ((sessionId: string, presetId: string, signal?: AbortSignal) => Promise<void>) | undefined
 
+  public observedSummary(sessionId: string): SessionSummary | undefined {
+    return this.sessionSummaries.get(sessionId)
+  }
+
   public remember(event: BackendEvent): void {
     this.promptQueue.remember(event)
     this.sessionSummaries.remember(event)

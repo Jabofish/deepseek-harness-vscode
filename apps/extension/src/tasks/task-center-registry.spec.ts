@@ -13,6 +13,7 @@ interface TestBackend extends DshBackend {
 
 function backend(
   overrides: {
+    readonly observedSummary?: (id: string) => SessionSummary | undefined
     readonly session?: SessionSummary
     readonly cancel?: ReturnType<typeof vi.fn>
     readonly interrupt?: ReturnType<typeof vi.fn>
@@ -63,6 +64,7 @@ function backend(
     sessions: {
       list: vi.fn().mockResolvedValue({ items: sessionItems }),
       get: getSession,
+      observedSummary: overrides.observedSummary,
       cancel,
     },
     jobs: {
@@ -102,6 +104,40 @@ function backend(
 }
 
 describe('TaskCenterRegistry', () => {
+  it('uses live task metadata without reopening history, and falls back on eviction', async () => {
+    const registry = new TaskCenterRegistry()
+    const observed = vi.fn<(id: string) => SessionSummary | undefined>()
+    const current = backend({ observedSummary: observed })
+    const read = vi.spyOn(current.sessions, 'get')
+    registry.attach(current, () => 'folder-1')
+    registry.setCurrentSession('session-1')
+    const [summary] = (await current.sessions.list()).items
+    observed.mockReturnValue({ ...summary!, title: 'Live title' })
+    expect(await registry.list()).toContainEqual(
+      expect.objectContaining({ kind: 'session', title: 'Live title' }),
+    )
+    expect(read).not.toHaveBeenCalled()
+    observed.mockReturnValue(undefined)
+    await registry.list()
+    expect(read).toHaveBeenCalledOnce()
+  })
+
+  it('uses status changes received while the task lists are loading', async () => {
+    const registry = new TaskCenterRegistry()
+    const observed = vi.fn<(id: string) => SessionSummary | undefined>()
+    const current = backend({ observedSummary: observed })
+    const read = vi.spyOn(current.sessions, 'get')
+    registry.attach(current, () => 'folder-1')
+    registry.setCurrentSession('session-1')
+    const [summary] = (await current.sessions.list()).items
+    observed.mockReturnValue(summary)
+    const listing = registry.list({ includeCompleted: true })
+    observed.mockReturnValue({ ...summary!, status: 'completed' })
+    current.events.emit({ type: 'session.status', sessionId: 'session-1', status: 'completed' })
+    expect((await listing).find((task) => task.kind === 'session')?.status).toBe('completed')
+    expect(read).not.toHaveBeenCalled()
+  })
+
   it('builds a current-session-only projection from existing repositories', async () => {
     const registry = new TaskCenterRegistry({ now: () => 2_000 })
     registry.attach(backend(), () => 'folder-1')
