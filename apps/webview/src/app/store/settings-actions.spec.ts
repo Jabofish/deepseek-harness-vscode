@@ -8,23 +8,79 @@ function harness(initial: Partial<AppState>): {
   readonly request: ReturnType<typeof vi.fn>
   readonly state: () => AppState
   readonly setState: StateSetter
+  readonly applyBusyEnter: ReturnType<typeof vi.fn>
 } {
   let state = initial as AppState
   const setState: StateSetter = (next) => {
     state = typeof next === 'function' ? next(state) : next
   }
   const request = vi.fn().mockResolvedValue({})
+  const applyBusyEnter = vi.fn()
   const actions = createSettingsActions({
     client: { request } as unknown as ProtocolClient,
     getState: () => state,
     setState,
     refreshModelCatalog: () => Promise.resolve(),
-    applyBusyEnter: () => undefined,
+    applyBusyEnter,
     nextPresetRosterGeneration: () => 0,
     isPresetRosterCurrent: () => true,
   })
-  return { actions, request, state: () => state, setState }
+  return { actions, request, state: () => state, setState, applyBusyEnter }
 }
+
+describe('settings preference reads', () => {
+  const snapshot = (busyEnter: 'queue' | 'steer'): unknown => ({
+    schema: { version: '1', writable: true, hasDocument: true, fields: [], namespaces: [] },
+    values: { 'ui-conversation': { busyEnter } },
+  })
+
+  it('does not apply an older busy-Enter preference after a newer read or connection', async () => {
+    const { actions, request, applyBusyEnter, setState } = harness({
+      backend: { kind: 'connected' },
+      connectionEpoch: 1,
+    })
+    let finish!: (value: unknown) => void
+    request
+      .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+      .mockResolvedValueOnce(snapshot('steer'))
+    const older = actions.readDshSettings()
+    await actions.readDshSettings()
+    finish(snapshot('queue'))
+    await older
+    expect(applyBusyEnter).toHaveBeenCalledExactlyOnceWith({ 'ui-conversation': { busyEnter: 'steer' } })
+
+    request.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+    const previousConnection = actions.readDshSettings()
+    setState((current) => ({ ...current, connectionEpoch: 2 }))
+    finish(snapshot('queue'))
+    await previousConnection
+    expect(applyBusyEnter).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not apply a settings read made before or during a write', async () => {
+    const { actions, request, applyBusyEnter } = harness({
+      backend: { kind: 'connected' },
+      connectionEpoch: 1,
+    })
+    let finishRead!: (value: unknown) => void
+    let finishWrite!: () => void
+    request
+      .mockReturnValueOnce(new Promise((resolve) => (finishRead = resolve)))
+      .mockReturnValueOnce(new Promise<void>((resolve) => (finishWrite = resolve)))
+      .mockResolvedValueOnce(snapshot('queue'))
+    const oldRead = actions.readDshSettings()
+    const write = actions.updateDshSetting('ui-conversation.busyEnter', 'steer', 1)
+    await actions.readDshSettings()
+    finishWrite()
+    await write
+    finishRead(snapshot('queue'))
+    await oldRead
+    expect(applyBusyEnter).not.toHaveBeenCalled()
+    request.mockResolvedValueOnce(snapshot('steer'))
+    await actions.readDshSettings()
+    expect(applyBusyEnter).toHaveBeenCalledExactlyOnceWith({ 'ui-conversation': { busyEnter: 'steer' } })
+  })
+})
 
 describe('permission default write', () => {
   it('makes an accepted permission.defaultPreset the new-session default', async () => {
