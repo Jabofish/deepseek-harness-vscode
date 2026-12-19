@@ -10,6 +10,18 @@
  * `@deepseek-ai/dsh-experimental-auto-review` returns to main extension bundles.
  */
 
+export const rc302PassivePage = { cursor: 8, records: [], hasMore: false } as const
+export const rc302PassiveProjection = {
+  kind: 'sequenced',
+  asOfSeq: 8,
+  values: {
+    modelSelection: {
+      lastUsed: { provider: 'fixture', model: 'first' },
+      next: { provider: 'fixture', model: 'second' },
+    },
+  },
+} as const
+
 export const rc302PresetList = {
   presets: [
     { id: 'standard', isDefault: true },
