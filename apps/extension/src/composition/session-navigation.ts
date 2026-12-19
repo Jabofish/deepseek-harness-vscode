@@ -63,11 +63,11 @@ export function createSessionNavigation(
   let observedKind: unknown
   let observedBackend: DshBackend | undefined
   let activityRefreshTimer: ReturnType<typeof setTimeout> | undefined
-  let activityDirty = false
+  let scopedIds = new Set<string>()
+  let readGeneration = 0
   const clearActivityRefresh = (): void => {
     if (activityRefreshTimer !== undefined) clearTimeout(activityRefreshTimer)
     activityRefreshTimer = undefined
-    activityDirty = false
   }
   /** Last title applied per session, so same-value re-emissions are no-ops. */
   const titleState = new Map<string, string>()
@@ -88,6 +88,9 @@ export function createSessionNavigation(
     }
   >()
   const clearLiveActivityState = (): void => {
+    clearActivityRefresh()
+    readGeneration++
+    scopedIds.clear()
     statusState.clear()
     jobActivityState.clear()
     pendingPermissions.clear()
@@ -98,6 +101,12 @@ export function createSessionNavigation(
     // Any full re-read supersedes a pending activity-only refresh.
     clearActivityRefresh()
     for (const listener of listeners) listener('directory')
+  }
+  // One fixed window bounds refresh latency even during a continuous stream.
+  const scheduleActivity = (sessionId?: string): void => {
+    if (listeners.size === 0 || activityRefreshTimer !== undefined) return
+    if (sessionId !== undefined && !scopedIds.has(sessionId)) return
+    activityRefreshTimer = setTimeout(invalidate, ACTIVITY_REFRESH_MS)
   }
   const connected = (): boolean => {
     if (observedKind !== undefined && observedKind !== 'connected') return false
@@ -146,8 +155,10 @@ export function createSessionNavigation(
     read: async (signal: AbortSignal): Promise<SessionDirectoryView> => {
       signal.throwIfAborted()
       requireConnected()
+      const generation = ++readGeneration
       const workspaces = await deps.listCurrentWorkspaces(signal)
       const page = await listScopedSessions(deps, {}, signal, workspaces)
+      if (generation === readGeneration) scopedIds = new Set(page.items.map(({ id }) => id))
       const activities = resolveSessionTreeActivity(page.items, {
         permissions: [...pendingPermissions.values()],
         questions: [...pendingQuestions.values()],
@@ -276,7 +287,7 @@ export function createSessionNavigation(
         const status = typeof event?.status === 'string' ? event.status : undefined
         if (sessionId !== undefined && status !== undefined && statusState.get(sessionId) !== status) {
           setBoundedEntry(statusState, sessionId, status, MAX_TRACKED_SESSION_STATE)
-          invalidate()
+          scheduleActivity(sessionId)
         }
         return
       }
@@ -285,7 +296,7 @@ export function createSessionNavigation(
         const running = typeof event?.running === 'boolean' ? event.running : undefined
         if (sessionId !== undefined && running !== undefined && jobActivityState.get(sessionId) !== running) {
           setBoundedEntry(jobActivityState, sessionId, running, MAX_TRACKED_SESSION_STATE)
-          invalidate()
+          scheduleActivity(sessionId)
         }
         return
       }
@@ -301,7 +312,7 @@ export function createSessionNavigation(
               if (oldest !== undefined) pendingPermissions.delete(oldest)
             }
             pendingPermissions.set(key, { id, sessionId })
-            invalidate()
+            scheduleActivity(sessionId)
           }
         }
         return
@@ -310,7 +321,7 @@ export function createSessionNavigation(
         const sessionId = typeof event?.sessionId === 'string' ? event.sessionId : undefined
         const requestId = typeof event?.requestId === 'string' ? event.requestId : undefined
         if (sessionId !== undefined && requestId !== undefined) {
-          if (pendingPermissions.delete(`${sessionId}:${requestId}`)) invalidate()
+          if (pendingPermissions.delete(`${sessionId}:${requestId}`)) scheduleActivity(sessionId)
         }
         return
       }
@@ -337,7 +348,7 @@ export function createSessionNavigation(
               ...(callId === undefined ? {} : { callId }),
               ...(intent === undefined ? {} : { intent }),
             })
-            invalidate()
+            scheduleActivity(sessionId)
           }
         }
         return
@@ -365,7 +376,7 @@ export function createSessionNavigation(
               pendingQuestions.delete(key)
               changed = true
             }
-          if (changed) invalidate()
+          if (changed) scheduleActivity(sessionId)
         }
         return
       }
@@ -412,19 +423,7 @@ export function createSessionNavigation(
         return
       }
       if (name === 'session.activity') {
-        if (listeners.size === 0) return
-        // Streaming emits an activity event per step, and a directory read is
-        // two backend RPCs. Coalesce a burst behind a trailing window so the
-        // tree's ordering stays eventual within a second instead of chaining
-        // back-to-back full re-reads for the whole stream.
-        activityDirty = true
-        if (activityRefreshTimer === undefined)
-          activityRefreshTimer = setTimeout(() => {
-            activityRefreshTimer = undefined
-            if (!activityDirty) return
-            activityDirty = false
-            invalidate()
-          }, ACTIVITY_REFRESH_MS)
+        scheduleActivity(typeof event?.sessionId === 'string' ? event.sessionId : undefined)
         return
       }
       // Title-carrying events only refresh the directory when the title actually

@@ -232,6 +232,32 @@ describe('shared Host session navigation', () => {
     await expect(navigation.archive('s1', signal)).rejects.toThrow('was archived')
   })
 
+  it('checks each catalog edge once per page and forgets ownership on the next read', async () => {
+    const { deps, signal } = fixture()
+    const root = (await deps.sessionUseCases.list({}, signal)).items[0]!
+    const chain = Array.from({ length: 256 }, (_, i): SessionSummary => ({
+      ...root,
+      id: String(i),
+      origin: 'subagent',
+      workspaceId: '',
+      cwd: '/other',
+      parentSessionId: i === 0 ? root.id : String(i - 1),
+    }))
+    const parents = new Map(chain.map((row) => [row.id, row.parentSessionId]))
+    const parentOf = vi.fn((id: string) => parents.get(id))
+    vi.mocked(deps.backendService.requireBackend).mockReturnValue({
+      subagents: { parentOf },
+    } as unknown as DshBackend)
+    const items = [...chain.reverse(), root]
+    vi.mocked(deps.sessionUseCases.list).mockResolvedValue({ items })
+    expect((await listScopedSessions(deps, {}, signal)).items).toEqual(items)
+    expect(parentOf).toHaveBeenCalledTimes(chain.length)
+    parents.delete('0')
+    parentOf.mockClear()
+    expect((await listScopedSessions(deps, {}, signal)).items).toEqual([root])
+    expect(parentOf).toHaveBeenCalledTimes(chain.length)
+  })
+
   it('requires catalog evidence for every inherited workspace link in the session directory', async () => {
     const { deps, signal } = fixture()
     const root = (await deps.sessionUseCases.list({}, signal)).items[0]!
@@ -254,6 +280,45 @@ describe('shared Host session navigation', () => {
       items: [root, child('foreign', root.id), child('nested', 'foreign'), child('mismatch', root.id)],
     })
     expect((await listScopedSessions(deps, {}, signal)).items).toEqual([root])
+  })
+
+  it('batches scoped activity and cancels trailing notifications on reset or disposal', async () => {
+    vi.useFakeTimers()
+    const { navigation, signal } = fixture()
+    const changed = vi.fn()
+    const sub = navigation.onDidChange(changed)
+    try {
+      await navigation.read(signal)
+      navigation.acceptEvent('session.status', { sessionId: 'foreign', status: 'running' })
+      vi.advanceTimersByTime(1000)
+      expect(changed).not.toHaveBeenCalled()
+      const sessionId = 's1'
+      navigation.acceptEvent('session.status', { sessionId, status: 'running' })
+      vi.advanceTimersByTime(900)
+      navigation.acceptEvent('session.jobs.activity', { sessionId, running: true })
+      navigation.acceptEvent('permission.requested', { request: { sessionId, id: 'p' } })
+      navigation.acceptEvent('permission.resolved', { sessionId, requestId: 'p' })
+      navigation.acceptEvent('question.requested', { question: { sessionId, id: 'q' } })
+      navigation.acceptEvent('question.resolved', { sessionId, questionId: 'q' })
+      navigation.acceptEvent('session.activity', { sessionId })
+      expect(changed).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(100)
+      expect(changed.mock.calls).toEqual([['directory']])
+      navigation.acceptEvent('session.status', { sessionId, status: 'idle' })
+      navigation.invalidate()
+      vi.advanceTimersByTime(1000)
+      expect(changed).toHaveBeenCalledTimes(2)
+      navigation.acceptEvent('session.jobs.activity', { sessionId, running: false })
+      navigation.acceptEvent('connection.lost')
+      vi.advanceTimersByTime(1000)
+      expect(changed).toHaveBeenCalledTimes(3)
+      navigation.acceptEvent('session.activity', {})
+      sub.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      sub.dispose()
+      vi.useRealTimers()
+    }
   })
 
   it('rolls up descendant subagent activity across worktrees, running jobs, and pending interactions', async () => {
@@ -316,7 +381,7 @@ describe('shared Host session navigation', () => {
     navigation.acceptEvent('session.status', { sessionId: 'sub-worktree', status: 'running' })
     navigation.acceptEvent('session.jobs.activity', { sessionId: 'sub-worktree', running: true })
     navigation.acceptEvent('session.jobs.activity', { sessionId: 'sub-worktree', running: true })
-    expect(changes).toEqual(['directory', 'directory'])
+    expect(changes).toEqual([])
 
     // Pending approval on a descendant subagent surfaces waiting state on the root row.
     navigation.acceptEvent('permission.requested', {

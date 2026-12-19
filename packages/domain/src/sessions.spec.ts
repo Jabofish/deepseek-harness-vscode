@@ -83,6 +83,38 @@ describe('resolveSessionTreeActivity', () => {
     })
   })
 
+  it('reuses resolved roots for a deep chain and repeated interaction lookups', () => {
+    let reads = 0
+    const chain = Array.from({ length: 1024 }, (_, i): SessionActivitySummary => ({
+      ...row(String(i)),
+      origin: 'subagent',
+      get parentSessionId(): string {
+        reads++
+        return String(i + 1)
+      },
+    }))
+    const activity = resolveSessionTreeActivity([...chain, row('1024')], {
+      permissions: chain.map(({ id }) => ({ sessionId: id })),
+      questions: chain.map(({ id }) => ({ sessionId: id })),
+    })
+    expect(activity.get('1024')?.waiting).toBe('approval')
+    expect(reads).toBeLessThanOrEqual(chain.length * 2)
+  })
+
+  it('keeps distinct stopping points for a cycle and its incoming chain', () => {
+    const activity = resolveSessionTreeActivity(
+      [
+        row('tail', { origin: 'subagent', parentSessionId: 'a', status: 'running' }),
+        row('a', { origin: 'subagent', parentSessionId: 'b' }),
+        row('b', { origin: 'subagent', parentSessionId: 'c' }),
+        row('c', { origin: 'subagent', parentSessionId: 'a' }),
+      ],
+      { permissions: [{ sessionId: 'tail' }], questions: [{ sessionId: 'b' }] },
+    )
+    expect(activity.get('c')).toMatchObject({ waiting: 'approval', activeDescendants: 1 })
+    expect(activity.get('a')?.waiting).toBe('answer')
+  })
+
   it('terminates cleanly when parentSessionId references form a cycle', () => {
     const sessions: readonly SessionActivitySummary[] = [
       row('a', { origin: 'subagent', parentSessionId: 'b', status: 'running' }),
