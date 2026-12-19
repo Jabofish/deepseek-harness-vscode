@@ -24,7 +24,11 @@ vi.mock(
   }),
 )
 
-import { createSessionScope, requireCatalogOwnedSession } from './session-scope.js'
+import {
+  createSessionScope,
+  requireCatalogOwnedSession,
+  type SessionOpenRetrySnapshot,
+} from './session-scope.js'
 import type { SessionOpenTimingRecord } from './session-open-timing.js'
 
 const workspace: WorkspaceSummary = { id: 'ws-1', name: 'project', path: '/project' } as WorkspaceSummary
@@ -68,6 +72,7 @@ function scopeWith(overrides: {
   readonly listWithArchiveState?: DshBackend['workspaces']['listWithArchiveState']
   readonly get?: ReturnType<typeof vi.fn>
   readonly open?: ReturnType<typeof vi.fn>
+  readonly events?: DshBackend['events']
   readonly interactionOwner?: string
   readonly questionOwner?: (id: string, identity?: QuestionRequestIdentity) => string | undefined
   readonly reportTiming?: (timing: SessionOpenTimingRecord) => void
@@ -99,6 +104,7 @@ function scopeWith(overrides: {
       sessionForQuestion: overrides.questionOwner ?? (() => overrides.interactionOwner),
     },
     subagents: {},
+    ...(overrides.events === undefined ? {} : { events: overrides.events }),
   }
   const scope = createSessionScope({
     backendService: { requireBackend: () => backend } as never,
@@ -196,6 +202,77 @@ describe('workspace snapshot on session open', () => {
     ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
     expect(legacyArchiveRead).toHaveBeenCalledTimes(1)
     expect(open).not.toHaveBeenCalled()
+  })
+
+  it('reuses one workspace and archive snapshot across explicit open retries', async () => {
+    const open = vi.fn(() => Promise.resolve({ id: 's1' }))
+    const listWithArchiveState = vi.fn(() =>
+      Promise.resolve({
+        items: [workspace],
+        archivedSessionIds: new Set<string>(),
+      }),
+    )
+    const { scope, listWorkspaces, legacyArchiveRead } = scopeWith({ open, listWithArchiveState })
+    const openRetry: SessionOpenRetrySnapshot = {}
+    const signal = new AbortController().signal
+
+    await scope.requireCurrentWorkspaceSession('s1', signal, { refresh: 'open', openRetry })
+    await scope.requireCurrentWorkspaceSession('s1', signal, { refresh: 'open', openRetry })
+
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(listWithArchiveState).toHaveBeenCalledTimes(1)
+    expect(listWorkspaces).not.toHaveBeenCalled()
+    expect(legacyArchiveRead).not.toHaveBeenCalled()
+  })
+
+  it('re-discovers after directory invalidation even with the same open snapshot', async () => {
+    const open = vi.fn(() => Promise.resolve({ id: 's1' }))
+    const listWithArchiveState = vi.fn(() =>
+      Promise.resolve({ items: [workspace], archivedSessionIds: new Set<string>() }),
+    )
+    const { scope } = scopeWith({ open, listWithArchiveState })
+    const openRetry: SessionOpenRetrySnapshot = {}
+    const signal = new AbortController().signal
+
+    await scope.requireCurrentWorkspaceSession('s1', signal, { refresh: 'open', openRetry })
+    scope.invalidateCurrentWorkspaceSessionDetails()
+    await scope.requireCurrentWorkspaceSession('s1', signal, { refresh: 'open', openRetry })
+
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(listWithArchiveState).toHaveBeenCalledTimes(2)
+  })
+
+  it('accepts a deferred follow only when the backend can refresh it', async () => {
+    const refreshSession = vi.fn(() => Promise.resolve())
+    const signal = new AbortController().signal
+    const withRefreshOpen = vi.fn((_sessionId: string, _signal?: AbortSignal, _options?: unknown) =>
+      Promise.resolve({ id: 's1' }),
+    )
+    const deferred = scopeWith({
+      archivedSessionIds: [],
+      open: withRefreshOpen,
+      events: { refreshSession } as never,
+    })
+    const openRetry: SessionOpenRetrySnapshot = {}
+    await deferred.scope.requireCurrentWorkspaceSession('s1', signal, {
+      refresh: 'open',
+      deferFollow: true,
+      openRetry,
+    })
+    expect(withRefreshOpen.mock.calls[0]?.[2]).toEqual({ deferFollow: true })
+    expect(openRetry.follow?.deferred).toBe(true)
+    const immediateOpen = vi.fn((_sessionId: string, _signal?: AbortSignal, _options?: unknown) =>
+      Promise.resolve({ id: 's1' }),
+    )
+    const immediate = scopeWith({ archivedSessionIds: [], open: immediateOpen })
+    const immediateRetry: SessionOpenRetrySnapshot = {}
+    await immediate.scope.requireCurrentWorkspaceSession('s1', signal, {
+      refresh: 'open',
+      deferFollow: true,
+      openRetry: immediateRetry,
+    })
+    expect(immediateOpen.mock.calls[0]?.[2]).toBeUndefined()
+    expect(immediateRetry.follow?.deferred).toBe(false)
   })
 })
 

@@ -13,6 +13,7 @@ import {
   type SessionHistoryPage,
   type SessionHistoryQueryOptions,
   type SessionListQuery,
+  type SessionOpenOptions,
   type SessionPage,
   type SessionProjectionValues,
   type SessionRepository,
@@ -399,20 +400,22 @@ export class Rc6SessionRepository implements SessionRepository {
     }
   }
 
-  public async open(sessionId: string, signal?: AbortSignal): Promise<SessionDetail> {
-    // Start the live follow after the passive read on hosts that support it.
-    // Both opening snapshots otherwise compete to restore the same cold log.
+  public async open(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: SessionOpenOptions,
+  ): Promise<SessionDetail> {
+    // Read history before starting the live follow: both opening snapshots
+    // otherwise compete to restore the same cold log, and an early follow
+    // replay would fill the caller's pending history mailbox.
     const timing = createReadTimingSink(this.onReadTiming)
-    const detail =
-      this.transport.sessionPassiveReads === true && this.onSessionOpen !== undefined
-        ? await this.readDetail(sessionId, signal, timing)
-        : await this.get(sessionId, signal, timing)
+    const detail = await this.readDetail(sessionId, signal, timing)
     signal?.throwIfAborted()
     // Re-baseline after the authoritative history read. This ensures a
     // process-local alpha13 assistant snapshot cannot predate the durable cut
     // returned by session.open, while still restoring transient chunks that
     // were produced during the read.
-    if (this.onSessionOpen !== undefined) {
+    if (this.onSessionOpen !== undefined && options?.deferFollow !== true) {
       const rebaselineStartedAt = timingMark()
       try {
         await this.onSessionOpen(sessionId)

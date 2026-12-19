@@ -48,6 +48,14 @@ const history: readonly HistoryFact[] = [
 ]
 
 describe('session model selection readback', () => {
+  it('reports an explicit open as current even when the follow stream is deferred', async () => {
+    const detail = await repository(history, {
+      next: { provider: 'pending', model: 'pending-model' },
+      lastUsed: oldSelection,
+    }).open('s1', undefined, { deferFollow: true })
+    expect(detail.formatStatus).toBe('current')
+  })
+
   it.each([undefined, 'low'])(
     'keeps pending projection intent with effort %s over past request use',
     async (effort) => {

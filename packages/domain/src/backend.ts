@@ -85,10 +85,11 @@ export interface SessionRepository {
   list(query?: SessionListQuery, signal?: AbortSignal): Promise<SessionPage>
   get(sessionId: string, signal?: AbortSignal): Promise<SessionDetail>
   /**
-   * Optional session-open hook. Version adapters may use it to re-baseline a
-   * process-local follow stream after the authoritative history read.
+   * Optional explicit open: read the authoritative history directly without
+   * starting a follow stream first, then start or re-baseline it unless
+   * `deferFollow` asks the caller to do so after installing the detail.
    */
-  open?(sessionId: string, signal?: AbortSignal): Promise<SessionDetail>
+  open?(sessionId: string, signal?: AbortSignal, options?: SessionOpenOptions): Promise<SessionDetail>
   history(
     sessionId: string,
     beforeSequence?: number,
@@ -117,6 +118,16 @@ export interface SessionRepository {
   readonly sessionForQueuedInput?: (this: SessionRepository, inputId: string) => string | undefined
   cancel(sessionId: string, signal?: AbortSignal): Promise<void>
   setConfiguration(sessionId: string, configuration: AgentConfiguration, signal?: AbortSignal): Promise<void>
+}
+
+export interface SessionOpenOptions {
+  /**
+   * Return the authoritative history before starting or re-baselining the live
+   * follow stream. The caller must refresh the follow stream after installing
+   * the returned detail, so a follow replay cannot fill the pending history
+   * mailbox while the open read is still in flight.
+   */
+  readonly deferFollow?: boolean
 }
 
 export interface WorkspaceRepository {

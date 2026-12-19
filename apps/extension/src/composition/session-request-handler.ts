@@ -1,10 +1,10 @@
 import * as vscode from 'vscode'
-import { AppError, type SessionDetail, type SessionSummary } from '@dsh-vscode/domain'
+import { AppError, type DshBackend, type SessionDetail, type SessionSummary } from '@dsh-vscode/domain'
 import type { WebviewRequest } from '@dsh-vscode/webview-protocol'
 import { publicList } from './public-projection.js'
 import { listScopedSessions } from './session-directory.js'
 import { pathExists } from './runtime.js'
-import { requireCatalogOwnedSession } from './session-scope.js'
+import { requireCatalogOwnedSession, type SessionOpenRetrySnapshot } from './session-scope.js'
 import type { RequestGatewayDependencies } from './request-gateway-dependencies.js'
 import type { TranscriptWindowService } from '../view/transcript-window.js'
 import { unsupportedRequest } from './request-routing.js'
@@ -122,11 +122,18 @@ export function createSessionRequestHandler(
       try {
         assertOpenCurrent(sessionId)
         const generation = deps.transcript.begin(sessionId)
+        const openRetry: SessionOpenRetrySnapshot = {}
+        const readOpen = (): Promise<SessionDetail> =>
+          requireCurrentWorkspaceSession(sessionId, signal, {
+            refresh: 'open',
+            deferFollow: true,
+            openRetry,
+          })
         try {
           const scopeReadStartedAt = timingNow()
           let detail: SessionDetail
           try {
-            detail = await requireCurrentWorkspaceSession(sessionId, signal, { refresh: 'open' })
+            detail = await readOpen()
           } finally {
             reportOpenTiming({
               phase: 'session-open.scope-read',
@@ -143,7 +150,7 @@ export function createSessionRequestHandler(
               deps.transcript.restart(generation)
               const retryReadStartedAt = timingNow()
               try {
-                detail = await requireCurrentWorkspaceSession(sessionId, signal, { refresh: 'open' })
+                detail = await readOpen()
               } finally {
                 reportOpenTiming({
                   phase: 'session-open.scope-read',
@@ -162,13 +169,53 @@ export function createSessionRequestHandler(
             })
           }
           const installStartedAt = timingNow()
-          const transcript = deps.transcript.install(detail, generation)
+          const transcript = deps.transcript.install(detail, generation, { refreshFollow: false })
           reportOpenTiming({
             phase: 'session-open.transcript-install',
             durationMs: elapsedTimingMs(installStartedAt),
             count: transcript.nodes.length,
             requestType: 'session.open',
           })
+          // The history read deferred the follow baseline so a replay could
+          // not fill the pending mailbox while it was in flight. Start or
+          // re-baseline the live stream only after the window owns the cut.
+          const follow = openRetry.follow
+          let currentBackend: DshBackend | undefined
+          try {
+            currentBackend = backendService.requireBackend()
+          } catch {
+            currentBackend = undefined
+          }
+          const events =
+            follow === undefined
+              ? currentBackend?.events
+              : follow.deferred && currentBackend === follow.backend
+                ? follow.backend.events
+                : undefined
+          const selectionCurrent = (): boolean => {
+            if (signal.aborted) return false
+            try {
+              assertOpenCurrent(sessionId)
+              return true
+            } catch {
+              return false
+            }
+          }
+          if (events?.refreshSession !== undefined && selectionCurrent()) {
+            const rebaselineStartedAt = timingNow()
+            try {
+              await events.refreshSession(sessionId)
+            } catch {
+              // The authoritative window is already installed; a failed
+              // follow re-baseline is recovered by stream/connection lifecycle.
+            } finally {
+              reportOpenTiming({
+                phase: 'session-open.rebaseline',
+                durationMs: elapsedTimingMs(rebaselineStartedAt),
+                requestType: 'session.open',
+              })
+            }
+          }
           return publicValue(
             withSessionWorkspaceScope({
               ...detail,

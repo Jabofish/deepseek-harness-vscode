@@ -73,4 +73,23 @@ describe('Rc6SessionRepository session.open timing', () => {
 
     await expect(repository.open('session-1')).resolves.toMatchObject({ id: 'session-1' })
   })
+
+  it('omits the re-baseline timing when the caller defers the follow stream', async () => {
+    const timings: SessionHistoryTiming[] = []
+    const onSessionOpen = vi.fn()
+    const repository = new Rc6SessionRepository(historyTransport(false), undefined, undefined, {
+      onSessionOpen,
+      onReadTiming: (timing) => timings.push(timing),
+    })
+
+    await expect(repository.open('session-1', undefined, { deferFollow: true })).resolves.toMatchObject({
+      id: 'session-1',
+    })
+    expect(onSessionOpen).not.toHaveBeenCalled()
+    expect(timings.map((timing) => timing.phase)).toEqual([
+      'session-open.history-rpc',
+      'session-open.history-decode',
+      'session-open.history-compact',
+    ])
+  })
 })

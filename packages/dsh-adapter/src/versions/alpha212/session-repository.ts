@@ -1,4 +1,9 @@
-import { AppError, type SessionDetail, type SessionSummary } from '@dsh-vscode/domain'
+import {
+  AppError,
+  type SessionDetail,
+  type SessionOpenOptions,
+  type SessionSummary,
+} from '@dsh-vscode/domain'
 
 import { recordOrUndefined } from '../../repositories/shared/guards.js'
 import { requiredRecord, requiredSessionId } from '../../repositories/session/responses.js'
@@ -15,6 +20,16 @@ export class Alpha212SessionRepository extends Rc172SessionRepository {
   ): Promise<SessionDetail> {
     // A successfully decoded V4 history is authoritative after an explicit open.
     return { ...(await super.get(sessionId, signal, timing)), formatStatus: 'current' }
+  }
+
+  public override async open(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: SessionOpenOptions,
+  ): Promise<SessionDetail> {
+    // Explicit open reads history directly instead of going through get(), so
+    // apply the same authoritative migration status here.
+    return { ...(await super.open(sessionId, signal, options)), formatStatus: 'current' }
   }
 
   protected override mapSessionSummary(value: unknown): SessionSummary {

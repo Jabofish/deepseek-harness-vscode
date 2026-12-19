@@ -3,19 +3,61 @@ import { describe, expect, it, vi } from 'vitest'
 import type { DshTransport } from '../src/contracts.js'
 import { Rc6SessionRepository } from '../src/repositories/session-repository.js'
 
-describe('Rc6SessionRepository passive session open', () => {
-  it.each([false, true])('starts live follow only after history is ready (aborted %s)', async (aborted) => {
-    let completeHistory!: () => void
-    const historyReady = new Promise<void>((resolve) => {
-      completeHistory = resolve
-    })
+describe('Rc6SessionRepository session open follow ordering', () => {
+  it.each([
+    { passive: false, aborted: false },
+    { passive: true, aborted: false },
+    { passive: false, aborted: true },
+    { passive: true, aborted: true },
+  ])(
+    'starts live follow only after history is ready (passive $passive, aborted $aborted)',
+    async ({ passive, aborted }) => {
+      let completeHistory!: () => void
+      const historyReady = new Promise<void>((resolve) => {
+        completeHistory = resolve
+      })
+      const transport: DshTransport = {
+        sessionPassiveReads: passive,
+        request: async <TResponse>(method: string) => {
+          expect(method).toBe('session.history')
+          await historyReady
+          return { result: { ok: true, value: { events: [], hasMore: false } } } as TResponse
+        },
+        remoteRequest: () => Promise.reject(new Error('unexpected Remote request')),
+        openEventStream: async function* () {},
+        close: () => Promise.resolve(),
+      }
+      const onSessionAccess = vi.fn()
+      const onSessionOpen = vi.fn()
+      const repository = new Rc6SessionRepository(transport, undefined, undefined, {
+        onSessionAccess,
+        onSessionOpen,
+      })
+      const controller = new AbortController()
+
+      const detail = repository.open('session-1', controller.signal)
+      expect(onSessionAccess).not.toHaveBeenCalled()
+      expect(onSessionOpen).not.toHaveBeenCalled()
+      if (aborted) controller.abort()
+      completeHistory()
+
+      if (aborted) {
+        await expect(detail).rejects.toMatchObject({ name: 'AbortError' })
+        expect(onSessionOpen).not.toHaveBeenCalled()
+      } else {
+        await expect(detail).resolves.toMatchObject({ id: 'session-1' })
+        expect(onSessionAccess).not.toHaveBeenCalled()
+        expect(onSessionOpen).toHaveBeenCalledExactlyOnceWith('session-1')
+      }
+    },
+  )
+
+  it('returns history without touching the follow stream when follow is deferred', async () => {
     const transport: DshTransport = {
-      sessionPassiveReads: true,
-      request: async <TResponse>(method: string) => {
-        expect(method).toBe('session.history')
-        await historyReady
-        return { result: { ok: true, value: { events: [], hasMore: false } } } as TResponse
-      },
+      request: <TResponse>() =>
+        Promise.resolve({
+          result: { ok: true, value: { events: [], hasMore: false } },
+        } as TResponse),
       remoteRequest: () => Promise.reject(new Error('unexpected Remote request')),
       openEventStream: async function* () {},
       close: () => Promise.resolve(),
@@ -26,21 +68,12 @@ describe('Rc6SessionRepository passive session open', () => {
       onSessionAccess,
       onSessionOpen,
     })
-    const controller = new AbortController()
 
-    const detail = repository.open('session-1', controller.signal)
+    await expect(repository.open('session-1', undefined, { deferFollow: true })).resolves.toMatchObject({
+      id: 'session-1',
+    })
     expect(onSessionAccess).not.toHaveBeenCalled()
     expect(onSessionOpen).not.toHaveBeenCalled()
-    if (aborted) controller.abort()
-    completeHistory()
-
-    if (aborted) {
-      await expect(detail).rejects.toMatchObject({ name: 'AbortError' })
-      expect(onSessionOpen).not.toHaveBeenCalled()
-    } else {
-      await expect(detail).resolves.toMatchObject({ id: 'session-1' })
-      expect(onSessionOpen).toHaveBeenCalledExactlyOnceWith('session-1')
-    }
   })
 })
 

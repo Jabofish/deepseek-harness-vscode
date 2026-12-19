@@ -50,7 +50,7 @@ export interface Rc6SessionRepositoryOptions {
   readonly selectAgentPreset?: (sessionId: string, presetId: string, signal?: AbortSignal) => Promise<void>
   /** Version adapters may attach a logical per-session event stream lazily. */
   readonly onSessionAccess?: (sessionId: string) => void
-  /** Version adapters may re-baseline a process-local stream on session.open. */
+  /** Version adapters may re-baseline a process-local stream on explicit open unless deferred. */
   readonly onSessionOpen?: (sessionId: string) => void | Promise<void>
   /** Advisory per-phase timings for an explicit session.open read, never other reads. */
   readonly onReadTiming?: SessionHistoryTimingReporter
