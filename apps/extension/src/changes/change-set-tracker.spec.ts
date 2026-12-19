@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, type Mock } from 'vitest'
+import { AppError } from '@dsh-vscode/domain'
 import type {
   AsyncEventSource,
   BackendEvent,
@@ -7,6 +8,7 @@ import type {
   FeatureEventIdentity,
   SessionHistoryEvent,
   SessionHistoryPage,
+  SessionHistoryQueryOptions,
   ToolCallView,
   WorkspaceChangeSource,
 } from '@dsh-vscode/domain'
@@ -419,6 +421,386 @@ it('reports unavailable authoritative changes instead of a successful empty refr
 })
 
 describe('Changes history refresh', () => {
+  function pagedFixture(
+    total: number,
+    options: { sparse?: boolean; heavy?: boolean; capped?: boolean; interval?: number } = {},
+  ): {
+    tracker: ChangeSetTracker
+    live: DshBackend
+    history: Mock<
+      (
+        sessionId: string,
+        before: number | undefined,
+        signal?: AbortSignal,
+        query?: SessionHistoryQueryOptions,
+      ) => Promise<SessionHistoryPage>
+    >
+    summary: Mock<WorkspaceChangeSource['summary']>
+    get: Mock
+    refresh: (signal?: AbortSignal) => Promise<boolean>
+    sizes: () => number[]
+    append: () => void
+  } {
+    let head = total
+    const factor = options.sparse === true ? 2 : 1
+    const largeDiff = 'x'.repeat(20_000)
+    const heavyTool = diffTool('completed', 'result', {
+      presentation: {
+        phase: 'result',
+        card: 'diff',
+        title: 'Edit file',
+        diffs: [{ path: 'src/main.ts', oldText: largeDiff, newText: largeDiff }],
+      },
+    })
+    const history = vi.fn(
+      (
+        _sessionId: string,
+        before: number | undefined,
+        _signal?: AbortSignal,
+        query?: SessionHistoryQueryOptions,
+      ): Promise<SessionHistoryPage> => {
+        const requested = query?.pageSize ?? 50
+        const size = options.capped === true ? Math.min(requested, 50) : requested
+        const end = before === undefined ? head : Math.ceil(before / factor) - 1
+        const start = Math.max(1, end - size + 1)
+        const events: SessionHistoryEvent[] = []
+        for (let ordinal = start; ordinal <= end; ordinal += 1) {
+          const sequence = ordinal * factor
+          events.push({
+            sequence,
+            time: '2026-12-07T00:00:00.000Z',
+            event:
+              options.heavy === true
+                ? { type: 'tool.updated', sessionId: 'session-1', tool: heavyTool }
+                : ordinal % (options.interval ?? 17) === 0
+                  ? {
+                      type: 'unknown',
+                      name: 'workspace/changes',
+                      sessionId: 'session-1',
+                      sequence,
+                      payload: {},
+                    }
+                  : {
+                      type: 'message.completed',
+                      sessionId: 'session-1',
+                      messageId: String(ordinal),
+                      markdown: 'ok',
+                    },
+          })
+        }
+        return Promise.resolve({
+          events,
+          hasMore: start > 1,
+          beforeSequence: start * factor,
+          coveredSequenceRanges:
+            factor === 1
+              ? [{ from: start, to: end }]
+              : events.map(({ sequence }) => ({ from: sequence, to: sequence })),
+        } satisfies SessionHistoryPage)
+      },
+    )
+    const summary = vi.fn<WorkspaceChangeSource['summary']>((_sessionId, sequence) =>
+      Promise.resolve({
+        turn: sequence,
+        total: 1,
+        files: [{ path: `file-${sequence}`, additions: 1, deletions: 0, diffAvailable: true }],
+      }),
+    )
+    const get = vi.fn((): Promise<{ cwd: undefined }> => Promise.resolve({ cwd: undefined }))
+    const live = {
+      ...backend(eventSource(), 1),
+      sessions: { get, history },
+      workspaceChanges: { summary },
+    } as unknown as DshBackend
+    const tracker = new ChangeSetTracker()
+    tracker.attach(live, () => 'workspace-1')
+    const refresh = (signal?: AbortSignal): Promise<boolean> =>
+      tracker.refreshAuthoritative(live, 'session-1', 'workspace-1', signal, {})
+    const sizes = (): number[] => history.mock.calls.map((call) => call[3]?.pageSize ?? 50)
+    return {
+      tracker,
+      live,
+      history,
+      summary,
+      get,
+      refresh,
+      sizes,
+      append: (): void => {
+        head += 1
+      },
+    }
+  }
+
+  it.each([false, true])('preserves standard window order with changes, sparse=%s', async (sparse) => {
+    const total = 1257
+    const { tracker, live, history, summary, get, refresh, sizes } = pagedFixture(total, { sparse })
+    const expected: number[] = []
+    for (let end = total; end > 0; end -= 50) {
+      for (let ordinal = Math.max(1, end - 49); ordinal <= end; ordinal += 1) {
+        if (ordinal % 17 === 0) expected.push(ordinal * (sparse ? 2 : 1))
+      }
+    }
+    try {
+      await expect(refresh()).resolves.toBe(true)
+      expect(sizes().every((size) => size === 50)).toBe(true)
+      expect(history).toHaveBeenCalledTimes(26)
+      expect(summary.mock.calls.map((call) => call[1])).toEqual(expected)
+      expect((await tracker.list()).map((change) => change.relativePath).sort()).toEqual(
+        expected.map((sequence) => `file-${sequence}`).sort(),
+      )
+
+      history.mockClear()
+      summary.mockClear()
+      await expect(refresh()).resolves.toBe(true)
+      expect(sizes()).toEqual([50])
+      expect(summary).not.toHaveBeenCalled()
+
+      history.mockClear()
+      await expect(tracker.refreshAuthoritative(live, 'session-1', 'workspace-1')).resolves.toBe(true)
+      expect(get).toHaveBeenCalledTimes(1)
+      expect(summary.mock.calls.map((call) => call[1])).toEqual(expected)
+    } finally {
+      tracker.dispose()
+    }
+  })
+
+  it('rechecks the original window when an enlarged page contains changes', async () => {
+    const { tracker, history, summary, refresh, sizes } = pagedFixture(1257, { interval: 1100 })
+    try {
+      await expect(refresh()).resolves.toBe(true)
+      expect(sizes().slice(0, 5)).toEqual([50, 50, 100, 50, 50])
+      expect(history.mock.calls[2]![1]).toBe(history.mock.calls[3]![1])
+      expect(
+        sizes()
+          .slice(3)
+          .every((size) => size === 50),
+      ).toBe(true)
+      expect(summary.mock.calls.map((call) => call[1])).toEqual([1100])
+    } finally {
+      tracker.dispose()
+    }
+  })
+
+  it.each([false, true])('sizes message-aligned pages with surrounding events, dense=%s', async (dense) => {
+    const { tracker, history, summary, refresh, sizes } = pagedFixture(0, { interval: 0 })
+    const records: SessionHistoryEvent[] = []
+    const markdown = 'x'.repeat(dense ? 110_000 : 240)
+    const push = (event: BackendEvent): void => {
+      records.push({ sequence: records.length + 1, time: '2026-12-07T00:00:00.000Z', event })
+    }
+    for (let turn = 1; turn <= 1200; turn += 1) {
+      push({ type: 'turn.started', sessionId: 'session-1', turn })
+      push({ type: 'message.user', sessionId: 'session-1', messageId: `u-${turn}`, markdown: 'task' })
+      push({ type: 'step.started', sessionId: 'session-1', turn, step: 1 })
+      push({ type: 'session.configuration', sessionId: 'session-1', patch: {} })
+      push({ type: 'message.completed', sessionId: 'session-1', messageId: `a-${turn}`, markdown })
+      push({ type: 'step.ended', sessionId: 'session-1', turn, step: 1 })
+      push({ type: 'turn.ended', sessionId: 'session-1', turn, reason: 'completed' })
+    }
+    history.mockImplementation((_id, before, _signal, query) => {
+      const end = before === undefined ? records.length : before - 1
+      const limit = query?.pageSize ?? 50
+      let count = 0
+      let start = 0
+      for (let index = end - 1; index >= 0; index -= 1) {
+        const event = records[index]!.event
+        if (event.type === 'message.user' || event.type === 'message.completed') count += 1
+        if (count === limit) {
+          start = index
+          break
+        }
+      }
+      return Promise.resolve({
+        events: records.slice(start, end),
+        hasMore: start > 0,
+        beforeSequence: start + 1,
+        coveredSequenceRanges: [{ from: start + 1, to: end }],
+      })
+    })
+    try {
+      await expect(refresh()).resolves.toBe(true)
+      if (dense) {
+        expect(sizes()).toEqual(Array.from({ length: 49 }, () => 50))
+      } else {
+        expect(sizes().slice(0, 6)).toEqual([50, 50, 100, 200, 400, 500])
+        expect(history.mock.calls.length).toBeLessThan(10)
+      }
+      expect(summary).not.toHaveBeenCalled()
+    } finally {
+      tracker.dispose()
+    }
+  })
+
+  it('keeps standard pages for large nested tool diffs', async () => {
+    const { tracker, refresh, sizes } = pagedFixture(650, { heavy: true })
+    try {
+      await expect(refresh()).resolves.toBe(true)
+      expect(sizes()).toEqual(Array.from({ length: 13 }, () => 50))
+    } finally {
+      tracker.dispose()
+    }
+  })
+
+  it('stops growing when an older host caps the requested window', async () => {
+    const { tracker, refresh, sizes } = pagedFixture(650, { capped: true, interval: 0 })
+    try {
+      await expect(refresh()).resolves.toBe(true)
+      expect(sizes()).toEqual([50, 50, 100, ...Array.from({ length: 11 }, () => 50)])
+    } finally {
+      tracker.dispose()
+    }
+  })
+
+  it.each(['rejected', 'shortened'])(
+    'recovers the oldest announcement when the last enlarged window is %s',
+    async (failure) => {
+      const { tracker, history, summary, refresh, sizes } = pagedFixture(5000, { interval: 0 })
+      const normal = history.getMockImplementation()!
+      history.mockImplementation(async (...args) => {
+        if (args[1] === 201 && args[3]?.pageSize === 200) {
+          if (failure === 'shortened') return normal(args[0], args[1], args[2], { ...args[3], pageSize: 199 })
+          throw new AppError({ code: 'CONTEXT_LIMIT', message: 'Window too large', retryable: false })
+        }
+        const page = await normal(...args)
+        return {
+          ...page,
+          events: page.events.map((row): SessionHistoryEvent =>
+            row.sequence === 1
+              ? {
+                  ...row,
+                  event: { type: 'unknown', name: 'workspace/changes', sessionId: 'session-1', payload: {} },
+                }
+              : row,
+          ),
+        }
+      })
+      try {
+        await expect(refresh()).resolves.toBe(true)
+        expect(summary.mock.calls.map((call) => call[1])).toEqual([1])
+        expect(sizes().slice(-5)).toEqual([200, 50, 50, 50, 50])
+      } finally {
+        tracker.dispose()
+      }
+    },
+  )
+
+  it('falls back once at the same cursor for a rejected enlarged window', async () => {
+    const { tracker, history, refresh, sizes } = pagedFixture(650, { interval: 0 })
+    const normal = history.getMockImplementation()!
+    history.mockImplementation((...args) => {
+      if ((args[3]?.pageSize ?? 50) > 50)
+        return Promise.reject(
+          new AppError({ code: 'INVALID_CONFIGURATION', message: 'Unsupported page size', retryable: false }),
+        )
+      return normal(...args)
+    })
+    try {
+      await expect(refresh()).resolves.toBe(true)
+      expect(sizes()).toEqual([50, 50, 100, ...Array.from({ length: 11 }, () => 50)])
+      expect(history.mock.calls[2]![1]).toBe(history.mock.calls[3]![1])
+    } finally {
+      tracker.dispose()
+    }
+  })
+
+  it('does not retry an enlarged page after cancellation or permission denial', async () => {
+    for (const cancelled of [false, true]) {
+      const { tracker, history, refresh, sizes } = pagedFixture(650, { interval: 0 })
+      const control = new AbortController()
+      const normal = history.getMockImplementation()!
+      history.mockImplementation((...args) => {
+        if ((args[3]?.pageSize ?? 50) > 50) {
+          if (cancelled) control.abort()
+          return Promise.reject(
+            new AppError({ code: 'PERMISSION_DENIED', message: 'Denied', retryable: false }),
+          )
+        }
+        return normal(...args)
+      })
+      try {
+        await expect(refresh(control.signal)).rejects.toMatchObject({
+          code: cancelled ? 'REQUEST_CANCELLED' : 'PERMISSION_DENIED',
+        })
+        expect(sizes()).toEqual([50, 50, 100])
+      } finally {
+        tracker.dispose()
+      }
+    }
+  })
+
+  it('keeps the original total history budget for large light histories', async () => {
+    const { tracker, history, summary, refresh, sizes } = pagedFixture(6001, { interval: 0 })
+    try {
+      await expect(refresh()).resolves.toBe(true)
+      expect(sizes().reduce((sum, size) => sum + size, 0)).toBe(5000)
+      expect(history.mock.calls.length).toBeLessThanOrEqual(100)
+      expect(summary.mock.calls.every((call) => call[1] > 1001)).toBe(true)
+      history.mockClear()
+      summary.mockClear()
+      await expect(refresh()).resolves.toBe(true)
+      expect(sizes()).toEqual([50])
+      expect(summary).not.toHaveBeenCalled()
+    } finally {
+      tracker.dispose()
+    }
+  })
+
+  it('reuses a truncated projection until the durable head changes', async () => {
+    const { tracker, history, summary, refresh, sizes, append } = pagedFixture(1200, { interval: 2 })
+    try {
+      await expect(refresh()).resolves.toBe(true)
+      expect(summary).toHaveBeenCalledTimes(600)
+      const rows = await tracker.list()
+      expect(rows).toHaveLength(200)
+      history.mockClear()
+      summary.mockClear()
+      await expect(refresh()).resolves.toBe(true)
+      expect(sizes()).toEqual([50])
+      expect(summary).not.toHaveBeenCalled()
+      expect(await tracker.list()).toEqual(rows)
+      history.mockClear()
+      append()
+      await expect(refresh()).resolves.toBe(true)
+      expect(history.mock.calls.length).toBeGreaterThan(1)
+      expect(summary).toHaveBeenCalled()
+    } finally {
+      tracker.dispose()
+    }
+  })
+
+  it('does not cache a scan invalidated by another session while awaiting a summary', async () => {
+    const { tracker, live, history, summary, refresh } = pagedFixture(1200, { interval: 2 })
+    const normal = summary.getMockImplementation()!
+    let release!: () => void
+    let notify!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const entered = new Promise<void>((resolve) => {
+      notify = resolve
+    })
+    summary.mockImplementationOnce(async (...args) => {
+      notify()
+      await gate
+      return normal(...args)
+    })
+    try {
+      const pending = refresh()
+      await entered
+      await expect(
+        tracker.refreshAuthoritative(live, 'session-2', 'workspace-2', undefined, {}),
+      ).resolves.toBe(true)
+      release()
+      await expect(pending).resolves.toBe(true)
+      history.mockClear()
+      await expect(refresh()).resolves.toBe(true)
+      expect(history.mock.calls.length).toBeGreaterThan(1)
+    } finally {
+      release()
+      tracker.dispose()
+    }
+  })
+
   function fixture(initialHead = 2): {
     live: DshBackend
     tracker: ChangeSetTracker
