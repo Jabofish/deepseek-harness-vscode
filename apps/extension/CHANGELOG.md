@@ -6,6 +6,9 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 ## Unreleased
 
+- Added exact DSH `0.3.0-rc.3` and `0.3.0-rc.4` support. Guided installation now defaults to `0.3.0-rc.4`.
+- 新增 DSH `0.3.0-rc.3` 和 `0.3.0-rc.4` 精确适配，引导安装默认使用 `0.3.0-rc.4`。
+
 ## 0.5.1
 
 ### Changes

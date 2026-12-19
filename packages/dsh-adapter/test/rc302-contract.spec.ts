@@ -1,13 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { BackendEvent } from '@dsh-vscode/domain'
-import { Rc301VersionAdapter } from '../src/versions/rc301/adapter.js'
+import { Rc303VersionAdapter } from '../src/versions/rc303/adapter.js'
+import { Rc304VersionAdapter } from '../src/versions/rc304/adapter.js'
 import { Rc302VersionAdapter } from '../src/versions/rc302/adapter.js'
 import {
   alpha301BlockingApprovalRememberFrame,
   alpha301RewindSnapshot,
   alpha301SessionList,
 } from './fixtures/alpha301-contract.js'
-import { rc302PresetList } from './fixtures/rc302-contract.js'
+import { blockingTimeout, rc302PresetList } from './fixtures/rc302-contract.js'
 import {
   bodyText,
   candidate,
@@ -19,6 +20,7 @@ import {
 import { FakeWebSocket } from './support/fake-web-socket.js'
 
 class Rc302TestSocket extends FakeWebSocket {
+  protected readonly timeout: typeof blockingTimeout | undefined = undefined
   public constructor(...args: ConstructorParameters<typeof FakeWebSocket>) {
     super(...args)
     queueMicrotask(() => this.open())
@@ -61,17 +63,34 @@ class Rc302TestSocket extends FakeWebSocket {
             event: 'user-questions/request',
             eventId: 'q-rc302-remember',
             agentId: 'rewind-fixture',
-            request: { questions: alpha301BlockingApprovalRememberFrame.questions },
+            request: {
+              questions: alpha301BlockingApprovalRememberFrame.questions,
+              ...(this.timeout && { timeout: this.timeout }),
+            },
           },
         })
+        if (this.timeout)
+          this.message({
+            type: 'item',
+            streamId: frame.streamId,
+            value: { type: 'cancel', eventId: 'q-rc302-remember' },
+          })
       })
     }
   }
 }
 
-describe('0.3.0-rc.2 exact contract (rc302)', () => {
-  it('admits only 0.3.0-rc.2, rejects adjacent releases, and inherits rc301 presets, V4 rewind, and remember approvals', async () => {
-    const adapter = new Rc302VersionAdapter({
+class DeadlineSocket extends Rc302TestSocket {
+  protected override readonly timeout = blockingTimeout
+}
+
+describe.each([
+  [Rc302VersionAdapter, '0.3.0-rc.2', 'rc302'],
+  [Rc303VersionAdapter, '0.3.0-rc.3', 'rc303'],
+  [Rc304VersionAdapter, '0.3.0-rc.4', 'rc304'],
+] as const)('%s exact contract', (Adapter, version, protocol) => {
+  it('inherits rc301 presets, V4 rewind, and remember approvals', async () => {
+    const adapter = new Adapter({
       ...transportOptions((_input, init) => {
         const request = JSON.parse(bodyText(init)) as { method: string }
         if (request.method === 'session/list')
@@ -82,21 +101,17 @@ describe('0.3.0-rc.2 exact contract (rc302)', () => {
           return Promise.resolve(wrappedResponse(init, rc302PresetList))
         throw new Error(`Unexpected RPC ${request.method}`)
       }),
-      webSocket: Rc302TestSocket,
+      webSocket: protocol === 'rc302' ? Rc302TestSocket : DeadlineSocket,
     })
-    const rc301 = new Rc301VersionAdapter(transportOptions(globalThis.fetch))
 
-    const capabilities = await adapter.probe(candidate('0.3.0-rc.2'))
+    const capabilities = await adapter.probe(candidate(version))
     expect(capabilities).toMatchObject({
-      adapterId: 'dsh-0.3.0-rc.2',
-      protocolVersion: 'rc302',
-      dshVersion: '0.3.0-rc.2',
+      adapterId: `dsh-${version}`,
+      protocolVersion: protocol,
+      dshVersion: version,
       compatibilityMode: 'exact',
     })
-    expect(await adapter.probe(candidate('0.3.0-rc.1'))).toBeUndefined()
-    expect(await adapter.probe(candidate('0.3.0-rc.3'))).toBeUndefined()
     expect(await adapter.probeCompatibility()).toBeUndefined()
-    expect(await rc301.probe(candidate('0.3.0-rc.2'))).toBeUndefined()
 
     const backend = await adapter.createBackend({
       endpoint,
@@ -139,7 +154,17 @@ describe('0.3.0-rc.2 exact contract (rc302)', () => {
       const unsubscribe = backend.events.subscribe((event) => {
         received.push(event)
       })
-      await new Promise((resolve) => setTimeout(resolve, 25))
+      await vi.waitFor(() => {
+        expect(received.some((event) => event.type === 'question.requested')).toBe(true)
+        if (protocol !== 'rc302')
+          expect(received).toContainEqual(
+            expect.objectContaining({
+              type: 'question.resolved',
+              questionRpcId: 'q-rc302-remember',
+              outcome: 'cancelled',
+            }),
+          )
+      })
       const requested = received.find((event) => event.type === 'question.requested')
       expect(requested).toMatchObject({
         type: 'question.requested',
@@ -148,6 +173,7 @@ describe('0.3.0-rc.2 exact contract (rc302)', () => {
           multiSelect: false,
         },
       })
+      expect(JSON.stringify(requested)).not.toContain(blockingTimeout.id)
       unsubscribe()
     } finally {
       await backend.close()
@@ -155,7 +181,7 @@ describe('0.3.0-rc.2 exact contract (rc302)', () => {
   })
 
   it('surfaces RPC errors from agentPresets/list without fabricating presets', async () => {
-    const adapter = new Rc302VersionAdapter({
+    const adapter = new Adapter({
       ...transportOptions((_input, init) => {
         const request = JSON.parse(bodyText(init)) as { method: string }
         if (request.method === 'session/list') return Promise.resolve(wrappedResponse(init, { items: [] }))
@@ -163,9 +189,9 @@ describe('0.3.0-rc.2 exact contract (rc302)', () => {
           return Promise.resolve(failureResponse(init, 'gateway/internal', 'Preset store failed'))
         throw new Error(`Unexpected RPC ${request.method}`)
       }),
-      webSocket: Rc302TestSocket,
+      webSocket: protocol === 'rc302' ? Rc302TestSocket : DeadlineSocket,
     })
-    const capabilities = await adapter.probe(candidate('0.3.0-rc.2'))
+    const capabilities = await adapter.probe(candidate(version))
     const backend = await adapter.createBackend({
       endpoint,
       ownership: 'external',

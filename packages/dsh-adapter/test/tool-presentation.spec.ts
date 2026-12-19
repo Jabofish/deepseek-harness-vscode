@@ -339,6 +339,16 @@ describe('DSH running tool calls carry their own intended mutation', () => {
 })
 
 describe('DSH running shell calls carry their own command', () => {
+  it('shows a replayed one-shot Bash command without a description', () => {
+    const call = mapped(rc6Mapper, 'tool/call', {
+      callId: 'bash-replay',
+      name: 'bash',
+      arguments: JSON.stringify({ command: 'pwd' }),
+    })
+    expect(call.presentation).toMatchObject({ card: 'terminal' })
+    expect(JSON.stringify(call.presentation)).toContain('pwd')
+  })
+
   it('does not leak unrelated shell arguments through the derived card', () => {
     const call = mapped(rc6Mapper, 'tool/call', {
       callId: 'call-bash-env',
