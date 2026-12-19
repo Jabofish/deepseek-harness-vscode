@@ -157,6 +157,57 @@ export interface SessionListProjection {
   readonly archived: readonly SessionSummary[]
 }
 
+export interface WorkspaceSessionRows {
+  readonly sessions: readonly SessionSummary[]
+  readonly archived: readonly SessionSummary[]
+}
+
+export type WorkspaceSessionIndex = ReadonlyMap<WorkspaceSummary, WorkspaceSessionRows>
+
+/**
+ * Index both direct ownership and explicit membership in input order. A
+ * session can appear in several workspaces, but only once in each workspace.
+ * Archived rows use the same membership rule and retain their original order.
+ */
+export function indexWorkspaceSessions(
+  input: Pick<
+    SessionListProjectionInput,
+    'sessions' | 'archivedSessions' | 'visibleWorkspaces' | 'selectedWorkspace' | 'activeSessionId'
+  >,
+): WorkspaceSessionIndex {
+  type Rows = { workspace: WorkspaceSummary; sessions: SessionSummary[]; archived: SessionSummary[] }
+  const index = new Map<WorkspaceSummary, Rows>()
+  const owners = new Map<string, Rows[]>()
+  const members = new Map<string, Rows[]>()
+  const append = (map: Map<string, Rows[]>, key: string, rows: Rows): void => {
+    const existing = map.get(key)
+    if (existing === undefined) map.set(key, [rows])
+    else existing.push(rows)
+  }
+  const workspaces = new Set(input.visibleWorkspaces)
+  if (input.selectedWorkspace !== undefined) workspaces.add(input.selectedWorkspace)
+  for (const workspace of workspaces) {
+    const rows: Rows = { workspace, sessions: [], archived: [] }
+    index.set(workspace, rows)
+    append(owners, workspace.id, rows)
+    for (const id of new Set(workspace.sessionIds)) append(members, id, rows)
+  }
+  const add = (session: SessionSummary, archived: boolean): void => {
+    if (
+      !archived &&
+      (session.origin === 'subagent' || (session.blank && session.id !== input.activeSessionId))
+    )
+      return
+    const key = archived ? 'archived' : 'sessions'
+    for (const rows of owners.get(session.workspaceId) ?? []) rows[key].push(session)
+    for (const rows of members.get(session.id) ?? [])
+      if (rows.workspace.id !== session.workspaceId) rows[key].push(session)
+  }
+  for (const session of input.sessions) add(session, false)
+  for (const session of input.archivedSessions) add(session, true)
+  return index
+}
+
 export function workspaceSessionsFor(
   input: SessionListProjectionInput,
   workspace: WorkspaceSummary,
@@ -173,8 +224,9 @@ export function workspaceSessionsFor(
 export function filterWorkspaceSessions(
   input: SessionListProjectionInput,
   workspace: WorkspaceSummary,
+  index?: WorkspaceSessionIndex,
 ): readonly SessionSummary[] {
-  const sessions = workspaceSessionsFor(input, workspace)
+  const sessions = index?.get(workspace)?.sessions ?? workspaceSessionsFor(input, workspace)
   const filtered =
     input.query === ''
       ? sessions
@@ -184,18 +236,21 @@ export function filterWorkspaceSessions(
   return sortSessions(filtered, input.sorting, workspace.sessionIds, input.activeSessionId)
 }
 
-export function projectSessionLists(input: SessionListProjectionInput): SessionListProjection {
+export function projectSessionLists(
+  input: SessionListProjectionInput,
+  index: WorkspaceSessionIndex = indexWorkspaceSessions(input),
+): SessionListProjection {
   const current =
     input.archiveFilter !== 'archived' &&
     input.workspaceDisplay === 'current' &&
     input.selectedWorkspace !== undefined
-      ? filterWorkspaceSessions(input, input.selectedWorkspace)
+      ? filterWorkspaceSessions(input, input.selectedWorkspace, index)
       : []
   const grouped =
     input.archiveFilter !== 'archived' && input.workspaceDisplay === 'grouped'
       ? input.visibleWorkspaces.map((workspace) => ({
           workspace,
-          sessions: filterWorkspaceSessions(input, workspace),
+          sessions: filterWorkspaceSessions(input, workspace, index),
         }))
       : []
   const locallyVisibleIds = new Set(current.map((session) => session.id))
@@ -218,15 +273,11 @@ export function projectSessionLists(input: SessionListProjectionInput): SessionL
             input.sorting,
           )
         : []
-  const selectedMemberIds = new Set(input.selectedWorkspace?.sessionIds)
   const archivedToShow =
     (input.archiveFilter === 'archived' || input.archiveFilter === 'all') &&
     input.workspaceDisplay === 'current' &&
     input.selectedWorkspace !== undefined
-      ? input.archivedSessions.filter(
-          (session) =>
-            session.workspaceId === input.selectedWorkspace?.id || selectedMemberIds.has(session.id),
-        )
+      ? (index.get(input.selectedWorkspace)?.archived ?? [])
       : input.archivedSessions
   const archived = archivedToShow.filter(
     (session) =>
