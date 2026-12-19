@@ -17,6 +17,8 @@ import { Alpha234VersionAdapter } from '../src/versions/alpha234/adapter.js'
 import { Alpha301VersionAdapter } from '../src/versions/alpha301/adapter.js'
 import { Rc301VersionAdapter } from '../src/versions/rc301/adapter.js'
 import { Rc302VersionAdapter } from '../src/versions/rc302/adapter.js'
+import { Rc303VersionAdapter } from '../src/versions/rc303/adapter.js'
+import { Rc304VersionAdapter } from '../src/versions/rc304/adapter.js'
 import {
   candidate,
   endpoint,
@@ -33,6 +35,8 @@ const releases: readonly {
   readonly version: string
   readonly protocol: string
 }[] = [
+  { AdapterBase: Rc304VersionAdapter, version: '0.3.0-rc.4', protocol: 'rc304' },
+  { AdapterBase: Rc303VersionAdapter, version: '0.3.0-rc.3', protocol: 'rc303' },
   { AdapterBase: Rc302VersionAdapter, version: '0.3.0-rc.2', protocol: 'rc302' },
   { AdapterBase: Rc301VersionAdapter, version: '0.3.0-rc.1', protocol: 'rc301' },
   { AdapterBase: Alpha301VersionAdapter, version: '0.3.0-alpha.1', protocol: 'alpha301' },
@@ -90,6 +94,8 @@ describe.each(releases)('published upstream $version', ({ AdapterBase, version: 
         '0.3.0-rc.1',
         '0.3.0-rc.2',
         '0.3.0-rc.3',
+        '0.3.0-rc.4',
+        '0.3.0-rc.5',
       ].filter((v) => v !== release),
       `${release}+unverified`,
       '',
