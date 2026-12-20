@@ -101,9 +101,14 @@ function deferred<T>(): { readonly promise: Promise<T>; readonly resolve: (value
 }
 
 describe('AppStore surface identity', () => {
-  it.each([true, false])(
-    'gives a bound editor history priority over directories (success %s)',
-    async (success) => {
+  it.each([
+    [true, 'none'],
+    [false, 'none'],
+    [true, 'added'],
+    [true, 'disconnected'],
+  ] as const)(
+    'gives a bound editor history priority over directories (success %s, event %s)',
+    async (success, event) => {
       const history = deferred<unknown>()
       vi.stubGlobal('document', {
         addEventListener: vi.fn(),
@@ -132,9 +137,18 @@ describe('AppStore surface identity', () => {
         expect(requests).toHaveLength(1)
         expect(requestsOfType(client, 'session.list')).toHaveLength(0)
         expect(requestsOfType(client, 'providers.list')).toHaveLength(0)
-        history.resolve(success ? surfaceResponse(requests[0]!) : undefined)
         await initialized
-        await vi.waitFor(() => expect(requestsOfType(client, 'session.list')).toHaveLength(1))
+        if (event !== 'none') client.emit('session.added', { ...session, id: 's2' })
+        if (event === 'disconnected') client.emit('connection.lost', {})
+        history.resolve(success ? surfaceResponse(requests[0]!) : undefined)
+        if (event === 'disconnected') {
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          expect(requestsOfType(client, 'providers.list')).toHaveLength(0)
+          expect(store.getState().activeSessionId).toBeUndefined()
+          return
+        }
+        await vi.waitFor(() => expect(requestsOfType(client, 'providers.list')).toHaveLength(1))
+        expect(requestsOfType(client, 'session.list')).toHaveLength(1)
         expect(store.getState().activeSessionId).toBe(success ? 's1' : undefined)
       } finally {
         store.dispose()

@@ -240,9 +240,10 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     statusRevisionBySession.set(sessionId, next)
   }
   let refreshVersion = 0
+  let catalogRefreshVersion = 0
   const resetLiveSessionRevisions = (): void => {
     // A new baseline invalidates the whole roster read, including workspace metadata.
-    refreshVersion++
+    catalogRefreshVersion = ++refreshVersion
     jobActivityBaseline = ++jobActivityCounter
     jobActivityBySession.clear()
     statusBaseline = ++statusCounter
@@ -444,6 +445,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
   const refresh = async (includeCatalogs = true): Promise<void> => {
     if (disposed) return
     const version = ++refreshVersion
+    if (includeCatalogs) catalogRefreshVersion = version
     // Session/workspace visibility is enough to choose the startup session.
     // Global providers, models, and presets are merged in the background so
     // their latency cannot delay opening the conversation.
@@ -895,8 +897,10 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
         void opening
           .catch(() => undefined)
           .then(async () => {
-            if (disposed || version !== refreshVersion) return
+            if (disposed || catalogRefreshVersion > version) return
             if (state.editorVisible === false) editorStartup.deferred = true
+            // A membership event refreshed only the directory while history loaded.
+            else if (version !== refreshVersion) await globalCatalogs.refreshAll(() => !disposed)
             else await refresh()
           })
           .catch(() => undefined)
