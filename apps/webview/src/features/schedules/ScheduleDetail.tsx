@@ -28,6 +28,7 @@ import type { ScheduleSessionLink } from './session-link.js'
 import type { SchedulePanelProps } from './SchedulePanel.js'
 
 interface ScheduleDetailProps {
+  readonly workspaceName: string | undefined
   readonly runSelected: () => void
   readonly toggleSelected: () => void
   readonly props: SchedulePanelProps
@@ -568,6 +569,14 @@ export function ScheduleDetail(input: ScheduleDetailProps): ReactElement {
                 <dt>{t('schedules.field.title')}</dt>
                 <dd>{selected.title}</dd>
               </div>
+              {input.workspaceName ? (
+                <div>
+                  <dt>{t('schedules.create.workspace')}</dt>
+                  <dd>
+                    <bdi>{input.workspaceName}</bdi>
+                  </dd>
+                </div>
+              ) : null}
               <div>
                 <dt>{t('schedules.field.prompt')}</dt>
                 <dd className="dsh-schedule-panel__prompt">{selected.prompt}</dd>

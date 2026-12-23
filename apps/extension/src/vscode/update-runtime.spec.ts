@@ -50,15 +50,15 @@ describe('DshRuntimeUpdater', () => {
             ? '{}'
             : JSON.stringify({
                 'dist-tags': { latest: '0.3.0-rc.6', next: '0.3.0-rc.5' },
-                versions: ['0.3.0-rc.5', '0.3.0-rc.6', '0.3.0-alpha.2'],
+                versions: ['0.3.0-rc.5', '0.3.0-rc.6', '0.3.0-alpha.2', '0.4.0-alpha.1', '0.4.0-alpha.2'],
               }),
         stderr: '',
       }),
     )
     expect(await subject.checkForUpdates()).toMatchObject({
-      latestVersion: '0.3.0-rc.6',
-      availableVersions: ['0.3.0-rc.6', '0.3.0-rc.5', '0.3.0-alpha.2'],
-      unsupportedVersions: ['0.3.0-rc.6', '0.3.0-alpha.2'],
+      latestVersion: '0.4.0-alpha.2',
+      availableVersions: ['0.4.0-alpha.2', '0.4.0-alpha.1', '0.3.0-rc.6', '0.3.0-rc.5', '0.3.0-alpha.2'],
+      unsupportedVersions: ['0.4.0-alpha.2', '0.3.0-rc.6', '0.3.0-alpha.2'],
     })
   })
 

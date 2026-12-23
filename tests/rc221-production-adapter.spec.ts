@@ -32,6 +32,7 @@ describe.each([
   { version: '0.3.0-rc.1', protocol: 'rc301' },
   { version: '0.3.0-rc.4', protocol: 'rc304' },
   { version: '0.3.0-rc.5', protocol: 'rc305' },
+  { version: '0.4.0-alpha.1', protocol: 'alpha401' },
   { version: '0.3.0-rc.3', protocol: 'rc303' },
   { version: '0.3.0-rc.2', protocol: 'rc302' },
 ])('$protocol production Adapter assembly', ({ version, protocol }) => {
@@ -60,7 +61,10 @@ describe.each([
             this.message({
               type: 'item',
               streamId: frame.streamId,
-              value: { type: 'baseline', value: { items: [], archivedSessionIds: [], pinnedSessionIds: [] } },
+              value: {
+                type: 'baseline',
+                value: { items: [], environments: [], archivedSessionIds: [], pinnedSessionIds: [] },
+              },
             }),
           )
         }
@@ -109,6 +113,7 @@ describe.each([
                 title: 'Review',
                 prompt: 'Review fixture',
                 timing: { kind: 'after', seconds: 300 },
+                workspaceId: 'fixture-workspace',
                 workingDirectory: '/fixture/workspace',
                 targetMode: 'new_once',
               })

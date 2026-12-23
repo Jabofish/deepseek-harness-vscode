@@ -27,7 +27,10 @@ type IdRequest = ReturnType<typeof parseAlpha223ScheduleIdRequest>
 
 /** Internal Remotes for dsh-v0.2.2-alpha.3. Exact admission belongs to its Adapter. */
 export class Alpha223ScheduleClient {
-  public constructor(private readonly transport: DshTransport) {}
+  public constructor(
+    private readonly transport: DshTransport,
+    private readonly projectTargets = false,
+  ) {}
 
   public catalog(signal?: AbortSignal): Promise<ReturnType<typeof parseAlpha223ScheduleCatalog>> {
     return this.invoke('catalog', {}, parseAlpha223ScheduleCatalog, signal)
@@ -93,7 +96,7 @@ export class Alpha223ScheduleClient {
   ): Promise<ReturnType<typeof parseAlpha223ScheduleCreate>> {
     return this.invoke(
       'create',
-      requestValue(parseAlpha223ScheduleCreateRequest, request),
+      requestValue((value) => parseAlpha223ScheduleCreateRequest(value, this.projectTargets), request),
       parseAlpha223ScheduleCreate,
       signal,
     )

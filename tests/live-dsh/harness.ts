@@ -369,6 +369,7 @@ async function loadVersionAdapters(
   options: ConstructorParameters<typeof Rc151VersionAdapter>[0],
 ): Promise<readonly DshVersionAdapter[]> {
   const [
+    { Alpha401VersionAdapter },
     { Rc305VersionAdapter },
     { Rc304VersionAdapter },
     { Rc303VersionAdapter },
@@ -408,6 +409,7 @@ async function loadVersionAdapters(
     { Rc152VersionAdapter },
     { Rc151VersionAdapter },
   ] = await Promise.all([
+    import('../../packages/dsh-adapter/src/versions/alpha401/adapter.js'),
     import('../../packages/dsh-adapter/src/versions/rc305/adapter.js'),
     import('../../packages/dsh-adapter/src/versions/rc304/adapter.js'),
     import('../../packages/dsh-adapter/src/versions/rc303/adapter.js'),
@@ -448,6 +450,7 @@ async function loadVersionAdapters(
     import('../../packages/dsh-adapter/src/versions/rc151/adapter.js'),
   ])
   return [
+    new Alpha401VersionAdapter(options),
     new Rc305VersionAdapter(options),
     new Rc304VersionAdapter(options),
     new Rc303VersionAdapter(options),

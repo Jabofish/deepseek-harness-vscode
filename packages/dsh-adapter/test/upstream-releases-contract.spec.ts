@@ -20,6 +20,7 @@ import { Rc302VersionAdapter } from '../src/versions/rc302/adapter.js'
 import { Rc303VersionAdapter } from '../src/versions/rc303/adapter.js'
 import { Rc304VersionAdapter } from '../src/versions/rc304/adapter.js'
 import { Rc305VersionAdapter } from '../src/versions/rc305/adapter.js'
+import { Alpha401VersionAdapter } from '../src/versions/alpha401/adapter.js'
 import {
   candidate,
   endpoint,
@@ -38,6 +39,7 @@ const releases: readonly {
 }[] = [
   { AdapterBase: Rc304VersionAdapter, version: '0.3.0-rc.4', protocol: 'rc304' },
   { AdapterBase: Rc305VersionAdapter, version: '0.3.0-rc.5', protocol: 'rc305' },
+  { AdapterBase: Alpha401VersionAdapter, version: '0.4.0-alpha.1', protocol: 'alpha401' },
   { AdapterBase: Rc303VersionAdapter, version: '0.3.0-rc.3', protocol: 'rc303' },
   { AdapterBase: Rc302VersionAdapter, version: '0.3.0-rc.2', protocol: 'rc302' },
   { AdapterBase: Rc301VersionAdapter, version: '0.3.0-rc.1', protocol: 'rc301' },
@@ -98,6 +100,9 @@ describe.each(releases)('published upstream $version', ({ AdapterBase, version: 
         '0.3.0-rc.3',
         '0.3.0-rc.4',
         '0.3.0-rc.5',
+        '0.4.0-alpha.1',
+        '0.4.0-alpha.2',
+        '0.4.0',
         '0.3.0-rc.6',
       ].filter((v) => v !== release),
       `${release}+unverified`,

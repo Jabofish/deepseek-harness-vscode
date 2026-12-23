@@ -14,6 +14,8 @@ export function scopedSchedule(
         candidate.sessionIds?.includes(entry.sessionId) === true
       )
     if (entry.sessionId !== undefined) return false
+    if (entry.workspaceId !== undefined)
+      return entry.targetWorkingDirectory === undefined && entry.workspaceId === candidate.id
     if (entry.targetWorkingDirectory === undefined || candidate.path === undefined) return false
     const windows = /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(entry.targetWorkingDirectory)
     if (windows !== /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(candidate.path)) return false
