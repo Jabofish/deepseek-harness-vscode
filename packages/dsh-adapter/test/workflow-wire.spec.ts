@@ -188,6 +188,7 @@ describe('workflow/Ralph records over the alpha session follow stream', () => {
           sessionId: 's1',
           sequence: 4,
           replayed: true,
+          time: 4,
           workflow: {
             id: 'run-1',
             sessionId: 's1',
@@ -201,6 +202,7 @@ describe('workflow/Ralph records over the alpha session follow stream', () => {
           sessionId: 's1',
           sequence: 5,
           replayed: true,
+          time: 5,
           runId: 'run-1',
           phase: 'Fresh-agent rounds',
           member: {
@@ -215,6 +217,7 @@ describe('workflow/Ralph records over the alpha session follow stream', () => {
           sessionId: 's1',
           sequence: 6,
           replayed: true,
+          time: 6,
           runId: 'run-1',
           phase: null,
           member: { seq: 2, label: '', childId: 'child-2', status: 'running' },
@@ -234,6 +237,7 @@ describe('workflow/Ralph records over the alpha session follow stream', () => {
           type: 'workflow.member.ended',
           sessionId: 's1',
           sequence: 7,
+          time: 7,
           runId: 'run-1',
           seq: 1,
           outcome: 'completed',
@@ -242,11 +246,19 @@ describe('workflow/Ralph records over the alpha session follow stream', () => {
           type: 'workflow.member.ended',
           sessionId: 's1',
           sequence: 8,
+          time: 8,
           runId: 'run-1',
           seq: 2,
           outcome: 'cancelled',
         },
-        { type: 'workflow.ended', sessionId: 's1', sequence: 9, runId: 'run-1', stopReason: 'cancelled' },
+        {
+          type: 'workflow.ended',
+          sessionId: 's1',
+          sequence: 9,
+          time: 9,
+          runId: 'run-1',
+          stopReason: 'cancelled',
+        },
       ])
     } finally {
       unsubscribe()

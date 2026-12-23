@@ -129,6 +129,29 @@ describe('Host transcript windows', () => {
     client.service.dispose()
   })
 
+  it('publishes mapped turn boundary times as bounded window metadata', async () => {
+    const client = fixture()
+    client.open()
+    client.service.accept({ type: 'turn.started', sessionId, turn: 1, time: 1_000, sequence: 1 })
+    await Promise.resolve()
+    client.service.acknowledge(sessionId, client.posted.at(-1)!.revision)
+    client.service.accept({
+      type: 'turn.ended',
+      sessionId,
+      turn: 1,
+      reason: 'completed',
+      time: 2_000,
+      sequence: 2,
+    })
+    await Promise.resolve()
+    const window = client.posted.at(-1)!
+    expect(window.turnTimings).toEqual({
+      '1': { startedAt: 1_000, endedAt: 2_000, endReason: 'completed' },
+    })
+    expect(transcriptWindowSchema.safeParse(window).success).toBe(true)
+    client.service.dispose()
+  })
+
   it('keeps compacted history stable when follow replays native rows below the read cut', async () => {
     const invalidated = vi.fn()
     const posted: TranscriptWindow[] = []

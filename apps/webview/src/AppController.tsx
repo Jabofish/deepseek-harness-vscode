@@ -161,7 +161,7 @@ const useAppControllerImpl = () => {
   const [dismissedConnection, setDismissedConnection] = useState<string | undefined>()
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState(0)
   const conversationActionsTriggerRef = useRef<HTMLButtonElement>(null)
-  const [selectedConversationView, setConversationView] = useState<'chat' | 'trajectory'>('chat')
+  const [selectedConversationView, setConversationView] = useState<'chat' | 'trajectory' | 'flow'>('chat')
   const [dshEventVisibility, setDshEventVisibility] = useState<{
     readonly sessionId: string | undefined
     readonly visible: boolean
@@ -198,7 +198,8 @@ const useAppControllerImpl = () => {
     setError,
     t,
   })
-  const conversationView = trajectoryAvailable ? selectedConversationView : 'chat'
+  const conversationView =
+    selectedConversationView === 'trajectory' && !trajectoryAvailable ? 'chat' : selectedConversationView
   if (conversationView !== selectedConversationView) setConversationView(conversationView)
   const trajectoryHadFocus = useRef(false)
   useLayoutEffect(() => {
@@ -221,11 +222,12 @@ const useAppControllerImpl = () => {
   }, [trajectoryAvailable])
   const onConversationTabKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLButtonElement>): void => {
-      if (!trajectoryAvailable) return
       const current = event.currentTarget.dataset.conversationView
-      if (current !== 'chat' && current !== 'trajectory') return
-      const views: readonly ('chat' | 'trajectory')[] = ['chat', 'trajectory']
-      const currentIndex = views.indexOf(current)
+      const views: readonly ('chat' | 'trajectory' | 'flow')[] = trajectoryAvailable
+        ? ['chat', 'trajectory', 'flow']
+        : ['chat', 'flow']
+      if (current === undefined || !views.includes(current as 'chat' | 'trajectory' | 'flow')) return
+      const currentIndex = views.indexOf(current as 'chat' | 'trajectory' | 'flow')
       let nextIndex: number | undefined
       if (event.key === 'ArrowRight' || event.key === 'ArrowDown')
         nextIndex = (currentIndex + 1) % views.length

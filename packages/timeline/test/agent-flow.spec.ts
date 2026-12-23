@@ -1,0 +1,841 @@
+import type { BackendEvent, SubagentView } from '@dsh-vscode/domain'
+import { describe, expect, it } from 'vitest'
+
+import {
+  AGENT_FLOW_MAX_EDGES,
+  AGENT_FLOW_MAX_NODES,
+  buildAgentFlow,
+  createAgentFlowProjector,
+  type AgentFlowEdge,
+  type AgentFlowNode,
+  type AgentFlowSource,
+} from '../src/agent-flow.js'
+import type { TimelineNode } from '../src/nodes.js'
+import { reduceTimelineBatch } from '../src/reducer.js'
+
+const TOOL_STARTED = '2026-01-01T00:00:01.500Z'
+const TOOL_COMPLETED = '2026-01-01T00:00:01.800Z'
+const TOOL_STARTED_MS = Date.parse(TOOL_STARTED)
+const TOOL_COMPLETED_MS = Date.parse(TOOL_COMPLETED)
+
+const childSubagent: SubagentView = {
+  kind: 'child',
+  id: 'child-1',
+  label: 'Child one',
+  activity: 'inactive',
+  parentSessionId: 'session-root',
+  mode: 'one-shot',
+  hasChildren: false,
+}
+
+const fullNodes: readonly TimelineNode[] = [
+  { kind: 'user-message', id: 'u1', markdown: 'PROMPT_BODY_SECRET /home/george/private.txt' },
+  {
+    kind: 'assistant-message',
+    id: 'assistant:1:1',
+    markdown: 'RESPONSE_BODY_SECRET',
+    streaming: false,
+    turn: 1,
+    step: 1,
+    turnCompleted: true,
+    modelLabel: 'deepseek-chat',
+    usage: { inputTokens: 10, outputTokens: 5 },
+    turnUsage: { inputTokens: 12, outputTokens: 6, totalTokens: 18 },
+    timing: { stepStartTime: 1_100, firstTokenTime: 1_200, completedTime: 1_400 },
+  },
+  {
+    kind: 'tool',
+    id: 'call-parent',
+    tool: {
+      id: 'call-parent',
+      name: 'read',
+      category: 'filesystem',
+      title: 'read /home/george/private.txt',
+      status: 'completed',
+      turn: 1,
+      step: 1,
+      startedAt: TOOL_STARTED,
+      completedAt: TOOL_COMPLETED,
+      inputSummary: 'TOOL_INPUT_SECRET /home/george/private.txt',
+      outputSummary: 'TOOL_OUTPUT_SECRET',
+      locations: [{ path: '/home/george/private.txt', line: 3 }],
+      metadata: { jobId: 'job-1', requestId: 'req-1' },
+    },
+  },
+  {
+    kind: 'tool',
+    id: 'call-child',
+    tool: {
+      id: 'call-child',
+      parentCallId: 'call-parent',
+      name: 'grep',
+      category: 'search',
+      title: 'grep',
+      status: 'completed',
+      turn: 1,
+      step: 1,
+      startedAt: TOOL_STARTED,
+      completedAt: TOOL_COMPLETED,
+      metadata: {},
+    },
+  },
+  {
+    kind: 'workflow',
+    id: 'workflow:run-1',
+    startedAt: 3_000,
+    endedAt: 3_600,
+    memberTimings: [{ seq: 1, startedAt: 3_100, endedAt: 3_500 }],
+    workflow: {
+      id: 'run-1',
+      sessionId: 'session-root',
+      name: 'audit /home/george/private.txt',
+      status: 'completed',
+      stages: [
+        {
+          id: 'value:4:scan',
+          phase: 'scan',
+          members: [
+            { seq: 1, label: 'check /home/george/private.txt', childId: 'child-1', status: 'completed' },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    kind: 'team',
+    id: 'team:member:team-1:member-1',
+    startedAt: 4_000,
+    updatedAt: 4_100,
+    activity: {
+      kind: 'member',
+      id: 'team:member:team-1:member-1',
+      teamId: 'team-1',
+      memberId: 'member-1',
+      name: 'Planner',
+      phase: 'active',
+    },
+  },
+  {
+    kind: 'team',
+    id: 'team:task:team-1:task-1',
+    startedAt: 4_200,
+    updatedAt: 4_300,
+    activity: {
+      kind: 'task',
+      id: 'team:task:team-1:task-1',
+      teamId: 'team-1',
+      taskId: 'task-1',
+      subject: 'Verify mapping',
+      status: 'in_progress',
+      ownerId: 'member-1',
+      blockedByCount: 0,
+      writeScopeCount: 0,
+    },
+  },
+  {
+    kind: 'team',
+    id: 'team:message:team-1:message-1',
+    startedAt: 4_400,
+    updatedAt: 4_400,
+    activity: {
+      kind: 'message.queued',
+      id: 'team:message:queued:team-1:message-1',
+      teamId: 'team-1',
+      messageId: 'message-1',
+      senderName: 'Planner',
+      targetId: 'member-1',
+      delivery: 'wakeup',
+      content: 'TEAM_MESSAGE_SECRET',
+    },
+  },
+]
+
+const fullSource: AgentFlowSource = {
+  sessionId: 'session-root',
+  parentSessionId: 'parent-session',
+  turnTimings: { '1': { startedAt: 1_000, endedAt: 5_000, endReason: 'completed' } },
+  subagents: [
+    childSubagent,
+    {
+      kind: 'diagnostic',
+      id: 'child-bad',
+      parentSessionId: 'session-root',
+      reason: 'corrupt',
+    },
+  ],
+  nodes: fullNodes,
+}
+
+function nodeById(nodes: readonly AgentFlowNode[], id: string): AgentFlowNode {
+  const node = nodes.find((entry) => entry.id === id)
+  if (node === undefined) throw new Error(`Missing flow node ${id}`)
+  return node
+}
+
+function edge(
+  edges: readonly AgentFlowEdge[],
+  from: string,
+  to: string,
+  kind: AgentFlowEdge['kind'],
+): AgentFlowEdge | undefined {
+  return edges.find((entry) => entry.from === from && entry.to === to && entry.kind === kind)
+}
+
+function acyclic(edges: readonly AgentFlowEdge[]): boolean {
+  const outgoing = new Map<string, string[]>()
+  for (const entry of edges) {
+    const list = outgoing.get(entry.from) ?? []
+    list.push(entry.to)
+    outgoing.set(entry.from, list)
+  }
+  const visiting = new Set<string>()
+  const visited = new Set<string>()
+  const visit = (id: string): boolean => {
+    if (visiting.has(id)) return false
+    if (visited.has(id)) return true
+    visiting.add(id)
+    for (const next of outgoing.get(id) ?? []) if (!visit(next)) return false
+    visiting.delete(id)
+    visited.add(id)
+    return true
+  }
+  for (const id of outgoing.keys()) if (!visit(id)) return false
+  return true
+}
+
+describe('buildAgentFlow', () => {
+  it('projects every role and derives relations from structured state only', () => {
+    const flow = buildAgentFlow(fullSource)
+    expect(flow.truncated).toBe(false)
+    expect(flow.nodes.map((node) => node.kind)).toEqual(
+      expect.arrayContaining([
+        'agent',
+        'turn',
+        'user',
+        'model',
+        'tool',
+        'workflow',
+        'workflow-member',
+        'subagent',
+        'team',
+        'team-member',
+        'team-task',
+        'team-message',
+      ]),
+    )
+    expect(new Set(flow.nodes.map((node) => node.role))).toEqual(
+      new Set(['agent', 'model', 'tool', 'subagent', 'workflow', 'team']),
+    )
+
+    const turn = nodeById(flow.nodes, 'turn:1')
+    expect(turn).toMatchObject({
+      kind: 'turn',
+      role: 'agent',
+      status: 'completed',
+      turn: 1,
+      startedAt: 1_000,
+      endedAt: 5_000,
+      usage: { inputTokens: 12, outputTokens: 6, totalTokens: 18 },
+    })
+    const model = nodeById(flow.nodes, 'model:assistant:1:1')
+    expect(model).toMatchObject({
+      kind: 'model',
+      role: 'model',
+      status: 'completed',
+      turn: 1,
+      step: 1,
+      modelLabel: 'deepseek-chat',
+      usage: { inputTokens: 10, outputTokens: 5 },
+      startedAt: 1_100,
+      firstTokenAt: 1_200,
+      endedAt: 1_400,
+      sourceId: 'assistant:1:1',
+    })
+    const parentTool = nodeById(flow.nodes, 'tool:call-parent')
+    expect(parentTool).toMatchObject({
+      kind: 'tool',
+      role: 'tool',
+      status: 'completed',
+      label: 'read',
+      turn: 1,
+      step: 1,
+      startedAt: TOOL_STARTED_MS,
+      endedAt: TOOL_COMPLETED_MS,
+    })
+    expect(nodeById(flow.nodes, 'subagent:child-1')).toMatchObject({
+      kind: 'subagent',
+      role: 'subagent',
+      status: 'inactive',
+      label: 'Child one',
+    })
+    expect(nodeById(flow.nodes, 'subagent:child-bad')).toMatchObject({
+      kind: 'subagent',
+      role: 'subagent',
+      status: 'unavailable',
+    })
+    expect(nodeById(flow.nodes, 'workflow:run-1')).toMatchObject({
+      kind: 'workflow',
+      role: 'workflow',
+      status: 'completed',
+      label: 'audit [path]',
+      startedAt: 3_000,
+      endedAt: 3_600,
+    })
+    expect(nodeById(flow.nodes, 'workflow:run-1:member:1')).toMatchObject({
+      kind: 'workflow-member',
+      role: 'workflow',
+      status: 'completed',
+      label: 'check [path]',
+      startedAt: 3_100,
+      endedAt: 3_500,
+    })
+    expect(nodeById(flow.nodes, 'team-member:team-1:member-1')).toMatchObject({
+      kind: 'team-member',
+      role: 'team',
+      status: 'active',
+      label: 'Planner',
+      startedAt: 4_000,
+      updatedAt: 4_100,
+    })
+    expect(nodeById(flow.nodes, 'team-member:team-1:member-1').endedAt).toBeUndefined()
+    expect(nodeById(flow.nodes, 'team-task:team-1:task-1')).toMatchObject({
+      kind: 'team-task',
+      role: 'team',
+      status: 'in_progress',
+      label: 'Verify mapping',
+      startedAt: 4_200,
+      updatedAt: 4_300,
+    })
+    expect(nodeById(flow.nodes, 'team-message:team-1:message-1')).toMatchObject({
+      kind: 'team-message',
+      role: 'team',
+      status: 'queued',
+      label: 'Planner',
+      startedAt: 4_400,
+      updatedAt: 4_400,
+    })
+
+    const edges = flow.edges
+    expect(edge(edges, 'agent:parent-session', 'agent:session-root', 'parent-session')).toBeDefined()
+    expect(edge(edges, 'agent:session-root', 'user:u1', 'agent-user')).toBeDefined()
+    expect(edge(edges, 'agent:session-root', 'turn:1', 'agent-turn')).toBeDefined()
+    expect(edge(edges, 'turn:1', 'model:assistant:1:1', 'turn-model')).toBeDefined()
+    expect(edge(edges, 'model:assistant:1:1', 'tool:call-parent', 'model-tool')).toBeDefined()
+    expect(edge(edges, 'tool:call-parent', 'tool:call-child', 'tool-subcall')).toBeDefined()
+    expect(edge(edges, 'agent:session-root', 'workflow:run-1', 'agent-workflow')).toBeDefined()
+    expect(edge(edges, 'workflow:run-1', 'workflow:run-1:member:1', 'workflow-member')).toBeDefined()
+    expect(edge(edges, 'workflow:run-1:member:1', 'subagent:child-1', 'member-child')).toBeDefined()
+    expect(edge(edges, 'agent:session-root', 'subagent:child-1', 'agent-subagent')).toBeDefined()
+    expect(edge(edges, 'agent:session-root', 'subagent:child-bad', 'agent-subagent')).toBeDefined()
+    expect(edge(edges, 'agent:session-root', 'team:team-1', 'agent-team')).toBeDefined()
+    expect(edge(edges, 'team:team-1', 'team-member:team-1:member-1', 'team-member')).toBeDefined()
+    expect(edge(edges, 'team:team-1', 'team-task:team-1:task-1', 'team-task')).toBeDefined()
+    expect(edge(edges, 'team:team-1', 'team-message:team-1:message-1', 'team-message')).toBeDefined()
+    expect(edge(edges, 'team-member:team-1:member-1', 'team-task:team-1:task-1', 'task-owner')).toBeDefined()
+    expect(
+      edge(edges, 'team-message:team-1:message-1', 'team-member:team-1:member-1', 'message-target'),
+    ).toBeDefined()
+    expect(acyclic(edges)).toBe(true)
+
+    const serialized = JSON.stringify(flow)
+    for (const secret of [
+      'PROMPT_BODY_SECRET',
+      'RESPONSE_BODY_SECRET',
+      'TOOL_INPUT_SECRET',
+      'TOOL_OUTPUT_SECRET',
+      'TEAM_MESSAGE_SECRET',
+      '/home/george/private.txt',
+      'private.txt',
+      'job-1',
+      'req-1',
+      'inputSummary',
+      'markdown',
+    ])
+      expect(serialized, secret).not.toContain(secret)
+  })
+
+  it('leaves every unknown fact absent instead of guessing it', () => {
+    const flow = buildAgentFlow({
+      sessionId: 'session-root',
+      turnTimings: { '1': { startedAt: 1_000, endedAt: 2_000, endReason: 'completed' } },
+      subagents: [
+        {
+          kind: 'child',
+          id: 'member-1',
+          label: 'Same id as team member',
+          activity: 'inactive',
+          parentSessionId: 'session-root',
+          mode: 'one-shot',
+          hasChildren: false,
+        },
+      ],
+      nodes: [
+        {
+          kind: 'assistant-message',
+          id: 'assistant:1:1',
+          markdown: 'answer',
+          streaming: false,
+          turn: 1,
+          step: 1,
+          timing: { stepStartTime: 1_000, firstTokenTime: null, completedTime: 2_000 },
+        },
+        {
+          kind: 'tool',
+          id: 'call-1',
+          tool: {
+            id: 'call-1',
+            name: 'bash',
+            category: 'execution',
+            title: 'bash job-1',
+            status: 'completed',
+            turn: 1,
+            step: 1,
+            startedAt: '2026-01-01T00:00:01.000Z',
+            completedAt: '2026-01-01T00:00:01.500Z',
+            metadata: { jobId: 'job-1', providerRequestId: 'req-1' },
+          },
+        },
+        {
+          kind: 'team',
+          id: 'team:member:team-1:member-1',
+          activity: {
+            kind: 'member',
+            id: 'team:member:team-1:member-1',
+            teamId: 'team-1',
+            memberId: 'member-1',
+            name: 'Planner',
+            phase: 'active',
+          },
+        },
+      ],
+    })
+    const model = nodeById(flow.nodes, 'model:assistant:1:1')
+    expect(model.firstTokenAt).toBeUndefined()
+    expect(Object.hasOwn(model, 'firstTokenAt')).toBe(false)
+    expect(model.startedAt).toBe(1_000)
+    expect(model.endedAt).toBe(2_000)
+
+    const teamMember = nodeById(flow.nodes, 'team-member:team-1:member-1')
+    expect(edge(flow.edges, teamMember.id, 'subagent:member-1', 'agent-subagent')).toBeUndefined()
+    expect(edge(flow.edges, 'agent:session-root', teamMember.id, 'agent-subagent')).toBeUndefined()
+    expect(flow.edges.some((entry) => entry.from === teamMember.id && entry.to === 'subagent:member-1')).toBe(
+      false,
+    )
+    expect(
+      flow.edges.some((entry) => entry.from === 'agent:session-root' && entry.to === teamMember.id),
+    ).toBe(false)
+
+    const serialized = JSON.stringify(flow)
+    expect(serialized).not.toContain('job-1')
+    expect(serialized).not.toContain('req-1')
+  })
+
+  it('never fabricates end times or durations for running and unknown nodes', () => {
+    const flow = buildAgentFlow({
+      sessionId: 'session-root',
+      activeTurn: 1,
+      turnTimings: { '1': { startedAt: 100 } },
+      nodes: [
+        {
+          kind: 'assistant-message',
+          id: 'assistant:1:1',
+          markdown: '',
+          streaming: true,
+          turn: 1,
+          step: 1,
+          timing: { stepStartTime: 100, firstTokenTime: 120, completedTime: null },
+        },
+        {
+          kind: 'tool',
+          id: 'call-running',
+          tool: {
+            id: 'call-running',
+            name: 'bash',
+            category: 'execution',
+            title: 'bash',
+            status: 'running',
+            turn: 1,
+            step: 1,
+            startedAt: '2026-01-01T00:00:00.200Z',
+            metadata: {},
+          },
+        },
+        {
+          kind: 'workflow',
+          id: 'workflow:run-live',
+          startedAt: 300,
+          workflow: {
+            id: 'run-live',
+            sessionId: 'session-root',
+            name: 'live',
+            status: 'running',
+            stages: [
+              {
+                id: 'value:0:',
+                phase: '',
+                members: [{ seq: 1, label: 'member', childId: 'child-live', status: 'running' }],
+              },
+            ],
+          },
+          memberTimings: [{ seq: 1, startedAt: 310 }],
+        },
+        {
+          kind: 'team',
+          id: 'team:member:team-1:member-prov',
+          startedAt: 400,
+          updatedAt: 410,
+          activity: {
+            kind: 'member',
+            id: 'team:member:team-1:member-prov',
+            teamId: 'team-1',
+            memberId: 'member-prov',
+            name: 'Scout',
+            phase: 'provisioning',
+          },
+        },
+        {
+          kind: 'team',
+          id: 'team:task:team-1:task-pending',
+          startedAt: 420,
+          updatedAt: 430,
+          activity: {
+            kind: 'task',
+            id: 'team:task:team-1:task-pending',
+            teamId: 'team-1',
+            taskId: 'task-pending',
+            subject: 'Wait',
+            status: 'pending',
+            blockedByCount: 0,
+            writeScopeCount: 0,
+          },
+        },
+        {
+          kind: 'team',
+          id: 'team:message:team-1:message-queued',
+          startedAt: 440,
+          updatedAt: 440,
+          activity: {
+            kind: 'message.queued',
+            id: 'team:message:queued:team-1:message-queued',
+            teamId: 'team-1',
+            messageId: 'message-queued',
+            senderName: 'Scout',
+            targetId: 'member-prov',
+          },
+        },
+      ],
+    })
+    const turn = nodeById(flow.nodes, 'turn:1')
+    expect(turn).toMatchObject({ status: 'running', startedAt: 100 })
+    expect(turn.endedAt).toBeUndefined()
+    const model = nodeById(flow.nodes, 'model:assistant:1:1')
+    expect(model).toMatchObject({ status: 'running', startedAt: 100, firstTokenAt: 120 })
+    expect(model.endedAt).toBeUndefined()
+    const tool = nodeById(flow.nodes, 'tool:call-running')
+    expect(tool.status).toBe('running')
+    expect(tool.startedAt).toBe(Date.parse('2026-01-01T00:00:00.200Z'))
+    expect(tool.endedAt).toBeUndefined()
+    const workflow = nodeById(flow.nodes, 'workflow:run-live')
+    expect(workflow).toMatchObject({ status: 'running', startedAt: 300 })
+    expect(workflow.endedAt).toBeUndefined()
+    const member = nodeById(flow.nodes, 'workflow:run-live:member:1')
+    expect(member).toMatchObject({ status: 'running', startedAt: 310 })
+    expect(member.endedAt).toBeUndefined()
+    const teamMember = nodeById(flow.nodes, 'team-member:team-1:member-prov')
+    expect(teamMember).toMatchObject({ status: 'provisioning', startedAt: 400, updatedAt: 410 })
+    expect(teamMember.endedAt).toBeUndefined()
+    expect(nodeById(flow.nodes, 'team-task:team-1:task-pending').endedAt).toBeUndefined()
+    expect(nodeById(flow.nodes, 'team-message:team-1:message-queued').endedAt).toBeUndefined()
+    expect(nodeById(flow.nodes, 'subagent:child-live').startedAt).toBeUndefined()
+    expect(nodeById(flow.nodes, 'subagent:child-live').endedAt).toBeUndefined()
+    expect(nodeById(flow.nodes, 'agent:session-root').startedAt).toBeUndefined()
+    expect(flow.nodes.some((node) => node.id === 'user:u1')).toBe(false)
+  })
+
+  it('handles malformed, duplicate, missing-parent and cyclic input deterministically', () => {
+    const malformed = [
+      null,
+      42,
+      {},
+      { kind: 'assistant-message' },
+      { kind: 'assistant-message', id: 5 },
+      { kind: 'tool', id: 'bad-tool', tool: null },
+      { kind: 'workflow', id: 'bad-wf', workflow: { id: 'run-bad', status: 'weird', stages: 'nope' } },
+      { kind: 'team', id: 'bad-team', activity: { kind: 'member', teamId: '', memberId: 'x' } },
+      { kind: 'user-message', id: 'u-ok', markdown: 'first', source: 'user' },
+      { kind: 'user-message', id: 'u-ok', markdown: 'duplicate', source: 'user' },
+      {
+        kind: 'tool',
+        id: 'tool-a',
+        tool: {
+          id: 'tool-a',
+          parentCallId: 'tool-b',
+          name: 'first-name',
+          category: 'tool',
+          title: 'a',
+          status: 'completed',
+          metadata: {},
+        },
+      },
+      {
+        kind: 'tool',
+        id: 'tool-a',
+        tool: {
+          id: 'tool-a',
+          parentCallId: 'tool-b',
+          name: 'duplicate-name',
+          category: 'tool',
+          title: 'a',
+          status: 'completed',
+          metadata: {},
+        },
+      },
+      {
+        kind: 'tool',
+        id: 'tool-b',
+        tool: {
+          id: 'tool-b',
+          parentCallId: 'tool-a',
+          name: 'second-name',
+          category: 'tool',
+          title: 'b',
+          status: 'completed',
+          metadata: {},
+        },
+      },
+      {
+        kind: 'tool',
+        id: 'tool-c',
+        tool: {
+          id: 'tool-c',
+          parentCallId: 'missing-parent',
+          name: 'orphan',
+          category: 'tool',
+          title: 'c',
+          status: 'completed',
+          metadata: {},
+        },
+      },
+    ] as unknown as TimelineNode[]
+    const source: AgentFlowSource = {
+      sessionId: 'session-root',
+      activeTurn: 'bad' as unknown as number,
+      closedTurns: [1, 'bad' as unknown as number],
+      turnTimings: {
+        bogus: { startedAt: 1 },
+        '2': { startedAt: -5, endedAt: 'bad' as unknown as number },
+      },
+      subagents: [
+        { kind: 'child', id: 5 } as unknown as SubagentView,
+        { kind: 'child', id: 'a', parentSessionId: 'b', activity: 'running' } as unknown as SubagentView,
+        { kind: 'child', id: 'b', parentSessionId: 'a', activity: 'running' } as unknown as SubagentView,
+      ],
+      nodes: malformed,
+    }
+    const flow = buildAgentFlow(source)
+    expect(flow.nodes.filter((node) => node.kind === 'user').map((node) => node.id)).toEqual(['user:u-ok'])
+    expect(flow.nodes.filter((node) => node.kind === 'tool').map((node) => node.id)).toEqual([
+      'tool:tool-a',
+      'tool:tool-b',
+      'tool:tool-c',
+    ])
+    expect(nodeById(flow.nodes, 'tool:tool-a').label).toBe('first-name')
+    expect(flow.nodes.some((node) => node.id === 'workflow:run-bad')).toBe(true)
+    expect(nodeById(flow.nodes, 'workflow:run-bad').status).toBe('unknown')
+    expect(flow.nodes.filter((node) => node.kind === 'team')).toHaveLength(0)
+    const subagentEdges = flow.edges.filter((entry) => entry.kind === 'agent-subagent')
+    expect(subagentEdges).toHaveLength(1)
+    expect(acyclic(flow.edges)).toBe(true)
+    const toolEdges = flow.edges.filter((entry) => entry.kind === 'tool-subcall')
+    expect(toolEdges).toHaveLength(1)
+    expect(toolEdges[0]).toMatchObject({ from: 'tool:tool-b', to: 'tool:tool-a' })
+    expect(flow.edges.some((entry) => entry.to === 'tool:tool-c' && entry.kind === 'tool-subcall')).toBe(
+      false,
+    )
+    expect(JSON.stringify(buildAgentFlow(source))).toBe(JSON.stringify(flow))
+  })
+
+  it('caps node count, keeps the newest window and marks truncation', () => {
+    const nodes: TimelineNode[] = Array.from({ length: 600 }, (_, index) => ({
+      kind: 'user-message',
+      id: `u${index}`,
+      markdown: `message ${index}`,
+      source: 'user',
+    }))
+    const flow = buildAgentFlow({ nodes })
+    expect(flow.truncated).toBe(true)
+    expect(flow.nodes).toHaveLength(AGENT_FLOW_MAX_NODES)
+    expect(flow.nodes[0]?.id).toBe('user:u88')
+    expect(flow.nodes.at(-1)?.id).toBe('user:u599')
+    expect(JSON.stringify(buildAgentFlow({ nodes }))).toBe(JSON.stringify(flow))
+  })
+
+  it('caps edge count and marks truncation without dropping nodes', () => {
+    const nodes: TimelineNode[] = []
+    for (let index = 0; index < 250; index += 1) {
+      nodes.push({
+        kind: 'team',
+        id: `team:member:team-1:member-${index}`,
+        activity: {
+          kind: 'member',
+          id: `team:member:team-1:member-${index}`,
+          teamId: 'team-1',
+          memberId: `member-${index}`,
+          name: `Member ${index}`,
+          phase: 'active',
+        },
+      })
+      nodes.push({
+        kind: 'team',
+        id: `team:task:team-1:task-${index}`,
+        activity: {
+          kind: 'task',
+          id: `team:task:team-1:task-${index}`,
+          teamId: 'team-1',
+          taskId: `task-${index}`,
+          subject: `Task ${index}`,
+          status: 'in_progress',
+          ownerId: `member-${index}`,
+          blockedByCount: 0,
+          writeScopeCount: 0,
+        },
+      })
+    }
+    const flow = buildAgentFlow({ sessionId: 'session-root', nodes })
+    expect(flow.truncated).toBe(true)
+    expect(flow.edges).toHaveLength(AGENT_FLOW_MAX_EDGES)
+    expect(flow.nodes.length).toBeLessThanOrEqual(AGENT_FLOW_MAX_NODES)
+    expect(flow.nodes.length).toBeGreaterThan(500)
+  })
+
+  it('memoises unchanged source fields and recomputes when they change', () => {
+    const project = createAgentFlowProjector()
+    const source: AgentFlowSource = {
+      sessionId: 'session-root',
+      turnTimings: { '1': { startedAt: 1_000, endedAt: 2_000, endReason: 'completed' } },
+      nodes: [
+        {
+          kind: 'assistant-message',
+          id: 'assistant:1:1',
+          markdown: 'answer',
+          streaming: false,
+          turn: 1,
+          step: 1,
+          timing: { stepStartTime: 1_000, firstTokenTime: null, completedTime: 2_000 },
+        },
+      ],
+    }
+    const first = project(source)
+    expect(project(source)).toBe(first)
+    expect(project({ ...source })).toBe(first)
+    const next = project({ ...source, activeTurn: 2 })
+    expect(next).not.toBe(first)
+    expect(buildAgentFlow({ ...source, activeTurn: 2 })).toEqual(next)
+  })
+})
+
+describe('timeline timing retention for the flow projection', () => {
+  it('keeps mapped turn, workflow member and team event times through the reducer', () => {
+    const events: BackendEvent[] = [
+      { type: 'turn.started', sessionId: 'session-1', turn: 1, time: 1_000 },
+      {
+        type: 'workflow.started',
+        sessionId: 'session-1',
+        time: 3_000,
+        workflow: { id: 'run-1', sessionId: 'session-1', name: 'audit', status: 'running', stages: [] },
+      },
+      {
+        type: 'workflow.member.started',
+        sessionId: 'session-1',
+        time: 3_100,
+        runId: 'run-1',
+        phase: 'scan',
+        member: { seq: 1, label: 'check', childId: 'child-1', status: 'running' },
+      },
+      {
+        type: 'workflow.member.ended',
+        sessionId: 'session-1',
+        time: 3_400,
+        runId: 'run-1',
+        seq: 1,
+        outcome: 'completed',
+      },
+      {
+        type: 'workflow.ended',
+        sessionId: 'session-1',
+        time: 3_500,
+        runId: 'run-1',
+        stopReason: 'completed',
+      },
+      {
+        type: 'team.updated',
+        sessionId: 'session-1',
+        time: 4_000,
+        activity: {
+          kind: 'member',
+          id: 'team:member:team-1:member-1',
+          teamId: 'team-1',
+          memberId: 'member-1',
+          name: 'Planner',
+          phase: 'active',
+        },
+      },
+      { type: 'turn.ended', sessionId: 'session-1', turn: 1, reason: 'completed', time: 5_000 },
+    ]
+    const state = reduceTimelineBatch(
+      { sessionId: 'session-1', nodes: [], lastSequence: -1 },
+      events.map((event, index) => ({ sequence: index + 1, event })),
+    )
+    expect(state.turnTimings?.['1']).toEqual({
+      startedAt: 1_000,
+      endedAt: 5_000,
+      endReason: 'completed',
+    })
+    expect(state.nodes.find((node) => node.kind === 'workflow')).toMatchObject({
+      kind: 'workflow',
+      startedAt: 3_000,
+      endedAt: 3_500,
+      memberTimings: [{ seq: 1, startedAt: 3_100, endedAt: 3_400 }],
+    })
+    expect(state.nodes.find((node) => node.kind === 'team')).toMatchObject({
+      kind: 'team',
+      startedAt: 4_000,
+      updatedAt: 4_000,
+    })
+
+    const flow = buildAgentFlow(state)
+    expect(nodeById(flow.nodes, 'turn:1')).toMatchObject({
+      status: 'completed',
+      startedAt: 1_000,
+      endedAt: 5_000,
+    })
+    expect(nodeById(flow.nodes, 'workflow:run-1')).toMatchObject({
+      status: 'completed',
+      startedAt: 3_000,
+      endedAt: 3_500,
+    })
+    expect(nodeById(flow.nodes, 'workflow:run-1:member:1')).toMatchObject({
+      status: 'completed',
+      startedAt: 3_100,
+      endedAt: 3_400,
+    })
+    expect(nodeById(flow.nodes, 'team-member:team-1:member-1')).toMatchObject({
+      status: 'active',
+      startedAt: 4_000,
+      updatedAt: 4_000,
+    })
+  })
+
+  it('omits turn boundary times when events arrived without a valid time', () => {
+    const state = reduceTimelineBatch({ sessionId: 'session-1', nodes: [], lastSequence: -1 }, [
+      { sequence: 1, event: { type: 'turn.started', sessionId: 'session-1', turn: 1 } },
+      { sequence: 2, event: { type: 'turn.ended', sessionId: 'session-1', turn: 1, reason: 'completed' } },
+    ])
+    expect(state.turnTimings?.['1']).toEqual({ endReason: 'completed' })
+    const flow = buildAgentFlow(state)
+    const turn = nodeById(flow.nodes, 'turn:1')
+    expect(turn.status).toBe('completed')
+    expect(turn.startedAt).toBeUndefined()
+    expect(turn.endedAt).toBeUndefined()
+  })
+})

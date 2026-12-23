@@ -2,7 +2,7 @@
 
 English | [简体中文](ui-scenarios.md)
 
-This inventory contains 142 daily scenarios defined by user intent and observable outcomes. History sizes, layouts and input samples are variants of a scenario, not additional behavior coverage.
+This inventory contains 143 daily scenarios defined by user intent and observable outcomes. History sizes, layouts and input samples are variants of a scenario, not additional behavior coverage.
 
 Browser status: `B` means at least one representative behavior is registered in `pnpm test:ui-stability`; `G` means browser behavior coverage is still needed. A `B` does not imply all branches or environments in that row are covered. The command also runs the explicitly selected functional suites in `scripts/ui-behavior-suites.mjs`, including the scroll behavior regressions. Component tests listed for an area are a foundation, not proof that every branch has full-page coverage. `DSH_UI_GROUP=daily` runs only full-App browser cases; `DSH_UI_SCENARIO` runs a named browser case. These filtered runs do not run the functional suites. Generated JSON reports record actual run results. Native files, windows, drag handoff, credentials, real DSH and assistive technology require separate acceptance.
 
@@ -131,6 +131,7 @@ Existing component/protocol foundation: [features/chat/Timeline.spec.tsx](../app
 | READ-08 | Render code, tables, math, frontmatter and long links | Keep content intact and overflow locally bounded            | G       |
 | READ-09 | Copy text/code and follow a link                      | Copy exact content; refuse/retry links visibly              | G       |
 | READ-10 | Finish, fail or interrupt a streamed answer           | Render truthful terminal state without losing accepted text | G       |
+| READ-11 | Open Flow, inspect a node and reveal it in chat       | Show lanes/links, Unknown gaps and reveal availability      | G       |
 
 ## Tools, reasoning and process details
 
@@ -166,16 +167,16 @@ Existing component/protocol foundation: [features/interactions/UserQuestionCard.
 
 Existing component/protocol foundation: [features/sessions/SessionDrawer.spec.tsx](../apps/webview/src/features/sessions/SessionDrawer.spec.tsx).
 
-| ID     | Action or situation                               | Observable outcome                                   | Browser |
-| ------ | ------------------------------------------------- | ---------------------------------------------------- | ------- |
-| NAV-01 | Open each drawer from its public entry            | The requested surface and title become visible       | B       |
-| NAV-02 | Close a drawer with Escape and restore focus      | Return focus to a visible trigger                    | B       |
-| NAV-03 | Dismiss the inner popup before the outer dialog   | Escape closes the innermost active layer first       | B       |
-| NAV-04 | Tab/Shift+Tab in a modal                          | Keep keyboard focus in the active modal              | B       |
-| NAV-05 | Click outside a popover or reopen it              | Dismiss/reopen reliably without losing draft text    | B       |
-| NAV-06 | Open menus near screen edges or in a short window | Options stay visible and clickable                   | B       |
-| NAV-07 | Move among Chat/Trajectory and search results     | Show the intended view/result with correct focus     | G       |
-| NAV-08 | Open dialogs from menus during streaming          | Close the source menu and preserve independent input | B       |
+| ID     | Action or situation                                | Observable outcome                                   | Browser |
+| ------ | -------------------------------------------------- | ---------------------------------------------------- | ------- |
+| NAV-01 | Open each drawer from its public entry             | The requested surface and title become visible       | B       |
+| NAV-02 | Close a drawer with Escape and restore focus       | Return focus to a visible trigger                    | B       |
+| NAV-03 | Dismiss the inner popup before the outer dialog    | Escape closes the innermost active layer first       | B       |
+| NAV-04 | Tab/Shift+Tab in a modal                           | Keep keyboard focus in the active modal              | B       |
+| NAV-05 | Click outside a popover or reopen it               | Dismiss/reopen reliably without losing draft text    | B       |
+| NAV-06 | Open menus near screen edges or in a short window  | Options stay visible and clickable                   | B       |
+| NAV-07 | Move among Chat/Trajectory/Flow and search results | Show the intended view/result with correct focus     | G       |
+| NAV-08 | Open dialogs from menus during streaming           | Close the source menu and preserve independent input | B       |
 
 ## Settings, providers and account
 

@@ -70,6 +70,7 @@ describe('published rc224 consumed contracts', () => {
       type: 'turn.ended',
       sessionId: 'rc224-refusal-session',
       sequence: rc224RefusalTurnEndEvent.seq,
+      time: rc224RefusalTurnEndEvent.time,
       turn: 1,
       reason: 'error',
       failure: {

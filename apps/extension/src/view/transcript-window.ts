@@ -10,6 +10,7 @@ import {
   type TodoView,
 } from '@dsh-vscode/domain'
 import {
+  TURN_TIMINGS_LIMIT,
   reduceTimeline,
   appendedTextNodeChars,
   isRedundantTurnFailureNotice,
@@ -95,6 +96,7 @@ interface WindowMetadataSource {
   readonly lastSequence: number
   readonly activeTurn: number | undefined
   readonly tokenUsage: TranscriptWindow['tokenUsage']
+  readonly turnTimings: TranscriptWindow['turnTimings']
   readonly hasMore: boolean
   readonly before: number | undefined
   readonly historical: boolean
@@ -465,11 +467,23 @@ export class TranscriptWindowService {
         throw stale()
       const older = this.project(sessionId, page, previous.child, before, previous.cwd)
       const currentIds = new Set(previous.timeline.nodes.map((node) => node.id))
+      const turnTimings =
+        older.timeline.turnTimings === undefined
+          ? previous.timeline.turnTimings
+          : previous.timeline.turnTimings === undefined
+            ? older.timeline.turnTimings
+            : Object.fromEntries(
+                Object.entries({
+                  ...older.timeline.turnTimings,
+                  ...previous.timeline.turnTimings,
+                }).slice(-TURN_TIMINGS_LIMIT),
+              )
       const merged: Resident = {
         ...previous,
         expanded: true,
         timeline: {
           ...previous.timeline,
+          ...(turnTimings === undefined ? {} : { turnTimings }),
           nodes: [
             ...older.timeline.nodes.filter((node) => !currentIds.has(node.id)),
             ...previous.timeline.nodes,
@@ -1258,13 +1272,16 @@ export class TranscriptWindowService {
         ([key, value]) =>
           [key, value.attempts.length > 256 ? { ...value, invalid: true, attempts: [] } : value] as const,
       )
-    const { nodeChangeBase: _base, closedTurns, ...rest } = resident.timeline
+    const { nodeChangeBase: _base, closedTurns, turnTimings, ...rest } = resident.timeline
     void _base
     resident.timeline = {
       ...rest,
       nodes,
       nodeChangeStart: 0,
       ...(closedTurns === undefined ? {} : { closedTurns: closedTurns.slice(-64) }),
+      ...(turnTimings === undefined
+        ? {}
+        : { turnTimings: Object.fromEntries(Object.entries(turnTimings).slice(-TURN_TIMINGS_LIMIT)) }),
       stepTimings: Object.fromEntries(Object.entries(resident.timeline.stepTimings ?? {}).slice(-64)),
       turnUsageTracking: Object.fromEntries(tracking),
       commandModes: Object.fromEntries(Object.entries(resident.timeline.commandModes ?? {}).slice(-64)),
@@ -1305,6 +1322,9 @@ export class TranscriptWindowService {
         ...(resident.before === undefined ? {} : { beforeSequence: resident.before }),
         ...(resident.timeline.activeTurn === undefined ? {} : { activeTurn: resident.timeline.activeTurn }),
         ...(resident.timeline.tokenUsage === undefined ? {} : { tokenUsage: resident.timeline.tokenUsage }),
+        ...(resident.timeline.turnTimings === undefined
+          ? {}
+          : { turnTimings: resident.timeline.turnTimings }),
       },
       resident.cwd,
     )
@@ -1350,6 +1370,7 @@ export class TranscriptWindowService {
       lastSequence: resident.timeline.lastSequence,
       activeTurn: resident.timeline.activeTurn,
       tokenUsage: resident.timeline.tokenUsage,
+      turnTimings: resident.timeline.turnTimings,
       hasMore: resident.hasMore,
       before: resident.before,
       historical: resident !== this.tail,

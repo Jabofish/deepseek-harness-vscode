@@ -89,6 +89,7 @@ export function transcriptTimeline(window: TranscriptWindow, previous?: Timeline
     eventCount,
     ...(window.tokenUsage === undefined ? {} : { tokenUsage: window.tokenUsage }),
     ...(window.activeTurn === undefined ? {} : { activeTurn: window.activeTurn }),
+    ...(window.turnTimings === undefined ? {} : { turnTimings: window.turnTimings }),
   }
 }
 

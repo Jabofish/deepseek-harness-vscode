@@ -81,6 +81,27 @@ class Client {
 }
 
 describe('Webview installs Host windows', () => {
+  it('retains mapped turn boundary times on the timeline state', async () => {
+    const client = new Client()
+    client.open = (sessionId) =>
+      Promise.resolve({
+        ...detail(sessionId),
+        transcript: {
+          ...window(sessionId),
+          turnTimings: { '1': { startedAt: 1_000, endedAt: 2_000, endReason: 'completed' } },
+        },
+      })
+    const store = createAppStore(client as unknown as ProtocolClient)
+    try {
+      await store.openSession('s')
+      expect(store.timeline.turnTimings).toEqual({
+        '1': { startedAt: 1_000, endedAt: 2_000, endReason: 'completed' },
+      })
+    } finally {
+      store.dispose()
+    }
+  })
+
   it('loads the complete message text through the content route', async () => {
     const client = new Client()
     const store = createAppStore(client as unknown as ProtocolClient)

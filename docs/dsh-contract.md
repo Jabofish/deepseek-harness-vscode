@@ -393,6 +393,7 @@ Alpha `session/modelCatalog` 的部署默认、可路由 Provider、分组与失
 
 ## 其他精确能力边界
 
+- 事件映射在 `turn.started`、`turn.ended`、工作流和 Agent Team 领域事件上保留可选的毫秒级 `time`。缺失或畸形的时间保持缺失，不会生成，历史行保留同一映射事件时间。时间线仅在映射事件提供时间时保留回合边界时间、工作流运行/成员时间和团队观测时间。
 - Agent Teams 的 `team/message/queued` 承载本体，`team/message/delivered` 只是同一 `teamId`/`messageId` 的回执；合并为一行，不伪造正文。v1 envelope 要求 `delivery`，v2 允许缺省，其他版本 fail closed。
 - `deliverables/presented` 只投影有界的相对文件 DTO；`subagent/catalog` 是父会话目录事实；打开文件经 Host。`workspace/changes` 的权威 summary/diff 仅通过经验证的固定路由读取，不把历史列表冒充持久审查快照。
 - `permissionPresets/catalog` 是权威可选项；目录失效后重读，不保留旧项。Auto 权限需要风险确认。会话二进制文件先上传得到只对原会话有效的 receipt，再提交 prompt；畸形回执、超时或取消不得继续写入，不自动重试非幂等请求。旧版本和子代理不据此宣称支持。

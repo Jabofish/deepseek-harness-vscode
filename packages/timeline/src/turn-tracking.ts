@@ -1,8 +1,18 @@
-import type { TokenUsage } from '@dsh-vscode/domain'
-import type { AssistantTiming, TimelineState, TurnUsageTracking } from './nodes.js'
+import type { TokenUsage, TurnEndReasonKind } from '@dsh-vscode/domain'
+import {
+  TURN_TIMINGS_LIMIT,
+  type AssistantTiming,
+  type TimelineState,
+  type TurnTiming,
+  type TurnUsageTracking,
+} from './nodes.js'
 
-type Snapshot = Pick<TimelineState, 'activeTurn' | 'closedTurns' | 'stepTimings' | 'turnUsageTracking'>
+type Snapshot = Pick<
+  TimelineState,
+  'activeTurn' | 'closedTurns' | 'stepTimings' | 'turnTimings' | 'turnUsageTracking'
+>
 const EMPTY_STEP_TIMINGS: Readonly<Record<string, AssistantTiming>> = Object.freeze({})
+const EMPTY_TURN_TIMINGS: Readonly<Record<string, TurnTiming>> = Object.freeze({})
 const EMPTY_CLOSED_TURNS: ReadonlySet<number> = new Set()
 const EMPTY_TURN_USAGE_TRACKING: Readonly<Record<string, TurnUsageTracking>> = Object.freeze({})
 
@@ -12,7 +22,8 @@ interface TurnTracking {
   readonly readStepTimings: () => Readonly<Record<string, AssistantTiming>>
   readonly hasClosedTurn: (turn: number) => boolean
   readonly readTurnUsage: (turn: number) => TurnUsageTracking | undefined
-  readonly trackTurnStart: (turn: number, duplicate: boolean) => void
+  readonly trackTurnStart: (turn: number, duplicate: boolean, time: number | undefined) => void
+  readonly trackTurnEnd: (turn: number, time: number | undefined, reason: TurnEndReasonKind) => void
   readonly trackStepStart: (turn: number, step: number) => void
   readonly settleUsageAttempt: (
     turn: number,
@@ -37,6 +48,7 @@ interface TurnTracking {
 /** Own a copy-on-write turn/attempt ledger for one immutable reducer transition. */
 export function createTurnTracking(state: Snapshot): TurnTracking {
   let stepTimings: Record<string, AssistantTiming> | undefined
+  let turnTimings: Record<string, TurnTiming> | undefined
   let turnUsageTracking: Record<string, TurnUsageTracking> | undefined
   let activeTurn = state.activeTurn
   let closedTurns: Set<number> | undefined
@@ -45,6 +57,27 @@ export function createTurnTracking(state: Snapshot): TurnTracking {
   const ensureStepTimings = (): Record<string, AssistantTiming> => {
     if (stepTimings === undefined) stepTimings = { ...(state.stepTimings ?? EMPTY_STEP_TIMINGS) }
     return stepTimings
+  }
+  const readTurnTimings = (): Readonly<Record<string, TurnTiming>> =>
+    turnTimings ?? state.turnTimings ?? EMPTY_TURN_TIMINGS
+  const ensureTurnTimings = (): Record<string, TurnTiming> => {
+    if (turnTimings === undefined) turnTimings = { ...(state.turnTimings ?? EMPTY_TURN_TIMINGS) }
+    return turnTimings
+  }
+  const writeTurnTiming = (turn: number, timing: TurnTiming): void => {
+    const key = String(turn)
+    const timings = ensureTurnTimings()
+    const previous = readTurnTimings()[key]
+    if (
+      previous?.startedAt === timing.startedAt &&
+      previous?.endedAt === timing.endedAt &&
+      previous?.endReason === timing.endReason
+    )
+      return
+    timings[key] = timing
+    const keys = Object.keys(timings)
+    if (keys.length <= TURN_TIMINGS_LIMIT) return
+    for (const stale of keys.slice(0, keys.length - TURN_TIMINGS_LIMIT)) delete timings[stale]
   }
   const hasClosedTurn = (turn: number): boolean =>
     closedTurns?.has(turn) ?? state.closedTurns?.includes(turn) ?? false
@@ -61,13 +94,26 @@ export function createTurnTracking(state: Snapshot): TurnTracking {
     if (tracking === undefined) delete turnUsageTracking[key]
     else turnUsageTracking[key] = tracking
   }
-  const trackTurnStart = (turn: number, duplicate: boolean): void => {
+  const trackTurnStart = (turn: number, duplicate: boolean, time: number | undefined): void => {
     const previous = readTurnUsage(turn)
     writeTurnUsage(turn, {
       turnStarted: true,
       invalid: duplicate || previous !== undefined,
       attempts: previous?.attempts ?? [],
       ...(previous?.active === undefined ? {} : { active: previous.active }),
+    })
+    const timing = readTurnTimings()[String(turn)]
+    const startedAt = time ?? timing?.startedAt
+    if (startedAt !== undefined) writeTurnTiming(turn, { startedAt })
+    else if (timing !== undefined) writeTurnTiming(turn, {})
+  }
+  const trackTurnEnd = (turn: number, time: number | undefined, reason: TurnEndReasonKind): void => {
+    const previous = readTurnTimings()[String(turn)]
+    const endedAt = time ?? previous?.endedAt
+    writeTurnTiming(turn, {
+      ...(previous?.startedAt === undefined ? {} : { startedAt: previous.startedAt }),
+      ...(endedAt === undefined ? {} : { endedAt }),
+      endReason: reason,
     })
   }
   const trackStepStart = (turn: number, step: number): void => {
@@ -184,6 +230,7 @@ export function createTurnTracking(state: Snapshot): TurnTracking {
     hasClosedTurn,
     readTurnUsage,
     trackTurnStart,
+    trackTurnEnd,
     trackStepStart,
     settleUsageAttempt,
     scheduleUsageRetry,
@@ -206,12 +253,16 @@ export function createTurnTracking(state: Snapshot): TurnTracking {
     },
     snapshot: (): Snapshot => {
       const nextStepTimings = stepTimings ?? state.stepTimings
+      const nextTurnTimings = turnTimings ?? state.turnTimings
       const nextTurnUsageTracking = turnUsageTracking ?? state.turnUsageTracking
       const nextClosedTurns = closedTurns === undefined ? state.closedTurns : [...closedTurns]
       return {
         ...(nextStepTimings === undefined || Object.keys(nextStepTimings).length === 0
           ? {}
           : { stepTimings: nextStepTimings }),
+        ...(nextTurnTimings === undefined || Object.keys(nextTurnTimings).length === 0
+          ? {}
+          : { turnTimings: nextTurnTimings }),
         ...(nextTurnUsageTracking === undefined || Object.keys(nextTurnUsageTracking).length === 0
           ? {}
           : { turnUsageTracking: nextTurnUsageTracking }),

@@ -22,6 +22,7 @@ import { ExportDialog } from './features/export/ExportDialog.js'
 import { GoalsTasksStrip } from './features/goals/GoalsTasksStrip.js'
 import { Timeline } from './features/chat/Timeline.js'
 import { TrajectoryView } from './features/trajectory/TrajectoryView.js'
+import { FlowView } from './features/flow/FlowView.js'
 import { QueuePanel } from './features/input/QueuePanel.js'
 import { ApprovalCard } from './features/interactions/ApprovalCard.js'
 import { UserQuestionCard } from './features/interactions/UserQuestionCard.js'
@@ -589,6 +590,22 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
                           {t('app.trajectory')}
                         </button>
                       ) : null}
+                      <button
+                        id={CONVERSATION_VIEW_IDS.flow.tab}
+                        data-conversation-view="flow"
+                        className={`dsh-conversation__view-tab${
+                          conversationView === 'flow' ? ' dsh-conversation__view-tab--active' : ''
+                        }`}
+                        type="button"
+                        role="tab"
+                        aria-selected={conversationView === 'flow'}
+                        aria-controls={CONVERSATION_VIEW_IDS.flow.panel}
+                        tabIndex={conversationView === 'flow' ? 0 : -1}
+                        onKeyDown={onConversationTabKeyDown}
+                        onClick={() => setConversationView('flow')}
+                      >
+                        {t('app.flow')}
+                      </button>
                     </div>
                     <SessionTitlePicker
                       active={active}
@@ -824,7 +841,7 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
                         }}
                       />
                     </AnswerableQuestionsProvider>
-                  ) : (
+                  ) : conversationView === 'trajectory' ? (
                     <TrajectoryView
                       sessionId={active.id}
                       contentScope={`${state.connectionEpoch}:${state.timeline.sessionId ?? active.id}`}
@@ -849,6 +866,25 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
                       hasMoreHistory={state.historyHasMore}
                       loadingOlderHistory={state.historyLoading}
                       onLoadOlderHistory={timelineOnLoadOlderHistory}
+                    />
+                  ) : (
+                    <FlowView
+                      sessionId={active.id}
+                      timeline={state.timeline}
+                      subagents={state.subagents.entries}
+                      parentSessionId={state.surface?.parentSessionId ?? active.parentSessionId}
+                      omittedNodeIds={state.transcript?.omittedNodeIds}
+                      panelId={CONVERSATION_VIEW_IDS.flow.panel}
+                      panelLabelledBy={CONVERSATION_VIEW_IDS.flow.tab}
+                      onShowInConversation={(nodeId) => {
+                        if (!state.timeline.nodes.some((node) => node.id === nodeId)) return
+                        setConversationView('chat')
+                        setInspectorReveal({
+                          sessionKey: `${state.connectionEpoch}:${active.id}`,
+                          nodeId,
+                          requestId: crypto.randomUUID(),
+                        })
+                      }}
                     />
                   )}
                   <SubagentActivityStrip

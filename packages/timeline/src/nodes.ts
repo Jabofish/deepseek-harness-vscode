@@ -9,6 +9,7 @@ import type {
   TokenUsage,
   ToolCallView,
   TurnEndFailure,
+  TurnEndReasonKind,
   UserQuestionReplyView,
   WorkflowSummary,
 } from '@dsh-vscode/domain'
@@ -36,6 +37,23 @@ export interface AssistantTiming {
   readonly stepStartTime: number | null
   readonly firstTokenTime: number | null
   readonly completedTime: number | null
+}
+
+/** Durable turn boundary times mapped from `turn/start` and `turn/end`. */
+export interface TurnTiming {
+  readonly startedAt?: number
+  readonly endedAt?: number
+  readonly endReason?: TurnEndReasonKind
+}
+
+/** Bound the per-session turn timing ledger kept in the transcript window. */
+export const TURN_TIMINGS_LIMIT = 256
+
+/** Durable workflow member event times, kept beside the upstream summary. */
+export interface WorkflowMemberTiming {
+  readonly seq: number
+  readonly startedAt?: number
+  readonly endedAt?: number
 }
 
 export type TimelineNode =
@@ -110,8 +128,26 @@ export type TimelineNode =
   | { readonly kind: 'todo'; readonly id: string; readonly todos: readonly TodoView[] }
   | { readonly kind: 'compaction'; readonly id: string; readonly compaction: CompactionView }
   | ModelRetryNode
-  | { readonly kind: 'workflow'; readonly id: string; readonly workflow: WorkflowSummary }
-  | { readonly kind: 'team'; readonly id: string; readonly activity: TeamActivityView }
+  | {
+      readonly kind: 'workflow'
+      readonly id: string
+      readonly workflow: WorkflowSummary
+      /** Epoch milliseconds of the mapped run-start event, when it supplied one. */
+      readonly startedAt?: number
+      /** Epoch milliseconds of the mapped run-end event, when it supplied one. */
+      readonly endedAt?: number
+      /** Member start/end event times keyed by workflow member seq. */
+      readonly memberTimings?: readonly WorkflowMemberTiming[]
+    }
+  | {
+      readonly kind: 'team'
+      readonly id: string
+      readonly activity: TeamActivityView
+      /** Epoch milliseconds of the first observed event for this activity row. */
+      readonly startedAt?: number
+      /** Epoch milliseconds of the latest observed event for this activity row. */
+      readonly updatedAt?: number
+    }
   | {
       readonly kind: 'notice'
       readonly id: string
@@ -158,6 +194,8 @@ export interface TimelineState {
   readonly turnUsageTracking?: Readonly<Record<string, TurnUsageTracking>>
   /** In-flight step boundaries waiting for their assistant message. */
   readonly stepTimings?: Readonly<Record<string, AssistantTiming>>
+  /** Durable turn boundary times keyed by turn number, when DSH supplied them. */
+  readonly turnTimings?: Readonly<Record<string, TurnTiming>>
   /** Durable turn currently open; message.completed only closes a step. */
   readonly activeTurn?: number
   /** Prevent late durable projections from reopening a closed turn. */

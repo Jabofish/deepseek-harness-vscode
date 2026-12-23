@@ -19,6 +19,7 @@ vi.mock('./features/chat/Timeline.js', () => ({
     readonly transcriptView?: string
     readonly performanceUsage?: string
     readonly codingToolsEnabled?: boolean
+    readonly revealTarget?: { readonly nodeId: string; readonly requestId: string }
     readonly onRetryTurn?: (reason: 'failed') => void
     readonly onEditPrompt?: (text: string) => void
     readonly loadFullContent?: (nodeId: string) => Promise<string>
@@ -28,6 +29,7 @@ vi.mock('./features/chat/Timeline.js', () => ({
       data-transcript-view={props.transcriptView}
       data-performance-usage={props.performanceUsage}
       data-coding-tools-enabled={props.codingToolsEnabled}
+      data-reveal-node={props.revealTarget?.nodeId}
     >
       Timeline
       {props.onEditPrompt === undefined ? null : (
@@ -537,6 +539,36 @@ describe('App connected rendering', () => {
 
     expect(screen.getByTestId('timeline')).toBeDefined()
     expect(screen.queryByRole('heading', { name: 'Opening session…' })).toBeNull()
+  })
+
+  it('adds the Flow tab, supports tab keyboard navigation and reveals a source row in chat', () => {
+    const initial = connectedState(true)
+    currentStore = storeFor({
+      ...initial,
+      timeline: {
+        ...initial.timeline,
+        nodes: [{ kind: 'user-message', id: 'u1', markdown: 'Prompt' }],
+      },
+    })
+    const view = render(<App />)
+    const chatTab = screen.getByRole('tab', { name: 'Chat' })
+    const flowTab = screen.getByRole('tab', { name: 'Flow' })
+    expect(chatTab.getAttribute('aria-selected')).toBe('true')
+    expect(flowTab.getAttribute('aria-selected')).toBe('false')
+
+    chatTab.focus()
+    fireEvent.keyDown(chatTab, { key: 'End' })
+    expect(document.activeElement).toBe(flowTab)
+    fireEvent.click(flowTab)
+    expect(flowTab.getAttribute('aria-selected')).toBe('true')
+    const panel = document.getElementById('dsh-conversation-panel-flow')
+    expect(panel).not.toBeNull()
+    const node = view.container.querySelector<HTMLButtonElement>('[data-flow-node-id="user:u1"]')
+    expect(node).not.toBeNull()
+    fireEvent.click(node!)
+    fireEvent.click(screen.getByRole('button', { name: 'Show in conversation' }))
+    expect(chatTab.getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByTestId('timeline').getAttribute('data-reveal-node')).toBe('u1')
   })
 
   it('keeps the sidebar empty-session behaviour unchanged', () => {

@@ -234,13 +234,21 @@ type BackendEventPayload =
       readonly sessionId: string
       readonly patch: SessionConfigurationPatch
     }
-  | { readonly type: 'turn.started'; readonly sessionId: string; readonly turn: number }
+  | {
+      readonly type: 'turn.started'
+      readonly sessionId: string
+      readonly turn: number
+      /** Epoch milliseconds from the durable DSH event, when it supplied a valid time. */
+      readonly time?: number
+    }
   | {
       readonly type: 'turn.ended'
       readonly sessionId: string
       readonly turn: number
       readonly reason: TurnEndReasonKind
       readonly failure?: TurnEndFailure
+      /** Epoch milliseconds from the durable DSH event, when it supplied a valid time. */
+      readonly time?: number
     }
   | {
       readonly type: 'session.added'
@@ -423,13 +431,21 @@ type BackendEventPayload =
       /** Complete queue projection cut, present on DSH alpha171+ wires. */
       readonly asOfSequence?: number
     }
-  | { readonly type: 'workflow.started'; readonly sessionId: string; readonly workflow: WorkflowSummary }
+  | {
+      readonly type: 'workflow.started'
+      readonly sessionId: string
+      readonly workflow: WorkflowSummary
+      /** Epoch milliseconds from the durable DSH event, when it supplied a valid time. */
+      readonly time?: number
+    }
   | {
       readonly type: 'workflow.member.started'
       readonly sessionId: string
       readonly runId: string
       readonly phase: string | null
       readonly member: WorkflowSummary['stages'][number]['members'][number]
+      /** Epoch milliseconds from the durable DSH event, when it supplied a valid time. */
+      readonly time?: number
     }
   | {
       readonly type: 'workflow.member.ended'
@@ -437,14 +453,24 @@ type BackendEventPayload =
       readonly runId: string
       readonly seq: number
       readonly outcome: 'completed' | 'failed' | 'cancelled'
+      /** Epoch milliseconds from the durable DSH event, when it supplied a valid time. */
+      readonly time?: number
     }
   | {
       readonly type: 'workflow.ended'
       readonly sessionId: string
       readonly runId: string
       readonly stopReason: 'completed' | 'cancelled' | 'error'
+      /** Epoch milliseconds from the durable DSH event, when it supplied a valid time. */
+      readonly time?: number
     }
-  | { readonly type: 'team.updated'; readonly sessionId: string; readonly activity: TeamActivityView }
+  | {
+      readonly type: 'team.updated'
+      readonly sessionId: string
+      readonly activity: TeamActivityView
+      /** Epoch milliseconds from the durable DSH event, when it supplied a valid time. */
+      readonly time?: number
+    }
   | {
       /** Parent-owned durable subagent discovery fact; the full catalog is read separately. */
       readonly type: 'subagent.catalog.updated'
