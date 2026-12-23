@@ -7,6 +7,7 @@ import { createSessionDropEditorProvider } from './session-drop-editor.js'
 import type { SessionDirectoryView, SessionNavigation } from '../composition/session-navigation.js'
 
 const host = vi.hoisted(() => ({
+  trusted: true,
   create: vi.fn(),
   input: vi.fn(),
   error: vi.fn(),
@@ -14,6 +15,11 @@ const host = vi.hoisted(() => ({
 }))
 
 vi.mock('vscode', () => ({
+  workspace: {
+    get isTrusted() {
+      return host.trusted
+    },
+  },
   EventEmitter: class {
     private readonly listeners = new Set<(value: unknown) => void>()
     public event = (listener: (value: unknown) => void): { dispose: () => boolean } => {
@@ -68,7 +74,7 @@ interface Fixture {
   readonly provider: NativeSessionList
 }
 
-function fixture(count = 1, connected = false): Fixture {
+function fixture(count = 1, connected = true): Fixture {
   const directory: SessionDirectoryView = {
     workspaces: [
       { id: 'w1', name: 'Project' },
@@ -101,6 +107,85 @@ function fixture(count = 1, connected = false): Fixture {
 }
 
 describe('native session list', () => {
+  it('keeps a clean directory when the view is hidden and reuses it on return', async () => {
+    const { provider, navigation } = fixture(3)
+    provider.setVisible(true)
+    const [workspace] = await provider.getChildren()
+    const rows = await provider.getChildren(workspace)
+    provider.setVisible(false)
+    expect(await provider.getChildren()).toEqual([])
+    provider.setVisible(true)
+    const [returnedWorkspace] = await provider.getChildren()
+    expect(await provider.getChildren(returnedWorkspace)).toEqual(rows)
+    expect((await provider.getChildren(returnedWorkspace))[0]).toBe(rows[0])
+    expect(navigation.read).toHaveBeenCalledTimes(1)
+    provider.dispose()
+  })
+
+  it('rechecks a directory changed while hidden before returning old rows', async () => {
+    const { provider, navigation, directory } = fixture(2)
+    provider.setVisible(true)
+    const [workspace] = await provider.getChildren()
+    const [row] = await provider.getChildren(workspace)
+    provider.setVisible(false)
+    provider.refresh()
+    navigation.read.mockResolvedValue({ ...directory, sessions: [] })
+    provider.setVisible(true)
+    expect(provider.session(row)).toBeUndefined()
+    const [currentWorkspace] = await provider.getChildren()
+    expect(await provider.getChildren(currentWorkspace)).toEqual([])
+    expect(navigation.read).toHaveBeenCalledTimes(2)
+    provider.dispose()
+  })
+
+  it.each(['trust', 'connection'] as const)(
+    'does not reuse a hidden directory after losing %s',
+    async (loss) => {
+      const { provider, navigation } = fixture(2)
+      provider.setVisible(true)
+      const [workspace] = await provider.getChildren()
+      const [row] = await provider.getChildren(workspace)
+      provider.setVisible(false)
+      if (loss === 'trust') host.trusted = false
+      else Object.assign(navigation, { connected: false })
+      navigation.read.mockRejectedValue(new Error('Unavailable'))
+      try {
+        provider.setVisible(true)
+        expect(provider.session(row)).toBeUndefined()
+        expect(await provider.getChildren()).toEqual([])
+        expect(navigation.read).toHaveBeenCalledTimes(2)
+      } finally {
+        host.trusted = true
+        provider.dispose()
+      }
+    },
+  )
+
+  it('aborts a hidden in-flight read and ignores its late result', async () => {
+    const { provider, navigation, directory } = fixture(2)
+    let finish!: (value: SessionDirectoryView) => void
+    navigation.read.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    provider.setVisible(true)
+    const pending = provider.getChildren()
+    const signal = navigation.read.mock.calls[0]![0]
+    provider.setVisible(false)
+    expect(signal.aborted).toBe(true)
+    navigation.read.mockResolvedValue({ ...directory, sessions: [] })
+    provider.setVisible(true)
+    await provider.getChildren()
+    finish(directory)
+    expect(await pending).toEqual(await provider.getChildren())
+    expect(navigation.read).toHaveBeenCalledTimes(2)
+    const [workspace] = await provider.getChildren()
+    expect(await provider.getChildren(workspace)).toEqual([])
+    provider.dispose()
+  })
+
   it('wires native actions, respects cancelled rename and releases its commands and pending work', async () => {
     const { navigation } = fixture()
     const disposed = vi.fn()
@@ -120,19 +205,73 @@ describe('native session list', () => {
     const provider = options.treeDataProvider as NativeSessionList
     const [workspace] = await provider.getChildren()
     const [row] = await provider.getChildren(workspace)
+    navigation.onDidChange.mock.calls[0]![0]('selection')
+    expect(reveal).toHaveBeenCalledWith(row, { select: true, focus: false })
     await host.commands.get('dsh.sessions.rename')!(row)
     expect(navigation.rename).not.toHaveBeenCalled()
     host.input.mockResolvedValue('New title')
     await host.commands.get('dsh.sessions.rename')!(row)
     expect(navigation.rename).toHaveBeenCalledWith('s0', 'New title', expect.any(AbortSignal))
     await host.commands.get('dsh.sessions.openInEditor')!(row)
-    expect(navigation.open).toHaveBeenCalledWith('s0', true, expect.any(AbortSignal))
+    expect(navigation.open).toHaveBeenCalledWith('s0', true, expect.any(AbortSignal), 'Chat 0')
     const signal = navigation.open.mock.calls[0]![2]
     registration.dispose()
     registration.dispose()
     expect(signal.aborted).toBe(true)
     expect(disposed).toHaveBeenCalledOnce()
     expect(host.commands.size).toBe(0)
+  })
+
+  it('reveals a selection without refreshing the tree and still publishes directory metadata', async () => {
+    const { provider, navigation, directory, loaded } = fixture(2)
+    provider.setVisible(true)
+    const [workspace] = await provider.getChildren()
+    const rows = await provider.getChildren(workspace)
+    const changed = vi.fn()
+    provider.onDidChangeTreeData(changed)
+    loaded.mockClear()
+    Object.assign(navigation, { activeSessionId: 's1' })
+    expect(provider.selectionChanged()).toBe(rows[1])
+    expect(changed).not.toHaveBeenCalled()
+    expect(loaded).toHaveBeenCalledWith(undefined)
+    expect(navigation.read).toHaveBeenCalledTimes(1)
+
+    navigation.read.mockResolvedValue({
+      ...directory,
+      sessions: directory.sessions.map((session) =>
+        session.id === 's1' ? { ...session, title: 'Updated title', status: 'running' } : session,
+      ),
+    })
+    provider.refresh()
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled())
+    const [updatedWorkspace] = await provider.getChildren()
+    const updatedRows = await provider.getChildren(updatedWorkspace)
+    expect(provider.getTreeItem(updatedRows[1]!).label).toBe('Updated title')
+    expect(provider.getTreeItem(updatedRows[1]!).description).toBe('Running')
+    provider.dispose()
+  })
+
+  it('refreshes membership when selecting or leaving a blank session', async () => {
+    const { provider, navigation, directory, loaded } = fixture(3)
+    navigation.read.mockResolvedValue({
+      ...directory,
+      workspaces: [directory.workspaces[0]!],
+      sessions: directory.sessions.map((session) => ({ ...session, blank: session.id === 's1' })),
+    })
+    provider.setVisible(true)
+    expect(await provider.getChildren()).toHaveLength(2)
+    const changed = vi.fn()
+    provider.onDidChangeTreeData(changed)
+    Object.assign(navigation, { activeSessionId: 's1' })
+    expect(provider.selectionChanged()?.session.id).toBe('s1')
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(await provider.getChildren()).toHaveLength(3)
+    Object.assign(navigation, { activeSessionId: 's2' })
+    expect(provider.selectionChanged()?.session.id).toBe('s2')
+    expect(changed).toHaveBeenCalledTimes(2)
+    expect(await provider.getChildren()).toHaveLength(2)
+    expect(loaded).toHaveBeenLastCalledWith(undefined)
+    provider.dispose()
   })
 
   it('passes native URI drags through the existing drop provider into the accepted editor group', async () => {

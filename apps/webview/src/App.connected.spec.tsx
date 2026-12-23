@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppState, AppStore, DshSettingsSnapshot } from './app/store.js'
 import type * as StoreModule from './app/store.js'
 
+import * as bridge from './vscode-api.js'
+
 let currentStore: AppStore
 
 vi.mock('./app/store.js', () => ({
@@ -474,6 +476,36 @@ function presetSelectionState(enabled: boolean, defaultPresetId: string | undefi
 }
 
 describe('App connected rendering', () => {
+  it('posts app.ready before titlebar and focus reports without waiting for startup data', () => {
+    const order: string[] = []
+    const ready = vi.spyOn(bridge, 'hasVsCodeApi').mockReturnValue(true)
+    const api = vi.spyOn(bridge, 'getVsCodeApi').mockReturnValue({
+      postMessage: () => {
+        order.push('layout')
+      },
+      getState: () => undefined,
+      setState: () => undefined,
+    })
+    currentStore = storeFor(connectedState(true))
+    vi.spyOn(currentStore, 'initialize').mockImplementation(() => {
+      order.push('ready')
+      return new Promise<void>(() => undefined)
+    })
+    vi.spyOn(currentStore, 'reportSurfaceFocus').mockImplementation(() => {
+      order.push('focus')
+      return Promise.resolve()
+    })
+    try {
+      const view = render(<App />)
+      expect(order).toEqual(['ready', 'layout', 'focus'])
+      view.unmount()
+      fireEvent.focus(window)
+      expect(order).toHaveLength(3)
+    } finally {
+      ready.mockRestore()
+      api.mockRestore()
+    }
+  })
   it('offers the session picker while a bound editor has no loaded conversation', () => {
     const initial = connectedState(true)
     currentStore = storeFor({

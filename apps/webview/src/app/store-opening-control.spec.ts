@@ -287,6 +287,25 @@ describe('AppStore session gap healing', () => {
     createdClient.dispose()
   })
 
+  it('does not reopen the previous session when a failed target overflowed its own control buffer', async () => {
+    let reject!: (error: Error) => void
+    const response = new Promise<never>((_, fail) => {
+      reject = fail
+    })
+    const { store, client } = makeStore({
+      openResponseForCall: (call) => (call === 2 ? response : undefined),
+    })
+    await store.openSession(activeSession.id)
+    const opening = store.openSession('other')
+    for (let i = 1; i <= 150; i++)
+      client.emit(hostEvent(i, 'session.status', { sessionId: 'other', status: 'running' }))
+    reject(new Error('unavailable'))
+    await expect(opening).rejects.toThrow()
+    expect(store.activeSessionId).toBe(activeSession.id)
+    expect(client.requests.filter((request) => request.type === 'session.open')).toHaveLength(2)
+    store.dispose()
+  })
+
   it('keeps an approval that arrives during the open instead of clearing it on first paint', async () => {
     const sessionId = activeSession.id
     const permission = {

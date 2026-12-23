@@ -32,6 +32,7 @@ import { useI18n } from '../../i18n.js'
 import {
   ARCHIVE_FILTERS,
   SEARCH_QUERY_MAX_CODE_UNITS,
+  indexWorkspaceSessions,
   projectSessionLists,
   renameConflictFor,
   sanitizeSearchQuery,
@@ -39,10 +40,20 @@ import {
   workspaceSessionsFor,
   type ArchiveFilter,
   type RenameTarget,
+  type SessionListProjection,
   type SessionListProjectionInput,
 } from './session-drawer-model.js'
 import { useSessionContentSearch } from './useSessionContentSearch.js'
 import { readSessionListPreferences, rememberSessionListPreferences } from './session-list-preferences.js'
+
+const EMPTY_SESSIONS: readonly SessionSummary[] = []
+const EMPTY_LIST_PROJECTION: SessionListProjection = {
+  current: EMPTY_SESSIONS,
+  grouped: [],
+  contentMatches: EMPTY_SESSIONS,
+  archivedInScope: EMPTY_SESSIONS,
+  archived: EMPTY_SESSIONS,
+}
 
 export interface SessionDrawerProps {
   readonly permissions?: readonly PermissionRequest[]
@@ -153,19 +164,22 @@ export const SessionDrawer = memo(function SessionDrawer(props: SessionDrawerPro
     if (!isControlled) setInternalOpen(resolved)
     props.onOpenChange?.(resolved)
   }
-  const activeSession = props.sessions.find((session) => session.id === props.activeSessionId)
+  const activeSession = useMemo(
+    () => props.sessions.find((session) => session.id === props.activeSessionId),
+    [props.sessions, props.activeSessionId],
+  )
   const activeWorkspace =
     props.workspaces.find((workspace) => workspace.id === activeSession?.workspaceId) ?? props.workspaces[0]
-  const archivedWorkspaceIds = new Set(props.archivedSessions.map((session) => session.workspaceId))
-  const archivedSessionIds = new Set(props.archivedSessions.map((session) => session.id))
-  const visibleWorkspaces =
-    archiveFilter === 'archived'
-      ? props.workspaces.filter(
-          (workspace) =>
-            archivedWorkspaceIds.has(workspace.id) ||
-            workspace.sessionIds?.some((sessionId) => archivedSessionIds.has(sessionId)) === true,
-        )
-      : props.workspaces
+  const visibleWorkspaces = useMemo(() => {
+    if (archiveFilter !== 'archived') return props.workspaces
+    const archivedWorkspaceIds = new Set(props.archivedSessions.map((session) => session.workspaceId))
+    const archivedSessionIds = new Set(props.archivedSessions.map((session) => session.id))
+    return props.workspaces.filter(
+      (workspace) =>
+        archivedWorkspaceIds.has(workspace.id) ||
+        workspace.sessionIds?.some((sessionId) => archivedSessionIds.has(sessionId)) === true,
+    )
+  }, [archiveFilter, props.archivedSessions, props.workspaces])
   const selectedWorkspace =
     visibleWorkspaces.find((workspace) => workspace.id === selectedWorkspaceId) ??
     visibleWorkspaces.find((workspace) => workspace.id === props.preferredWorkspaceId) ??
@@ -183,7 +197,10 @@ export const SessionDrawer = memo(function SessionDrawer(props: SessionDrawerPro
     archiveFilter,
     onSearch,
   })
-  const contentMatches = contentSearch.query === trimmedSearchQuery ? contentSearch.matches : []
+  const contentMatches =
+    contentSearch.query === trimmedSearchQuery && contentSearch.matches.length > 0
+      ? contentSearch.matches
+      : EMPTY_SESSIONS
   const contentSearchHasMore = contentSearch.query === trimmedSearchQuery && contentSearch.searchHasMore
   const query = trimmedSearchQuery.toLowerCase()
   useLayoutEffect(() => {
@@ -289,22 +306,57 @@ export const SessionDrawer = memo(function SessionDrawer(props: SessionDrawerPro
     dialogWasOpen.current = dialogOpen
   }, [dialogOpen])
 
-  const listProjectionInput: SessionListProjectionInput = {
-    sessions: props.sessions,
-    archivedSessions: props.archivedSessions,
-    visibleWorkspaces,
-    activeSessionId: props.activeSessionId,
-    selectedWorkspace,
-    contentMatches,
-    query,
-    sorting,
-    archiveFilter,
-    workspaceDisplay,
-    t,
-  }
+  const listProjectionInput = useMemo<SessionListProjectionInput>(
+    () => ({
+      sessions: props.sessions,
+      archivedSessions: props.archivedSessions,
+      visibleWorkspaces,
+      activeSessionId: props.activeSessionId,
+      selectedWorkspace,
+      contentMatches,
+      query,
+      sorting,
+      archiveFilter,
+      workspaceDisplay,
+      t,
+    }),
+    [
+      props.sessions,
+      props.archivedSessions,
+      visibleWorkspaces,
+      props.activeSessionId,
+      selectedWorkspace,
+      contentMatches,
+      query,
+      sorting,
+      archiveFilter,
+      workspaceDisplay,
+      t,
+    ],
+  )
 
+  const workspaceIndex = useMemo(
+    () =>
+      open
+        ? indexWorkspaceSessions({
+            sessions: props.sessions,
+            archivedSessions: props.archivedSessions,
+            visibleWorkspaces,
+            selectedWorkspace,
+            activeSessionId: props.activeSessionId,
+          })
+        : undefined,
+    [
+      open,
+      props.sessions,
+      props.archivedSessions,
+      visibleWorkspaces,
+      selectedWorkspace,
+      props.activeSessionId,
+    ],
+  )
   const workspaceSessions = (workspace: WorkspaceSummary): readonly SessionSummary[] =>
-    workspaceSessionsFor(listProjectionInput, workspace)
+    workspaceIndex?.get(workspace)?.sessions ?? workspaceSessionsFor(listProjectionInput, workspace)
 
   const {
     current: currentWorkspaceSessions,
@@ -312,8 +364,14 @@ export const SessionDrawer = memo(function SessionDrawer(props: SessionDrawerPro
     contentMatches: contentSearchResults,
     archivedInScope: archivedSessionsToShow,
     archived: filteredArchivedSessions,
-  } = projectSessionLists(listProjectionInput)
-  const matchedWorkspaceGroups = groupedWorkspaceSessions.filter((group) => group.sessions.length > 0)
+  } = useMemo(
+    () => (open ? projectSessionLists(listProjectionInput, workspaceIndex) : EMPTY_LIST_PROJECTION),
+    [open, listProjectionInput, workspaceIndex],
+  )
+  const matchedWorkspaceGroups = useMemo(
+    () => groupedWorkspaceSessions.filter((group) => group.sessions.length > 0),
+    [groupedWorkspaceSessions],
+  )
 
   const openSession = (session: SessionSummary): void => {
     setSelectedWorkspaceId(session.workspaceId)
@@ -526,10 +584,7 @@ export const SessionDrawer = memo(function SessionDrawer(props: SessionDrawerPro
       sorting={sorting}
       sessionCount={
         archiveFilter === 'archived'
-          ? props.archivedSessions.filter(
-              (session) =>
-                session.workspaceId === workspace.id || workspace.sessionIds?.includes(session.id) === true,
-            ).length
+          ? (workspaceIndex?.get(workspace)?.archived.length ?? 0)
           : workspaceSessions(workspace).length
       }
       busy={mutationBusy}

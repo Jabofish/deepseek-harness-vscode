@@ -31,7 +31,6 @@ import { rememberWelcomeDismissal, rememberRuntimeUpdateDismissal } from './app/
 import type { useAppController } from './AppController.js'
 import { CONVERSATION_VIEW_IDS } from './app/conversation-view-ids.js'
 import { useConversationLayout } from './app/ConversationLayoutProvider.js'
-import { useSurfaceFocusReport } from './app/useSurfaceFocusReport.js'
 import { latestAuthoredPrompt, promptHasAttachments } from './features/chat/retry-prompt.js'
 import { setDraftFor } from './app/draft-store.js'
 
@@ -174,7 +173,6 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
     visibleReferenceLoading,
     welcomeVisible,
   } = props
-  useSurfaceFocusReport(store.reportSurfaceFocus)
   const readDiagnostics = useCallback(() => store.readDiagnostics(), [store])
   const [inspectorOpenRequestId, setInspectorOpenRequestId] = useState<string>()
   // Belongs to the conversation whose retry raised it; another chat never shows it.

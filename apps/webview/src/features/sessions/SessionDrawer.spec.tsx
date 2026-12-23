@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { SessionSummary, WorkspaceSummary } from '@dsh-vscode/domain'
 import { SessionDrawer } from './SessionDrawer.js'
+import * as sessionDrawerModel from './session-drawer-model.js'
 import { ConversationLayoutProvider } from '../../app/ConversationLayoutProvider.js'
 
 afterEach(() => {
@@ -87,6 +88,37 @@ function renderDrawer(
 
 describe('session dragging respects cancellation and explicit opening', () => {
   afterEach(cleanup)
+
+  it('projects the session list only while open and reuses it for unrelated changes', () => {
+    const project = vi.spyOn(sessionDrawerModel, 'projectSessionLists')
+    renderDrawer({ open: undefined, showTrigger: true, activeSessionId: undefined })
+    const trigger = screen.getByRole('button', { name: 'Open sessions' })
+    expect(project).not.toHaveBeenCalled()
+
+    fireEvent.click(trigger)
+    expect(project).toHaveBeenCalledTimes(1)
+    openRowActions('Fix login bug')
+    fireEvent.click(screen.getByRole('button', { name: 'Rename session' }))
+    expect(screen.getByRole('dialog', { name: 'Rename session' })).toBeDefined()
+    expect(project).toHaveBeenCalledTimes(1)
+  })
+
+  it('reuses workspace membership for cards, grouping and search', async () => {
+    const index = vi.spyOn(sessionDrawerModel, 'indexWorkspaceSessions')
+    const scan = vi.spyOn(sessionDrawerModel, 'workspaceSessionsFor')
+    renderDrawer({ open: undefined, showTrigger: true })
+    expect(index).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /Switch session/u }))
+    expect(index).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Show grouped workspaces' }))
+    await act(async () => {
+      fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'docs' } })
+      await Promise.resolve()
+    })
+    expect(index).toHaveBeenCalledTimes(1)
+    expect(scan).not.toHaveBeenCalled()
+    expect(screen.getByText('Write docs')).toBeDefined()
+  })
 
   function stubWidePanel(): void {
     vi.stubGlobal('matchMedia', () => ({

@@ -43,6 +43,7 @@ import { openChatInEditorAction } from './open-chat-in-editor.js'
 
 export interface CommandsAssemblyDependencies {
   readonly sessionNavigation: RequestGateway['sessionNavigation']
+  readonly readSessionCwd?: (sessionId: string, signal: AbortSignal) => Promise<string | undefined>
   readonly openSessionIds?: () => readonly string[]
   /** The conversation a chat surface currently shows, if any. */
   readonly surfaceSessionId?: (surfaceId: string) => string | undefined

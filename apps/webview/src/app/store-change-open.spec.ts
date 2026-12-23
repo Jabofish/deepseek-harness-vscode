@@ -22,6 +22,7 @@ class RecordingClient {
   public refreshFailed = false
   public requestFails = false
   public changesGate: Promise<void> | undefined
+  public checkpointGate: Promise<void> | undefined
   public firstChangeLocations:
     readonly { readonly relativePath: string; readonly line?: number }[] | undefined
   private readonly featureListeners = new Set<(message: FeatureHostEvent) => void>()
@@ -48,6 +49,8 @@ class RecordingClient {
     if (request.type === 'changes.list' && this.requestFails) return Promise.reject(new Error('Offline'))
     if (request.type === 'changes.list')
       return Promise.resolve(this.changesGate).then(() => this.featureResponse(request) as T)
+    if (request.type === 'checkpoint.list')
+      return Promise.resolve(this.checkpointGate).then(() => this.featureResponse(request) as T)
     return Promise.resolve(this.featureResponse(request) as T)
   }
 
@@ -56,6 +59,19 @@ class RecordingClient {
     return () => this.listeners.delete(listener)
   }
 
+  public visibility(visible: boolean): void {
+    this.emit('ui.surface.visibility', { visible })
+  }
+
+  public emit(name: string, payload: unknown): void {
+    for (const listener of this.listeners)
+      listener({
+        type: 'event',
+        name,
+        payload,
+        sequence: 1,
+      })
+  }
   public dispose(): void {
     this.listeners.clear()
   }
@@ -97,6 +113,7 @@ class RecordingClient {
   }
 
   private featureResponse(request: FeatureRequest): unknown {
+    if (request.type === 'checkpoint.list') return { kind: 'checkpoints', items: [] }
     if (request.type !== 'changes.list') return []
     return {
       kind: 'changes',
@@ -167,6 +184,27 @@ function openedPayload(client: RecordingClient): unknown {
 }
 
 describe('store change opening', () => {
+  it('waits for panel reveal before scanning hidden history and honors explicit reads', async () => {
+    const client = new RecordingClient()
+    const store = createAppStore(client as unknown as ProtocolClient)
+    const reads = (): number => client.featureRequests.filter((r) => r.type === 'changes.list').length
+    try {
+      client.visibility(false)
+      await store.openSession(SESSION_ID)
+      await settle()
+      expect(reads()).toBe(0)
+      client.visibility(true)
+      client.visibility(true)
+      await settle()
+      expect(reads()).toBe(1)
+      client.visibility(false)
+      await store.refreshChanges(SESSION_ID)
+      expect(reads()).toBe(2)
+    } finally {
+      store.dispose()
+    }
+  })
+
   it('sends the 0-based first-line hint as the range start instead of dropping it', async () => {
     const { client, store } = await openFixture()
 
@@ -263,6 +301,75 @@ it('cancels an in-flight Changes request when reopening a session', async () => 
     await oldRefresh
     await store.refreshChanges(SESSION_ID)
     expect(store.changes).toHaveLength(2)
+  } finally {
+    release()
+    store.dispose()
+  }
+})
+
+it('does not restore a departed connection’s Changes after a late response', async () => {
+  const { client, store } = await openFixture()
+  let release!: () => void
+  client.changesGate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  try {
+    const old = store.refreshChanges(SESSION_ID)
+    await Promise.resolve()
+    client.emit('connection.lost', { reason: 'Disconnected' })
+    expect(store.changes).toEqual([])
+    release()
+    await old
+    expect(store.changes).toEqual([])
+    expect(store.changesRefreshFailed).toBe(false)
+  } finally {
+    release()
+    store.dispose()
+  }
+})
+
+it('releases checkpoint loading and ignores late responses after connection loss', async () => {
+  const { client, store } = await openFixture()
+  let release!: () => void
+  client.checkpointGate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  try {
+    const old = store.refreshCheckpoints(SESSION_ID)
+    expect(store.checkpointsLoading).toBe(true)
+    client.emit('connection.lost', { reason: 'Disconnected' })
+    expect(store.checkpointsLoading).toBe(false)
+    release()
+    await old
+    expect(store.checkpointsLoading).toBe(false)
+    expect(store.getState().unavailableLists).not.toContain('checkpoints')
+  } finally {
+    release()
+    store.dispose()
+  }
+})
+
+it('does not retire feature reads for an unidentifiable connected snapshot', async () => {
+  const { client, store } = await openFixture()
+  let release!: () => void
+  client.changesGate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  try {
+    client.emit('connection.snapshot', {
+      kind: 'connected',
+      backendInstanceId: 'backend-1',
+      connectionGeneration: 1,
+    })
+    await settle()
+    client.emptyChanges = true
+    const read = store.refreshChanges(SESSION_ID)
+    await Promise.resolve()
+    client.emit('connection.snapshot', { kind: 'connected' })
+    release()
+    await read
+    expect(store.changes).toEqual([])
+    expect(store.changesLoading).toBe(false)
   } finally {
     release()
     store.dispose()

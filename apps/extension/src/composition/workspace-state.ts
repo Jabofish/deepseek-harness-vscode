@@ -42,17 +42,18 @@ export function readLegacyTemporaryWorkspace(value: unknown): LegacyTemporaryWor
   return { id, path: workspacePath }
 }
 
-export function sameWorkspacePath(left: string, right: string): boolean {
-  const normalize = (value: string): string => {
-    const resolved = path.normalize(path.resolve(value))
-    let canonical = resolved
-    try {
-      canonical = realpathSync.native(resolved)
-    } catch {
-      // A workspace can be published before a remote/virtual path is
-      // readable locally. The normalized spelling remains the safe fallback.
-    }
-    return process.platform === 'win32' ? canonical.toLowerCase() : canonical
+export function canonicalWorkspacePath(value: string): string {
+  const resolved = path.normalize(path.resolve(value))
+  let canonical = resolved
+  try {
+    canonical = realpathSync.native(resolved)
+  } catch {
+    // A workspace can be published before a remote/virtual path is
+    // readable locally. The normalized spelling remains the safe fallback.
   }
-  return normalize(left) === normalize(right)
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical
+}
+
+export function sameWorkspacePath(left: string, right: string): boolean {
+  return canonicalWorkspacePath(left) === canonicalWorkspacePath(right)
 }

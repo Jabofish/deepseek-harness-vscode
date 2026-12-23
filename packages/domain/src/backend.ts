@@ -37,6 +37,7 @@ import type {
   RunningInputMode,
   SessionCreateInput,
   SessionDetail,
+  SessionSummary,
   SessionHistoryPage,
   SessionHistoryQueryOptions,
   SessionListQuery,
@@ -73,6 +74,8 @@ export interface AsyncEventSource<T> {
 }
 
 export interface SessionRepository {
+  /** Live display metadata only. Never use this as proof of ownership or access. */
+  observedSummary?(sessionId: string): SessionSummary | undefined
   /** Optional, exact-version, prompt-free accounting. Independent of presentation history. */
   readonly readBillingPage?: BillingUsageRepository['readBillingPage']
   /** Runtime-owned permission choices, available before a session exists. */

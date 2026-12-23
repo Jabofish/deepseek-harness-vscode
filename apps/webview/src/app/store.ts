@@ -40,7 +40,6 @@ import { installTranscript, parseTranscript } from './store/transcript-state.js'
 import { createSessionCreationActions } from './store/session-creation-actions.js'
 import { createAppLifecycleActions } from './store/app-lifecycle-actions.js'
 import { parseGoalViews, parseQueuedInputs } from './store/event-values.js'
-import { parseDshSettingsSnapshot } from './store/host-settings.js'
 import { createInitialState } from './store/initial-state.js'
 import { readWebviewBootState } from './boot-state.js'
 import {
@@ -241,13 +240,15 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     statusRevisionBySession.set(sessionId, next)
   }
   let refreshVersion = 0
+  let catalogRefreshVersion = 0
   const resetLiveSessionRevisions = (): void => {
     // A new baseline invalidates the whole roster read, including workspace metadata.
-    refreshVersion++
+    catalogRefreshVersion = ++refreshVersion
     jobActivityBaseline = ++jobActivityCounter
     jobActivityBySession.clear()
     statusBaseline = ++statusCounter
     statusRevisionBySession.clear()
+    initialDirectory = undefined
   }
   const accountActions = createAccountActions({ client, getState: () => state, setState })
   const jobActions = createJobActions({
@@ -373,9 +374,17 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
   // DSH workspace/session registries can publish in adjacent turns.
   let startupRestorePending = true
   let startupRestoreArmed = false
+  const editorStartup = {
+    deferred: false,
+    pending: state.surface?.kind === 'editor' && state.surface.sessionId !== undefined,
+  }
+  let initialEditorOpen: Promise<void> | undefined
+  let initialDirectory: { version: number; task: Promise<void> } | undefined
   let startupRestorePromise: Promise<void> | undefined
-  const pendingOpenBuffer = createPendingOpenBuffer(() => {
-    void resubscribeActiveView()
+  const pendingOpenBuffer = createPendingOpenBuffer((sessionId) => {
+    // A failed switch can leave the previous conversation visible. Its
+    // control state did not participate in the failed target's overflow.
+    if ((state.activeSubagent?.entry.id ?? state.activeSessionId) === sessionId) void resubscribeActiveView()
   })
   const commandDirectory = createCommandDirectoryCache((sessionId) => readCommandList(client, sessionId))
   const loadCommandDirectory = (
@@ -395,6 +404,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
         : current,
     )
   }
+  const subagentCatalogReads = new Map<string, object>()
   const loadSubagentCatalog = async (sessionId: string): Promise<SubagentCatalog | undefined> => {
     try {
       return parseSubagentCatalog(
@@ -410,9 +420,32 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
       return undefined
     }
   }
+  // Only reads that publish shared state compete for the latest result.
+  // Explicit navigation must still receive its own response.
+  const beginCatalogPublication = (sessionId: string): (() => boolean) => {
+    const read = {}
+    const { connectionEpoch, backend } = state
+    subagentCatalogReads.delete(sessionId)
+    subagentCatalogReads.set(sessionId, read)
+    if (subagentCatalogReads.size > 1_024) {
+      const oldest = subagentCatalogReads.keys().next().value
+      if (oldest !== undefined) subagentCatalogReads.delete(oldest)
+    }
+    return () =>
+      !disposed &&
+      subagentCatalogReads.get(sessionId) === read &&
+      state.connectionEpoch === connectionEpoch &&
+      state.backend.kind === backend.kind
+  }
+  const loadCurrentSubagentCatalog = async (sessionId: string): Promise<SubagentCatalog | undefined> => {
+    const current = beginCatalogPublication(sessionId)
+    const catalog = await loadSubagentCatalog(sessionId)
+    return current() ? catalog : undefined
+  }
   const refresh = async (includeCatalogs = true): Promise<void> => {
     if (disposed) return
     const version = ++refreshVersion
+    if (includeCatalogs) catalogRefreshVersion = version
     // Session/workspace visibility is enough to choose the startup session.
     // Global providers, models, and presets are merged in the background so
     // their latency cannot delay opening the conversation.
@@ -474,16 +507,6 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     if (busyEnter === 'queue' || busyEnter === 'steer')
       setState((current) => (current.busyEnter === busyEnter ? current : { ...current, busyEnter }))
   }
-  const applyBusyEnterPreference = async (): Promise<void> => {
-    try {
-      const snapshot = parseDshSettingsSnapshot(
-        await client.request<unknown>({ type: 'settings.read', requestId: requestId() }),
-      )
-      if (snapshot !== undefined) applyBusyEnter(snapshot.values)
-    } catch {
-      // A host that cannot serve settings yet keeps the official 'queue' default.
-    }
-  }
   const rememberPromptMode = (promptMode: PromptMode): void => {
     composerPreferences = { ...composerPreferences, promptMode }
     persistWebviewState()
@@ -498,7 +521,14 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     rememberPromptMode,
     setState,
   })
-  const requestSessionOpen = async (sessionId: string, version: number): Promise<unknown> => {
+  // Recovery owns its retry budget, including the workspace-projection race.
+  // Explicit user opens retain the normal request-level retry policy.
+  const requestSessionOpen = async (
+    sessionId: string,
+    version: number,
+    recovery: boolean,
+  ): Promise<unknown> => {
+    const attempts = recovery ? 1 : OPEN_RETRY_ATTEMPTS
     for (let attempt = 1; ; attempt += 1) {
       try {
         return await client.request<unknown>({
@@ -507,8 +537,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
           payload: { sessionId },
         })
       } catch (reason) {
-        if (attempt >= OPEN_RETRY_ATTEMPTS || version !== openVersion || !isRetryableOpenFailure(reason))
-          throw reason
+        if (attempt >= attempts || version !== openVersion || !isRetryableOpenFailure(reason)) throw reason
         if (!(await retryDelays.wait(OPEN_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1)))) throw reason
         // A newer open() owns the panel now; do not re-request the stale one.
         if (version !== openVersion) throw reason
@@ -573,6 +602,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     resolveSubagentOpen,
     loadCommandDirectory,
     loadSubagentCatalog,
+    loadCurrentSubagentCatalog,
     sessionWorkspaceFolderId,
     persistWebviewState,
     nextOpenIntent: () => ++openIntent,
@@ -644,7 +674,9 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
         const sessionId = currentSessionId
         try {
           const opening =
-            subagent === undefined ? open(sessionId) : openSubagent(subagent.entry, subagent.parentAvailable)
+            subagent === undefined
+              ? open(sessionId, { recovery: true })
+              : openSubagent(subagent.entry, subagent.parentAvailable)
           intent = openIntent
           activeViewResubscribeIntent = intent
           await opening
@@ -704,9 +736,13 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
   }
   const reopenActiveView = (): void => {
     void resubscribeActiveView()
+    // A bound editor needs no directory to choose a session. Let its history
+    // request use the connection before issuing the startup catalog fan-out.
+    if (editorStartup.pending) return
     // The replacement process may expose a different catalog entirely; the
     // session switcher has to reflect that backend, not the previous one.
-    void refresh()
+    const task = refresh()
+    if (!startupRestoreArmed) initialDirectory = { version: refreshVersion, task }
   }
   let editorReplacementVersion = 0
   let appliedEditorReplacement = 0
@@ -750,9 +786,14 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     client,
     getState: () => state,
     setState,
-    openSession: open,
+    openSession: (id, options) => {
+      const task = open(id, options)
+      if (editorStartup.pending) initialEditorOpen = task
+      return task
+    },
   })
   const unsubscribeHostEvents = subscribeHostEvents({
+    editorStartup,
     questionSettlements,
     questionReplies,
     accountActions,
@@ -788,7 +829,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
         goalActivationAvailable = available
       },
     },
-    loadSubagentCatalog,
+    loadSubagentCatalog: loadCurrentSubagentCatalog,
     pendingOpenBuffer,
     pluginInstallRecovery,
     projectionSequences,
@@ -836,7 +877,6 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
   }
   const { checkDshUpdates, installDshVersion } = createDshUpdateActions({ client, setState })
   const lifecycleActions = createAppLifecycleActions({
-    applyBusyEnterPreference,
     attemptStartupRestore,
     checkDshUpdates,
     client,
@@ -844,6 +884,39 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     invalidateFeedback,
     markStartupRestoreArmed: () => {
       startupRestoreArmed = true
+      editorStartup.pending = false
+    },
+    refreshStartup: async () => {
+      if (initialEditorOpen !== undefined) {
+        const version = refreshVersion
+        const opening = initialEditorOpen
+        initialEditorOpen = undefined
+        // Surface actions report the failure. Keep the directory usable for
+        // recovery unless a reconnect already replaced the startup snapshot.
+        // A bound editor can finish initialization before its history arrives.
+        void opening
+          .catch(() => undefined)
+          .then(async () => {
+            if (disposed || catalogRefreshVersion > version) return
+            if (state.editorVisible === false) editorStartup.deferred = true
+            // A membership event refreshed only the directory while history loaded.
+            else if (version !== refreshVersion) await globalCatalogs.refreshAll(() => !disposed)
+            else await refresh()
+          })
+          .catch(() => undefined)
+        return
+      }
+      // An explicit open already has a destination. Keep a second directory
+      // read for automatic sidebar restore, which can race workspace attach.
+      const pending = initialDirectory
+      initialDirectory = undefined
+      const explicitOpen =
+        state.surface?.kind === 'editor' || (state.surface?.kind === 'sidebar' && !startupRestorePending)
+      if (explicitOpen && pending?.version === refreshVersion) {
+        await pending.task
+        if (disposed || pending.version !== refreshVersion || state.sessionDirectoryStatus === 'ready') return
+      }
+      await refresh()
     },
     refresh,
   })
@@ -1160,8 +1233,9 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
       })
     },
     loadSubagentChildren: async (sessionId) => {
+      const current = beginCatalogPublication(sessionId)
       const catalog = await loadSubagentCatalog(sessionId)
-      if (catalog !== undefined)
+      if (catalog !== undefined && current())
         setState((current) =>
           current.activeSessionId === sessionId ? { ...current, subagents: catalog } : current,
         )

@@ -70,23 +70,25 @@ export function createSurfaceActions(host: SurfaceActionHost): SurfaceActions {
         : parentSessionId === undefined
           ? { kind, sessionId }
           : { kind, sessionId, parentSessionId }
-    setState((current) => {
-      if (
-        current.surface?.kind === surface.kind &&
-        current.surface.sessionId === surface.sessionId &&
-        current.surface.parentSessionId === surface.parentSessionId
-      )
-        return current
-      return { ...current, surface }
-    })
-    if (kind !== 'editor' || sessionId === undefined) return
-    // A reveal or a reload re-assigns the same tab. Only a bound session that
-    // is not on screen yet has anything to load; re-opening the active one would
-    // discard the transcript and replay its history.
-    if (getState().activeSessionId === sessionId) return
-    void openSession(sessionId, parentSessionId === undefined ? undefined : { parentSessionId }).catch(
-      reportFailure,
-    )
+    const current = getState()
+    const same =
+      current.surface?.kind === kind &&
+      current.surface.sessionId === sessionId &&
+      current.surface.parentSessionId === parentSessionId
+    if (kind !== 'editor' || sessionId === undefined || current.activeSessionId === sessionId) {
+      if (!same || current.surface?.opening) setState((state) => ({ ...state, surface }))
+      return
+    }
+    const pending: SurfaceAssignment =
+      current.activeSessionId === undefined ? { ...surface, opening: true } : surface
+    setState((state) => ({ ...state, surface: pending }))
+    void openSession(sessionId, parentSessionId === undefined ? undefined : { parentSessionId })
+      .catch((reason: unknown) => {
+        if (getState().surface === pending) reportFailure(reason)
+      })
+      .finally(() => {
+        if (pending.opening && getState().surface === pending) setState((state) => ({ ...state, surface }))
+      })
   }
 
   const applyHandoff = (payload: unknown): void => {

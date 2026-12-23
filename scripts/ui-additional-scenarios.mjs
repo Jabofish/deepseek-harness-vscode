@@ -22,8 +22,7 @@ const queued = async (ui, text = 'A prompt waiting for admission') => {
 }
 const chooseModel = async (ui) => {
   await ui.click({ role: 'button', key: 'model.aria', contains: true })
-  await ui.click({ role: 'menuitem', key: 'model.menuModel', contains: true })
-  await ui.click({ role: 'button', name: 'Alternative model', contains: true })
+  await ui.click({ role: 'menuitem', name: 'Alternative model', contains: true })
 }
 
 export const additionalScenarios = [
@@ -139,7 +138,7 @@ export const additionalScenarios = [
       const failed = await ui.waitFor((s) => s.text.includes(message), 'model error stays visible')
       assert.equal(failed.configuration.model.modelId, 'fixture-model')
       assert.equal(failed.prompt, 'Draft survives model refusal')
-      await ui.click({ role: 'button', name: 'Alternative model', contains: true })
+      await ui.click({ role: 'menuitem', name: 'Alternative model', contains: true })
       await ui.waitFor(
         (s) => s.configuration.model.modelId === 'other-model' && !s.text.includes(message),
         'model retry accepted',
@@ -280,9 +279,7 @@ export const additionalScenarios = [
     async run(ui) {
       await ui.viewport(390, 480)
       await type(ui, '窄窗口仍可发送；长标签不会遮挡操作。'.repeat(12))
-      await ui.click({ role: 'button', key: 'model.aria', contains: true })
-      await ui.click({ role: 'menuitem', key: 'model.menuModel', contains: true })
-      await ui.click({ role: 'button', name: 'Alternative model', contains: true })
+      await chooseModel(ui)
       await ui.waitFor((s) => s.configuration.model.modelId === 'other-model', 'edge popup remains operable')
       await ui.click(prompt)
       await ui.key('Enter')

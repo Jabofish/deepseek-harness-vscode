@@ -31,6 +31,7 @@ export function BillingCost(props: {
   readonly usageKey: string
   readonly details?: boolean
   readonly labelOnly?: boolean
+  readonly paused?: boolean
   readonly cacheScope?: string
 }): ReactElement | null {
   const { t, locale } = useI18n()
@@ -44,6 +45,7 @@ export function BillingCost(props: {
     sessionId,
     usageKey,
     currency,
+    props.paused,
   )
   const [open, setOpen] = useState(false)
   const display = useMemo(

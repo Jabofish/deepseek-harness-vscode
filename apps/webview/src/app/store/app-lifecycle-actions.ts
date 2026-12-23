@@ -7,7 +7,6 @@ import type { AppActions } from './types.js'
 type DshUpdateActions = ReturnType<typeof createDshUpdateActions>
 
 export interface AppLifecycleActionDependencies {
-  readonly applyBusyEnterPreference: () => Promise<void>
   readonly attemptStartupRestore: () => Promise<void>
   readonly checkDshUpdates: DshUpdateActions['checkDshUpdates']
   readonly client: ProtocolClient
@@ -15,6 +14,7 @@ export interface AppLifecycleActionDependencies {
   readonly isEditorSurface: () => boolean
   readonly invalidateFeedback: () => void
   readonly markStartupRestoreArmed: () => void
+  readonly refreshStartup: () => Promise<void>
   readonly refresh: () => Promise<void>
 }
 
@@ -22,7 +22,6 @@ export function createAppLifecycleActions(
   deps: AppLifecycleActionDependencies,
 ): Pick<AppActions, 'initialize' | 'reconnect' | 'readDiagnostics' | 'showDiagnostics'> {
   const {
-    applyBusyEnterPreference,
     attemptStartupRestore,
     checkDshUpdates,
     client,
@@ -36,15 +35,10 @@ export function createAppLifecycleActions(
     initialize: async () => {
       try {
         await client.request<unknown>({ type: 'app.ready', requestId: requestId() })
-        // Official ui-conversation row: the host-side busy-Enter preference is
-        // the composer's plain-Enter policy while a turn is running. It is
-        // independent of the session/catalog snapshot. Start it alongside the
-        // critical refresh, but keep the official default ('queue') on the
-        // first-paint path when the settings read is slow or unavailable.
+        // The connected UI's settings read also applies busy Enter. Keep the
+        // queue default until that read succeeds, without delaying restore.
         markStartupRestoreArmed()
-        const refreshPromise = refresh()
-        void applyBusyEnterPreference()
-        await refreshPromise
+        await deps.refreshStartup()
         // An editor surface is bound to its own session, which the surface
         // assignment opens; the side bar's remembered/last-session restore would
         // otherwise load a different conversation into the tab. The Host posts

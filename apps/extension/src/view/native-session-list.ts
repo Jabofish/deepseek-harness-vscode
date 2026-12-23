@@ -29,6 +29,8 @@ export class NativeSessionList
   private read = new AbortController()
   private readonly limits = new Map<string, number>()
   private readonly nodes = new Map<string, SessionNode>()
+  private readonly blankSessions = new Map<string, Session>()
+  private selectedSessionId: string | undefined
   private readonly workspaces = new Map<string, WorkspaceNode>()
   private visible = false
   private disposed = false
@@ -36,13 +38,34 @@ export class NativeSessionList
   public constructor(
     private readonly navigation: SessionNavigation,
     private readonly loaded: (message?: string) => void,
-  ) {}
+  ) {
+    this.selectedSessionId = navigation.activeSessionId
+  }
 
   public setVisible(visible: boolean): void {
     if (visible === this.visible || this.disposed) return
     this.visible = visible
-    if (!visible) this.invalidate()
-    else this.changed.fire(undefined)
+    if (!visible) {
+      // Keep the last directory while the view is hidden. A pending read must
+      // stop, and any changes received while hidden will still mark it dirty.
+      if (this.loading !== undefined) {
+        this.read.abort()
+        this.read = new AbortController()
+        this.loading = undefined
+        this.dirty = true
+      }
+      return
+    }
+    if (
+      this.directory !== undefined &&
+      (this.dirty || !this.navigation.connected || !vscode.workspace.isTrusted)
+    ) {
+      // A hidden view may have missed a workspace or archive change, or lost
+      // its authority. Do not expose old rows while a replacement is read.
+      this.invalidate()
+      return
+    }
+    this.changed.fire(undefined)
   }
 
   public invalidate(): void {
@@ -52,6 +75,7 @@ export class NativeSessionList
     this.dirty = true
     this.directory = undefined
     this.nodes.clear()
+    this.blankSessions.clear()
     this.workspaces.clear()
     if (!this.disposed) this.loaded(undefined)
     if (this.visible && !this.disposed) this.changed.fire(undefined)
@@ -71,9 +95,24 @@ export class NativeSessionList
 
   public selectionChanged(): SessionNode | undefined {
     if (this.disposed) return undefined
-    this.updateMessage()
-    this.changed.fire(undefined)
+    const previous = this.selectedSessionId
     const id = this.navigation.activeSessionId
+    this.selectedSessionId = id
+    this.updateMessage()
+    if (previous !== id) {
+      const wasBlank = previous !== undefined && this.blankSessions.has(previous)
+      const selectedBlank = id === undefined ? undefined : this.blankSessions.get(id)
+      if (wasBlank) this.nodes.delete(previous)
+      // Selection affects tree membership only for blank sessions. Ordinary
+      // selection is handled by reveal, and directory changes refresh separately.
+      if (wasBlank || selectedBlank !== undefined) {
+        if (this.visible && selectedBlank !== undefined) {
+          const workspace = this.workspaces.get(selectedBlank.workspaceId)
+          if (workspace !== undefined) this.sessionRows(workspace.workspace)
+        }
+        if (this.visible) this.changed.fire(undefined)
+      }
+    }
     return id === undefined ? undefined : this.nodes.get(id)
   }
 
@@ -226,7 +265,10 @@ export class NativeSessionList
         if (signal.aborted || this.disposed) return
         this.directory = directory
         this.nodes.clear()
+        this.blankSessions.clear()
         this.workspaces.clear()
+        for (const session of directory.sessions)
+          if (session.blank) this.blankSessions.set(session.id, session)
         for (const workspace of directory.workspaces)
           this.workspaces.set(workspace.id, { kind: 'workspace', workspace })
         for (const id of this.limits.keys())
@@ -300,7 +342,7 @@ export function registerNativeSessionList(navigation: SessionNavigation): vscode
             if (title !== undefined && !lifetime.signal.aborted)
               await navigation.rename(session.id, title, lifetime.signal)
           } else if (action === 'archive') await navigation.archive(session.id, lifetime.signal)
-          else await navigation.open(session.id, action === 'openInEditor', lifetime.signal)
+          else await navigation.open(session.id, action === 'openInEditor', lifetime.signal, session.title)
         }),
       ),
     ),

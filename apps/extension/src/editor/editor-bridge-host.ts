@@ -42,6 +42,7 @@ interface Dependencies {
   readonly requestTimeoutMs?: (() => number) | undefined
   readonly coordinator: DshConnectionCoordinator
   readonly sessionNavigation: RequestGateway['sessionNavigation']
+  readonly readSessionCwd?: (sessionId: string, signal: AbortSignal) => Promise<string | undefined>
   readonly openSessionIds?: () => readonly string[]
   readonly context?: Pick<vscode.ExtensionContext, 'extensionUri' | 'globalStorageUri'>
   readonly reconnect?: (signal?: AbortSignal) => Promise<unknown>
@@ -322,9 +323,21 @@ export class EditorBridgeHost {
           this.scope = undefined
           return false
         }
-        const session = await backend.sessions.get(sessionId, controller.signal)
+        // Legacy sharing is limited to a managed runtime and one folder.
+        // Reject ineligible surfaces before opening history just to find cwd.
+        if (backend.connection.ownership !== 'managed' || this.workspaceAccess.folders().length !== 1) {
+          this.phase = 'limited'
+          this.reason = 'missing'
+          this.scope = undefined
+          return false
+        }
+        // Share the scoped open's metadata instead of hydrating history again.
+        const cwd =
+          this.deps.readSessionCwd === undefined
+            ? (await backend.sessions.get(sessionId, controller.signal)).cwd
+            : await this.deps.readSessionCwd(sessionId, controller.signal)
         controller.signal.throwIfAborted()
-        const primary = this.folderFor(session.cwd)
+        const primary = this.folderFor(cwd)
         const folders = this.workspaceAccess.folders()
         if (!current()) throw new EditorCompanionError('cancelled')
         if (
