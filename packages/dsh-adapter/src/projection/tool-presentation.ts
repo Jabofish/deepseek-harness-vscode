@@ -109,7 +109,7 @@ interface ShellIntent {
 /**
  * The shell one call asks to run, mirroring the shipped terminal-card model.
  * A foreground `bash`/`pwsh` command is the card; persistent providers and replayed
- * one-shot Bash calls can both omit the description.
+ * one-shot Bash and PowerShell calls can both omit the description.
  * A `terminal_send` states the text it types into a named session, which the
  * pinned host labelled with the session it addressed.
  */

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { BackendEvent } from '@dsh-vscode/domain'
 import { Rc303VersionAdapter } from '../src/versions/rc303/adapter.js'
 import { Rc304VersionAdapter } from '../src/versions/rc304/adapter.js'
+import { Rc305VersionAdapter } from '../src/versions/rc305/adapter.js'
 import { Rc302VersionAdapter } from '../src/versions/rc302/adapter.js'
 import {
   alpha301BlockingApprovalRememberFrame,
@@ -93,6 +94,7 @@ describe.each([
   [Rc302VersionAdapter, '0.3.0-rc.2', 'rc302'],
   [Rc303VersionAdapter, '0.3.0-rc.3', 'rc303'],
   [Rc304VersionAdapter, '0.3.0-rc.4', 'rc304'],
+  [Rc305VersionAdapter, '0.3.0-rc.5', 'rc305'],
 ] as const)('%s exact contract', (Adapter, version, protocol) => {
   it('reads change rows, older pages and saved selections without a follow snapshot', async () => {
     const calls: unknown[] = []
