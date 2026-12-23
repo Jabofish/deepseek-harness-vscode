@@ -533,9 +533,9 @@ describe('FlowView causal agent graph', () => {
     expect(rootShell.getAttribute('data-flow-parent-container')).toBeNull()
     expect(rootShell.dataset.flowDepth).toBe('0')
     const rootHeader = containerHeader(container, 'agent:session-1')
-    expect(rootHeader.querySelector('[data-flow-context="agent:session-1"]')?.textContent).toContain(
-      'Investigate parser',
-    )
+    expect(
+      rootHeader.querySelector('[data-flow-context="agent:session-1"] .dsh-flow__context-label')?.textContent,
+    ).toBe('Standard · Investigate parser')
     expect(toggle(container, 'agent:session-1').getAttribute('aria-expanded')).toBe('true')
 
     // Model requests and tool calls are the primitive cards.
@@ -975,7 +975,7 @@ describe('FlowView causal agent graph', () => {
     fireEvent.click(card(container, 'model:a1'))
     const modelDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
     expect(modelDetails.querySelector('.dsh-flow__details-title')?.textContent).toContain('deepseek-chat')
-    expect(factValue(modelDetails, 'Agent')).toBe('Investigate parser')
+    expect(factValue(modelDetails, 'Agent')).toBe('Standard · Investigate parser')
     expect(factValue(modelDetails, 'ID')).toBe('model:a1')
     expect(factValue(modelDetails, 'Status')).toBe('Completed')
     expect(factValue(modelDetails, 'Model')).toBe('deepseek-chat')
@@ -1016,7 +1016,7 @@ describe('FlowView causal agent graph', () => {
     const list = screen.getByRole('group', { name: 'Agent flow list' })
     expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(13)
     const modelRow = list.querySelector('[data-flow-node-id="model:a1"]')?.closest('li')
-    expect(modelRow?.textContent).toContain('Agent: Investigate parser')
+    expect(modelRow?.textContent).toContain('Agent: Standard · Investigate parser')
     expect(modelRow?.textContent).toContain('Model: deepseek-chat')
     expect(modelRow?.textContent).toContain('Duration: 1s')
     expect(modelRow?.textContent).toContain('Relations')
@@ -1572,6 +1572,74 @@ describe('FlowView causal agent graph', () => {
     ).toBeDefined()
     expect(screen.getByText(/nodes$/u).textContent).toMatch(/\d+ nodes/u)
     truncated.unmount()
+  })
+
+  it('shows the resolved root agent preset with session title in root header, details and list', () => {
+    const view = renderView({
+      sessionTitle: 'Implement issue #109 on branch',
+      sessionPreset: 'superadmin',
+      presets: [{ id: 'superadmin', trust: 'system', isDefault: false, name: 'Superadmin' }],
+    })
+    const rootHeader = containerHeader(view.container, 'agent:session-1')
+    expect(rootHeader.querySelector('.dsh-flow__context-role')?.textContent).toBe('Agent')
+    expect(rootHeader.querySelector('.dsh-flow__context-label')?.textContent).toBe(
+      'Superadmin · Implement issue #109 on branch',
+    )
+
+    fireEvent.click(card(view.container, 'model:a1'))
+    const modelDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
+    expect(factValue(modelDetails, 'Agent')).toBe('Superadmin · Implement issue #109 on branch')
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    const list = screen.getByRole('group', { name: 'Agent flow list' })
+    const modelRow = list.querySelector('[data-flow-node-id="model:a1"]')?.closest('li')
+    expect(modelRow?.textContent).toContain('Agent: Superadmin · Implement issue #109 on branch')
+
+    // Without a matching roster entry the safe raw preset label is used.
+    view.rerender(
+      <FlowView
+        sessionId="session-1"
+        timeline={timeline}
+        subagents={subagents}
+        sessionTitle="Implement issue #109 on branch"
+        sessionPreset="custom-agent"
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Diagram' }))
+    expect(
+      containerHeader(view.container, 'agent:session-1').querySelector('.dsh-flow__context-label')
+        ?.textContent,
+    ).toBe('custom-agent · Implement issue #109 on branch')
+  })
+
+  it('deduplicates a root title matching its preset and falls back to title or localized root label', () => {
+    const view = renderView({
+      sessionTitle: 'Superadmin',
+      sessionPreset: 'superadmin',
+      presets: [{ id: 'superadmin', trust: 'system', isDefault: false, name: 'Superadmin' }],
+    })
+    expect(
+      containerHeader(view.container, 'agent:session-1').querySelector('.dsh-flow__context-label')
+        ?.textContent,
+    ).toBe('Superadmin')
+
+    view.rerender(
+      <FlowView
+        sessionId="session-1"
+        timeline={timeline}
+        subagents={subagents}
+        sessionTitle="Investigate parser"
+      />,
+    )
+    expect(
+      containerHeader(view.container, 'agent:session-1').querySelector('.dsh-flow__context-label')
+        ?.textContent,
+    ).toBe('Investigate parser')
+
+    view.rerender(<FlowView sessionId="session-1" timeline={timeline} subagents={subagents} />)
+    expect(
+      containerHeader(view.container, 'agent:session-1').querySelector('.dsh-flow__context-label')
+        ?.textContent,
+    ).toBe('Root agent')
   })
 
   it('shows structured preset identity in agent context titles, list rows and details as child projections load', async () => {

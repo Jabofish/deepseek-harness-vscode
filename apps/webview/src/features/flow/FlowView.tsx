@@ -370,14 +370,16 @@ function agentDisplayLabel(
   presets: readonly AgentPresetDescriptor[] | undefined,
   t: Translate,
 ): string {
-  if (root) return agent.label ?? agent.name ?? t('flow.label.rootAgent')
   const parts: string[] = []
-  for (const candidate of [resolvedPresetLabel(agent.preset, presets, t), agent.name, agent.label]) {
+  const presetLabel = resolvedPresetLabel(agent.preset, presets, t)
+  const candidates = root ? [presetLabel, agent.label, agent.name] : [presetLabel, agent.name, agent.label]
+  for (const candidate of candidates) {
     const value = candidate?.trim()
     if (value === undefined || value === '' || parts.includes(value)) continue
     parts.push(value)
   }
   if (parts.length > 0) return parts.join(' · ')
+  if (root) return t('flow.label.rootAgent')
   return agent.sourceId ?? t('flow.label.childAgent')
 }
 
