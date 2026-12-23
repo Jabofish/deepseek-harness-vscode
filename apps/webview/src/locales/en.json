@@ -2275,5 +2275,9 @@
   "flow.payload.toolInput": "Arguments",
   "flow.payload.toolOutput": "Result",
   "flow.payload.toolError": "Error",
-  "flow.payload.truncated": "Content is truncated to a bounded length."
+  "flow.payload.truncated": "Content is truncated to a bounded length.",
+  "flow.search.label": "Search node titles",
+  "flow.search.placeholder": "Search titles",
+  "flow.search.clear": "Clear title search",
+  "flow.search.noMatches": "No nodes match “{query}”."
 }

@@ -139,6 +139,15 @@ export interface FlowLayoutOptions {
   readonly agents?: readonly AgentFlowAgent[]
   readonly rootAgentId?: string
   readonly collapsedIds?: ReadonlySet<string>
+  /**
+   * Search filter: when present, only matching cards/containers and the
+   * ancestor containers that hold them stay visible. Collapse state is ignored
+   * while searching so matches inside previously collapsed contexts remain
+   * visible.
+   */
+  readonly searchMatchIds?: ReadonlySet<string>
+  /** Contexts explicitly collapsed by the user while a search filter is active. */
+  readonly searchCollapsedIds?: ReadonlySet<string>
 }
 
 interface ChildItem {
@@ -416,9 +425,44 @@ export function layoutFlowGraph(
   }
   for (const containerNode of containerNodes) depthOfContainer(containerNode.id)
 
+  const searchMatchIds = options.searchMatchIds
+  const searchActive = searchMatchIds !== undefined
+  const searchCollapsedIds = options.searchCollapsedIds ?? new Set<string>()
+  const subtreeMatchCache = new Map<string, boolean>()
+  const subtreeHasMatch = (containerId: string): boolean => {
+    const cached = subtreeMatchCache.get(containerId)
+    if (cached !== undefined) return cached
+    let matched = false
+    for (const item of fullChildren(containerId)) {
+      if (item.kind === 'card') {
+        if (searchMatchIds?.has(item.id) === true) matched = true
+      } else if (searchMatchIds?.has(item.id) === true || subtreeHasMatch(item.id)) {
+        matched = true
+      }
+    }
+    subtreeMatchCache.set(containerId, matched)
+    return matched
+  }
+
+  const filteredCards = new Set<string>()
+  const filteredContainers = new Set<string>([rootContainerId])
+  for (const card of cardNodes) {
+    if (searchMatchIds === undefined || searchMatchIds.has(card.id)) filteredCards.add(card.id)
+  }
+  for (const containerNode of containerNodes) {
+    if (
+      searchMatchIds === undefined ||
+      searchMatchIds.has(containerNode.id) ||
+      subtreeHasMatch(containerNode.id)
+    ) {
+      filteredContainers.add(containerNode.id)
+    }
+  }
+
   const listPlacements: FlowListPlacement[] = []
   const visitList = (containerId: string, depth: number): void => {
     for (const item of fullChildren(containerId)) {
+      if (item.kind === 'card' ? !filteredCards.has(item.id) : !filteredContainers.has(item.id)) continue
       listPlacements.push({
         node: item.node,
         depth,
@@ -433,6 +477,14 @@ export function layoutFlowGraph(
 
   const hiddenCards = new Set<string>()
   const hiddenContainers = new Set<string>()
+  if (searchMatchIds !== undefined) {
+    for (const card of cardNodes) {
+      if (!filteredCards.has(card.id)) hiddenCards.add(card.id)
+    }
+    for (const containerNode of containerNodes) {
+      if (!filteredContainers.has(containerNode.id)) hiddenContainers.add(containerNode.id)
+    }
+  }
   const hideDescendants = (containerId: string): void => {
     for (const item of fullChildren(containerId)) {
       if (item.kind === 'card') {
@@ -445,7 +497,17 @@ export function layoutFlowGraph(
   }
   for (const containerId of collapsedIds) {
     if (containerId !== rootContainerId && !containerNodeIds.has(containerId)) continue
+    // A search temporarily expands every context so matches inside previously
+    // collapsed containers stay visible; the saved collapse state is restored
+    // when the filter is cleared.
+    if (searchActive && !searchCollapsedIds.has(containerId)) continue
     hideDescendants(containerId)
+  }
+  if (searchActive) {
+    for (const containerId of searchCollapsedIds) {
+      if (containerId !== rootContainerId && !containerNodeIds.has(containerId)) continue
+      hideDescendants(containerId)
+    }
   }
 
   const visibleCardIds = new Set(cardNodes.map((node) => node.id).filter((id) => !hiddenCards.has(id)))
@@ -697,7 +759,7 @@ export function layoutFlowGraph(
       width: plan.width,
       height: plan.height,
       headerHeight: FLOW_CONTAINER_HEADER_UNITS,
-      collapsed: collapsedIds.has(containerId),
+      collapsed: searchActive ? searchCollapsedIds.has(containerId) : collapsedIds.has(containerId),
       hasChildren: (childrenByContainer.get(containerId)?.length ?? 0) > 0,
       childNodeIds: plan.rows.flatMap((rowPlan) => rowPlan.items.map((item) => item.id)),
       synthetic: containerNode === undefined ? false : syntheticNodeIds.has(containerNode.id),

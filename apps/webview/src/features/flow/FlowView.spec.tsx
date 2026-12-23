@@ -1389,6 +1389,168 @@ describe('FlowView causal agent graph', () => {
     expect(zoomIn.disabled).toBe(true)
   })
 
+  it('filters node titles from the toolbar on Enter in diagram and list', async () => {
+    const presets = [{ id: 'orchestrator', trust: 'system' as const, isDefault: false, name: 'Orchestrator' }]
+    const { view } = await renderLoadedView({ presets })
+    const { container } = view
+    const input = screen.getByRole('searchbox', { name: 'Search node titles' })
+    expect(input.getAttribute('type')).toBe('search')
+    expect(input.getAttribute('placeholder')).toBe('Search titles')
+    expect(screen.getByRole('button', { name: 'Clear title search' })).toBeDefined()
+    const searchForm = input.closest('.dsh-flow__search')
+    const zoom = container.querySelector('.dsh-flow__zoom')
+    expect(searchForm).not.toBeNull()
+    expect(zoom).not.toBeNull()
+    if (searchForm === null || zoom === null) return
+    expect(zoom.compareDocumentPosition(searchForm) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByText('21 nodes')).toBeDefined()
+
+    // Typing only updates the draft; the filter applies on Enter.
+    fireEvent.change(input, { target: { value: '  DEEPSEEK  ' } })
+    expect((input as HTMLInputElement).value).toBe('  DEEPSEEK  ')
+    expect(screen.getByText('21 nodes')).toBeDefined()
+    expect(card(container, 'user:u1')).toBeDefined()
+    expect(card(container, 'tool:t1')).toBeDefined()
+
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(screen.getByText('8 nodes')).toBeDefined()
+    for (const id of ['model:a1', 'model:s0', 'model:admin', 'model:s1'])
+      expect(card(container, id)).toBeDefined()
+    for (const id of [
+      'user:u1',
+      'tool:t1',
+      'workflow:wf-1',
+      'team-member:team-1:member-1',
+      'team-task:team-1:task-1',
+    ])
+      expect(container.querySelector(`[data-flow-node-id="${id}"]`)).toBeNull()
+    for (const id of [
+      'workflow:wf-1:member:1',
+      'subagent:superadmin0',
+      'subagent:superadmin1',
+      'spawn:agent:admin',
+    ])
+      expect(containerShell(container, id)).toBeDefined()
+    expect(edgesInto(container, 'model:s0')).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    expect(screen.getByRole('searchbox', { name: 'Search node titles' })).toBe(input)
+    const list = screen.getByRole('group', { name: 'Agent flow list' })
+    expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(8)
+    expect(list.querySelector('[data-flow-node-id="model:s0"]')).not.toBeNull()
+    expect(list.querySelector('[data-flow-node-id="model:admin"]')).not.toBeNull()
+    expect(list.querySelector('[data-flow-node-id="user:u1"]')).toBeNull()
+    expect(
+      list.querySelector('[data-flow-node-id="model:s0"]')?.closest('li')?.getAttribute('data-flow-depth'),
+    ).toBe('2')
+
+    // Resolved preset/runtime/task container titles match; non-matching leaves hide.
+    fireEvent.change(input, { target: { value: 'ORCHESTRATOR' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(screen.getByText('2 nodes')).toBeDefined()
+    const presetList = screen.getByRole('group', { name: 'Agent flow list' })
+    expect(presetList.querySelector('[data-flow-node-id="workflow:wf-1:member:1"]')).not.toBeNull()
+    expect(presetList.querySelector('[data-flow-node-id="subagent:superadmin0"]')).not.toBeNull()
+    expect(presetList.querySelector('[data-flow-node-id="model:s0"]')).toBeNull()
+
+    // Clearing the text and pressing Enter restores every node.
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(screen.getByText('21 nodes')).toBeDefined()
+    expect(
+      screen.getByRole('group', { name: 'Agent flow list' }).querySelectorAll('[data-flow-node-id]'),
+    ).toHaveLength(21)
+    fireEvent.click(screen.getByRole('button', { name: 'Diagram' }))
+    expect(card(container, 'user:u1')).toBeDefined()
+    expect(card(container, 'model:s1')).toBeDefined()
+  })
+
+  it('keeps matches inside collapsed contexts, clears hidden selection and restores state', async () => {
+    const { view } = await renderLoadedView()
+    const { container } = view
+    const input = screen.getByRole('searchbox', { name: 'Search node titles' })
+    fireEvent.click(toggle(container, 'workflow:wf-1:member:1'))
+    expect(container.querySelector('[data-flow-node-id="model:s0"]')).toBeNull()
+    fireEvent.click(card(container, 'tool:t1'))
+    expect(screen.getByRole('region', { name: 'Details for shell · t1' })).toBeDefined()
+
+    fireEvent.change(input, { target: { value: 'deepseek' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(toggle(container, 'workflow:wf-1:member:1').getAttribute('aria-expanded')).toBe('true')
+    expect(containerShell(container, 'workflow:wf-1:member:1').dataset.flowCollapsed).toBe('false')
+    expect(card(container, 'model:s0')).toBeDefined()
+    // The selected node is hidden by the filter, so selection and details clear.
+    expect(screen.queryByRole('region')).toBeNull()
+    expect(container.querySelector('[data-flow-node-id="tool:t1"]')).toBeNull()
+
+    // Collapsing a matching context still works while searching.
+    fireEvent.click(toggle(container, 'workflow:wf-1:member:1'))
+    expect(toggle(container, 'workflow:wf-1:member:1').getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('[data-flow-container="subagent:superadmin0"]')).toBeNull()
+    fireEvent.click(toggle(container, 'workflow:wf-1:member:1'))
+    expect(card(container, 'model:s0')).toBeDefined()
+
+    // A still-visible selection survives applying another search.
+    fireEvent.click(card(container, 'model:s0'))
+    expect(screen.getByRole('region', { name: 'Details for deepseek-chat' })).toBeDefined()
+    fireEvent.change(input, { target: { value: 'deepseek-chat' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(screen.getByRole('region', { name: 'Details for deepseek-chat' })).toBeDefined()
+    fireEvent.change(input, { target: { value: 'shell' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(screen.queryByRole('region')).toBeNull()
+
+    // Clearing the search restores the collapse state from before the search.
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(toggle(container, 'workflow:wf-1:member:1').getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('[data-flow-node-id="model:s0"]')).toBeNull()
+    expect(screen.getByText('21 nodes')).toBeDefined()
+
+    // A session switch resets the draft and applied query while keeping collapse defaults.
+    fireEvent.change(input, { target: { value: 'deepseek' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(screen.getByText('8 nodes')).toBeDefined()
+    view.rerender(
+      <FlowView sessionId="session-2" timeline={{ sessionId: 'session-2', nodes }} subagents={subagents} />,
+    )
+    const switchedInput = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search node titles' })
+    expect(switchedInput.value).toBe('')
+    expect(toggle(container, 'workflow:wf-1:member:1').getAttribute('aria-expanded')).toBe('true')
+    expect(card(container, 'user:u1')).toBeDefined()
+  })
+
+  it('shows a localized no matching nodes state and resets the search', () => {
+    const { container } = renderView()
+    const input = screen.getByRole('searchbox', { name: 'Search node titles' })
+    fireEvent.change(input, { target: { value: 'no-such-title' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(screen.getByText('No nodes match “no-such-title”.')).toBeDefined()
+    expect(screen.getByText('0 nodes')).toBeDefined()
+    expect(container.querySelector('.dsh-flow__diagram')).toBeNull()
+    expect(container.querySelector('[data-flow-node-id="user:u1"]')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    expect(screen.getByText('No nodes match “no-such-title”.')).toBeDefined()
+    expect(screen.queryByRole('group', { name: 'Agent flow list' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear title search' }))
+    expect((input as HTMLInputElement).value).toBe('')
+    expect(screen.queryByText('No nodes match “no-such-title”.')).toBeNull()
+    expect(screen.getByText('13 nodes')).toBeDefined()
+    expect(screen.getByRole('group', { name: 'Agent flow list' })).toBeDefined()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Diagram' }))
+    expect(card(container, 'user:u1')).toBeDefined()
+    fireEvent.change(input, { target: { value: 'shell' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(screen.getByText('2 nodes')).toBeDefined()
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(screen.getByText('13 nodes')).toBeDefined()
+    expect(card(container, 'user:u1')).toBeDefined()
+  })
+
   it('renders empty and truncated states with caps', () => {
     const empty = render(
       <FlowView sessionId="session-1" timeline={{ sessionId: 'session-1', nodes: [] }} subagents={[]} />,

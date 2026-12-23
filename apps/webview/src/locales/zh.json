@@ -2275,5 +2275,9 @@
   "flow.payload.toolInput": "参数",
   "flow.payload.toolOutput": "结果",
   "flow.payload.toolError": "错误",
-  "flow.payload.truncated": "内容已截断为受限长度。"
+  "flow.payload.truncated": "内容已截断为受限长度。",
+  "flow.search.label": "搜索节点标题",
+  "flow.search.placeholder": "搜索标题",
+  "flow.search.clear": "清除标题搜索",
+  "flow.search.noMatches": "没有节点匹配“{query}”。"
 }

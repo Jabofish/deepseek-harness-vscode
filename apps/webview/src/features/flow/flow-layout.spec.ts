@@ -506,6 +506,163 @@ describe('causal agent flow graph layout', () => {
     expect(rootCollapsed.listPlacements).toHaveLength(expanded.listPlacements.length)
   })
 
+  it('filters cards and contexts by matching ids, keeps ancestors, compacts and restores', () => {
+    const agents = [
+      agent('agent:root'),
+      agent('agent:child-a', 'agent:root', { name: 'child-a', label: 'Alpha task' }),
+      agent('agent:child-b', 'agent:root', { name: 'child-b', label: 'Beta task' }),
+    ]
+    const nodes = [
+      node('user:hidden-first', 'agent', 'user', 'agent:root', { startedAt: 50 }),
+      node('model:m1', 'model', 'model', 'agent:root', { label: 'keep model', startedAt: 100 }),
+      node('tool:t1', 'tool', 'tool', 'agent:root', { label: 'keep tool', startedAt: 150 }),
+      node('tool:t2', 'tool', 'tool', 'agent:root', { label: 'hide tool', startedAt: 200 }),
+      node('model:m2', 'model', 'model', 'agent:root', { label: 'hide model', startedAt: 250 }),
+      node('subagent:child-a', 'subagent', 'subagent', 'agent:child-a', {
+        label: 'alpha',
+        startedAt: 300,
+      }),
+      node('model:ca', 'model', 'model', 'agent:child-a', { label: 'keep child model', startedAt: 310 }),
+      node('subagent:child-b', 'subagent', 'subagent', 'agent:child-b', {
+        label: 'beta',
+        startedAt: 400,
+      }),
+      node('model:cb', 'model', 'model', 'agent:child-b', { label: 'hide child model', startedAt: 410 }),
+    ]
+    const edges = [
+      edge('model:m1', 'tool:t1', 'model-tool'),
+      edge('model:m1', 'tool:t2', 'model-tool'),
+      edge('model:m2', 'tool:t1', 'model-tool'),
+      edge('model:cb', 'tool:t1', 'model-tool'),
+    ]
+    const baseline = layoutFlowGraph(nodes, edges, { agents, rootAgentId: 'agent:root' })
+    expect(baseline.cards).toHaveLength(7)
+    expect(baseline.containers).toHaveLength(3)
+    expect(baseline.visibleNodeIds.has('user:hidden-first')).toBe(true)
+    expect(baseline.visibleNodeIds.has('model:cb')).toBe(true)
+
+    const searchMatchIds = new Set(['model:m1', 'tool:t1', 'model:ca'])
+    const filtered = layoutFlowGraph(nodes, edges, { agents, rootAgentId: 'agent:root', searchMatchIds })
+    expect(filtered.cards.map((entry) => entry.node.id).sort()).toEqual(['model:ca', 'model:m1', 'tool:t1'])
+    expect(containerById(filtered, 'subagent:child-a').node?.id).toBe('subagent:child-a')
+    expect(filtered.visibleNodeIds.has('subagent:child-a')).toBe(true)
+    expect(filtered.visibleNodeIds.has('model:ca')).toBe(true)
+    expect(filtered.visibleNodeIds.has('tool:t1')).toBe(true)
+    expect(filtered.visibleNodeIds.has('user:hidden-first')).toBe(false)
+    expect(filtered.visibleNodeIds.has('tool:t2')).toBe(false)
+    expect(filtered.visibleNodeIds.has('model:m2')).toBe(false)
+    expect(filtered.visibleNodeIds.has('subagent:child-b')).toBe(false)
+    expect(filtered.visibleNodeIds.has('model:cb')).toBe(false)
+    expect(filtered.containers.map((entry) => entry.id).sort()).toEqual(['agent:root', 'subagent:child-a'])
+
+    // Only edges between visible endpoints remain.
+    expect(filtered.edges.map((entry) => [entry.edge.from, entry.edge.to])).toEqual([['model:m1', 'tool:t1']])
+    expect(edgeKinds(filtered)).toEqual(['model-tool'])
+
+    // Filtered list keeps ancestor containers/depth and hides non-matching leaves.
+    expect(filtered.listPlacements.map((entry) => entry.node.id)).toEqual([
+      'model:m1',
+      'tool:t1',
+      'subagent:child-a',
+      'model:ca',
+    ])
+    expect(filtered.listPlacements.find((entry) => entry.node.id === 'model:ca')).toMatchObject({
+      depth: 1,
+      parentId: 'subagent:child-a',
+    })
+
+    // Hidden rows take no space: the remaining root items move up and the container shrinks.
+    expect(cardById(filtered, 'model:m1').y).toBeLessThan(cardById(baseline, 'model:m1').y)
+    expect(filtered.containers.find((entry) => entry.id === 'agent:root')?.height).toBeLessThan(
+      baseline.containers.find((entry) => entry.id === 'agent:root')?.height ?? 0,
+    )
+
+    // A context whose own title matches stays visible while its non-matching leaves hide.
+    const ownTitle = layoutFlowGraph(nodes, edges, {
+      agents,
+      rootAgentId: 'agent:root',
+      searchMatchIds: new Set(['subagent:child-b']),
+    })
+    expect(ownTitle.visibleNodeIds.has('subagent:child-b')).toBe(true)
+    expect(ownTitle.visibleNodeIds.has('model:cb')).toBe(false)
+    expect(ownTitle.visibleNodeIds.has('subagent:child-a')).toBe(false)
+    expect(ownTitle.cards).toHaveLength(0)
+
+    // Clearing the filter restores the complete graph exactly.
+    const cleared = layoutFlowGraph(nodes, edges, { agents, rootAgentId: 'agent:root' })
+    expect(cleared).toEqual(baseline)
+  })
+
+  it('keeps search matches visible inside collapsed contexts and restores collapse state', () => {
+    const agents = [agent('agent:root'), agent('agent:child', 'agent:root', { name: 'child' })]
+    const nodes = [
+      node('user:u', 'agent', 'user', 'agent:root', { startedAt: 50 }),
+      node('model:m', 'model', 'model', 'agent:root', { label: 'deepseek-chat', startedAt: 100 }),
+      node('subagent:child', 'subagent', 'subagent', 'agent:child', {
+        label: 'child',
+        startedAt: 200,
+      }),
+      node('model:child', 'model', 'model', 'agent:child', { label: 'keep me', startedAt: 300 }),
+    ]
+    const collapsedIds = new Set(['subagent:child'])
+    const collapsed = layoutFlowGraph(nodes, [], { agents, rootAgentId: 'agent:root', collapsedIds })
+    expect(collapsed.visibleNodeIds.has('subagent:child')).toBe(true)
+    expect(collapsed.visibleNodeIds.has('model:child')).toBe(false)
+    expect(containerById(collapsed, 'subagent:child').collapsed).toBe(true)
+
+    const searchMatchIds = new Set(['model:child'])
+    const searching = layoutFlowGraph(nodes, [], {
+      agents,
+      rootAgentId: 'agent:root',
+      collapsedIds,
+      searchMatchIds,
+    })
+    expect(searching.visibleNodeIds.has('model:child')).toBe(true)
+    expect(searching.visibleNodeIds.has('subagent:child')).toBe(true)
+    expect(containerById(searching, 'subagent:child').collapsed).toBe(false)
+    expect(searching.cards.map((entry) => entry.node.id)).toEqual(['model:child'])
+
+    // Collapsing a matching context while searching hides its descendants, but the
+    // filtered list keeps the structural match.
+    const searchCollapsed = layoutFlowGraph(nodes, [], {
+      agents,
+      rootAgentId: 'agent:root',
+      collapsedIds,
+      searchMatchIds,
+      searchCollapsedIds: new Set(['subagent:child']),
+    })
+    expect(searchCollapsed.visibleNodeIds.has('model:child')).toBe(false)
+    expect(containerById(searchCollapsed, 'subagent:child').collapsed).toBe(true)
+    expect(searchCollapsed.listPlacements.map((entry) => entry.node.id)).toEqual([
+      'subagent:child',
+      'model:child',
+    ])
+
+    // A previously collapsed root is also expanded for matches while searching.
+    const rootCollapsed = new Set(['agent:root'])
+    const rootSearch = layoutFlowGraph(nodes, [], {
+      agents,
+      rootAgentId: 'agent:root',
+      collapsedIds: rootCollapsed,
+      searchMatchIds,
+    })
+    expect(rootSearch.visibleNodeIds.has('model:child')).toBe(true)
+    expect(containerById(rootSearch, 'agent:root').collapsed).toBe(false)
+    const rootSearchCollapsed = layoutFlowGraph(nodes, [], {
+      agents,
+      rootAgentId: 'agent:root',
+      collapsedIds: rootCollapsed,
+      searchMatchIds,
+      searchCollapsedIds: new Set(['agent:root']),
+    })
+    expect(rootSearchCollapsed.visibleNodeIds.has('model:child')).toBe(false)
+    expect(containerById(rootSearchCollapsed, 'agent:root').collapsed).toBe(true)
+
+    // Clearing the search restores the original collapse state.
+    const restored = layoutFlowGraph(nodes, [], { agents, rootAgentId: 'agent:root', collapsedIds })
+    expect(restored).toEqual(collapsed)
+  })
+
   it('keeps malformed cyclic graphs deterministic and omits self/dangling edges', () => {
     const agents = [agent('agent:root')]
     const nodes = [

@@ -492,6 +492,9 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
   const { t, locale } = useI18n()
   const [selectedId, setSelectedId] = useState<string | undefined>()
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [searchDraft, setSearchDraft] = useState('')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchCollapsedIds, setSearchCollapsedIds] = useState<ReadonlySet<string>>(() => new Set())
   const [zoomPercent, setZoomPercent] = useState(FLOW_ZOOM_DEFAULT_PERCENT)
   const [mode, setMode] = useState<FlowViewMode>('diagram')
   const [refreshVersion, setRefreshVersion] = useState(0)
@@ -517,6 +520,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
   const relatedMarkerId = `${markerId}-related`
   const shellRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const directEntriesRef = useRef(props.subagents)
   directEntriesRef.current = props.subagents
   const loadAgentFlowRef = useRef(props.loadAgentFlow)
@@ -537,6 +541,9 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     previousSessionRef.current = props.sessionId
     setSelectedId(undefined)
     setCollapsedIds(new Set())
+    setSearchDraft('')
+    setSearchQuery('')
+    setSearchCollapsedIds(new Set())
     setZoomPercent(FLOW_ZOOM_DEFAULT_PERCENT)
     selectedControlRef.current = null
     pendingFocusRef.current = undefined
@@ -644,23 +651,71 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
   }, [activeChildState.projections, mergedAgents, projection.edges, projection.nodes])
   const mergedNodes = mergedEdgesAndNodes.nodes
   const mergedEdges = mergedEdgesAndNodes.edges
+  const agentById = useMemo(() => new Map(mergedAgents.map((agent) => [agent.id, agent])), [mergedAgents])
+  const displayLabelForNode = useCallback(
+    (node: AgentFlowNode): string => {
+      const agent = agentById.get(node.agentId)
+      if (agent === undefined) return nodeDisplayName(node, t)
+      const hasIdentity =
+        agent.preset !== undefined ||
+        agent.name !== undefined ||
+        agent.label !== undefined ||
+        agent.sourceId !== undefined
+      if (!hasIdentity) return nodeDisplayName(node, t)
+      if (node.kind === 'agent') return agentDisplayLabel(agent, agent.id === rootAgentId, props.presets, t)
+      if (node.agentId !== rootAgentId && AGENT_CONTEXT_NODE_KINDS.has(node.kind))
+        return agentDisplayLabel(agent, false, props.presets, t)
+      return nodeDisplayName(node, t)
+    },
+    [agentById, props.presets, rootAgentId, t],
+  )
+  const baseLayout = useMemo(
+    () => layoutFlowGraph(mergedNodes, mergedEdges, { agents: mergedAgents, rootAgentId }),
+    [mergedAgents, mergedEdges, mergedNodes, rootAgentId],
+  )
+  const computeSearchMatchIds = useCallback(
+    (query: string): ReadonlySet<string> => {
+      const needle = query.toLocaleLowerCase()
+      const matches = new Set<string>()
+      for (const node of baseLayout.displayNodes) {
+        if (displayLabelForNode(node).toLocaleLowerCase().includes(needle)) matches.add(node.id)
+      }
+      return matches
+    },
+    [baseLayout.displayNodes, displayLabelForNode],
+  )
+  const searchActive = searchQuery !== ''
+  const searchMatchIds = useMemo(
+    () => (searchQuery === '' ? undefined : computeSearchMatchIds(searchQuery)),
+    [computeSearchMatchIds, searchQuery],
+  )
   const graphLayout = useMemo(
     () =>
       layoutFlowGraph(mergedNodes, mergedEdges, {
         agents: mergedAgents,
         rootAgentId,
         collapsedIds,
+        ...(searchMatchIds === undefined ? {} : { searchMatchIds }),
+        ...(searchActive ? { searchCollapsedIds } : {}),
       }),
-    [collapsedIds, mergedAgents, mergedEdges, mergedNodes, rootAgentId],
+    [
+      collapsedIds,
+      mergedAgents,
+      mergedEdges,
+      mergedNodes,
+      rootAgentId,
+      searchActive,
+      searchCollapsedIds,
+      searchMatchIds,
+    ],
   )
-  const empty = graphLayout.displayNodes.length === 0
+  const empty = baseLayout.displayNodes.length === 0
   const nodeById = useMemo(() => {
     const nodes = new Map<string, AgentFlowNode>()
     for (const node of mergedNodes) nodes.set(node.id, node)
     for (const node of graphLayout.displayNodes) nodes.set(node.id, node)
     return nodes
   }, [mergedNodes, graphLayout.displayNodes])
-  const agentById = useMemo(() => new Map(mergedAgents.map((agent) => [agent.id, agent])), [mergedAgents])
   const relationsByNode = useMemo(() => {
     const relations = new Map<string, { incoming: AgentFlowEdge[]; outgoing: AgentFlowEdge[] }>()
     for (const edge of mergedEdges) {
@@ -686,32 +741,21 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     return ids
   }, [activeChildState.projections])
   const omittedSourceIds = useMemo(() => new Set(props.omittedNodeIds ?? []), [props.omittedNodeIds])
+  const searchHasMatches = searchMatchIds === undefined || searchMatchIds.size > 0
+  const listPlacementIds = useMemo(
+    () => new Set(graphLayout.listPlacements.map((placement) => placement.node.id)),
+    [graphLayout.listPlacements],
+  )
   const selectedCandidate = selectedId === undefined ? undefined : nodeById.get(selectedId)
-  const selected =
+  const selectedVisible =
     selectedCandidate !== undefined &&
-    (mode === 'list' || graphLayout.visibleNodeIds.has(selectedCandidate.id))
-      ? selectedCandidate
-      : undefined
+    (mode === 'list'
+      ? !searchActive || listPlacementIds.has(selectedCandidate.id)
+      : graphLayout.visibleNodeIds.has(selectedCandidate.id))
+  const selected = selectedVisible ? selectedCandidate : undefined
   const selectedRelations = useMemo(
     () => (selected === undefined ? [] : relationsForNode(selected.id, relationsByNode, nodeById)),
     [nodeById, relationsByNode, selected],
-  )
-  const displayLabelForNode = useCallback(
-    (node: AgentFlowNode): string => {
-      const agent = agentById.get(node.agentId)
-      if (agent === undefined) return nodeDisplayName(node, t)
-      const hasIdentity =
-        agent.preset !== undefined ||
-        agent.name !== undefined ||
-        agent.label !== undefined ||
-        agent.sourceId !== undefined
-      if (!hasIdentity) return nodeDisplayName(node, t)
-      if (node.kind === 'agent') return agentDisplayLabel(agent, agent.id === rootAgentId, props.presets, t)
-      if (node.agentId !== rootAgentId && AGENT_CONTEXT_NODE_KINDS.has(node.kind))
-        return agentDisplayLabel(agent, false, props.presets, t)
-      return nodeDisplayName(node, t)
-    },
-    [agentById, props.presets, rootAgentId, t],
   )
   const childStatusByNodeId = useMemo(() => {
     const statuses = new Map<string, ChildRowStatus>()
@@ -875,29 +919,75 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     if (button !== undefined && button.isConnected) button.focus()
   }, [collapsedIds, graphLayout])
   const clearSelectionIfHidden = useCallback(
-    (nextCollapsed: ReadonlySet<string>): void => {
-      if (selectedId === undefined || mode === 'list') return
+    (
+      nextCollapsed: ReadonlySet<string>,
+      nextSearch?: {
+        readonly matchIds: ReadonlySet<string>
+        readonly collapsedIds: ReadonlySet<string>
+      },
+    ): void => {
+      if (selectedId === undefined) return
+      if (mode === 'list' && nextSearch === undefined) return
       const nextLayout = layoutFlowGraph(mergedNodes, mergedEdges, {
         agents: mergedAgents,
         rootAgentId,
         collapsedIds: nextCollapsed,
+        ...(nextSearch === undefined
+          ? {}
+          : { searchMatchIds: nextSearch.matchIds, searchCollapsedIds: nextSearch.collapsedIds }),
       })
-      if (nextLayout.visibleNodeIds.has(selectedId)) return
+      const stillVisible =
+        mode === 'list'
+          ? nextLayout.listPlacements.some((placement) => placement.node.id === selectedId)
+          : nextLayout.visibleNodeIds.has(selectedId)
+      if (stillVisible) return
       setSelectedId(undefined)
       selectedControlRef.current = null
     },
     [mergedAgents, mergedEdges, mergedNodes, mode, rootAgentId, selectedId],
   )
+  const applySearch = useCallback(
+    (raw: string): void => {
+      const query = raw.trim()
+      setSearchQuery(query)
+      setSearchCollapsedIds(new Set())
+      if (query === '') {
+        clearSelectionIfHidden(collapsedIds)
+        return
+      }
+      clearSelectionIfHidden(collapsedIds, {
+        matchIds: computeSearchMatchIds(query),
+        collapsedIds: new Set(),
+      })
+    },
+    [clearSelectionIfHidden, collapsedIds, computeSearchMatchIds],
+  )
+  const clearSearch = useCallback((): void => {
+    setSearchDraft('')
+    applySearch('')
+    searchInputRef.current?.focus()
+  }, [applySearch])
   const toggleContainer = useCallback(
     (containerId: string): void => {
       pendingFocusRef.current = containerId
+      if (searchActive) {
+        const next = new Set(searchCollapsedIds)
+        if (next.has(containerId)) next.delete(containerId)
+        else next.add(containerId)
+        setSearchCollapsedIds(next)
+        clearSelectionIfHidden(collapsedIds, {
+          matchIds: searchMatchIds ?? new Set<string>(),
+          collapsedIds: next,
+        })
+        return
+      }
       const next = new Set(collapsedIds)
       if (next.has(containerId)) next.delete(containerId)
       else next.add(containerId)
       setCollapsedIds(next)
       clearSelectionIfHidden(next)
     },
-    [clearSelectionIfHidden, collapsedIds],
+    [clearSelectionIfHidden, collapsedIds, searchActive, searchCollapsedIds, searchMatchIds],
   )
   const retryChild = useCallback((agentId: string): void => {
     const run = discoveryRunRef.current
@@ -1317,6 +1407,40 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
             <Icon name="refresh" />
           </button>
         </div>
+        <form
+          className="dsh-flow__search"
+          role="search"
+          onSubmit={(event) => {
+            event.preventDefault()
+            applySearch(searchDraft)
+          }}
+        >
+          <Icon name="search" />
+          <input
+            ref={searchInputRef}
+            type="search"
+            className="dsh-flow__search-input"
+            aria-label={t('flow.search.label')}
+            placeholder={t('flow.search.placeholder')}
+            value={searchDraft}
+            onChange={(event) => setSearchDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return
+              event.preventDefault()
+              applySearch(searchDraft)
+            }}
+          />
+          <button
+            type="button"
+            className="dsh-flow__zoom-button dsh-flow__search-clear"
+            aria-label={t('flow.search.clear')}
+            title={t('flow.search.clear')}
+            disabled={searchDraft === '' && searchQuery === ''}
+            onClick={clearSearch}
+          >
+            <Icon name="close" />
+          </button>
+        </form>
         <button
           type="button"
           className="dsh-flow__view-button dsh-flow__refresh-button"
@@ -1343,6 +1467,10 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
         <div ref={viewportRef} className="dsh-flow__viewport">
           {empty ? (
             <p className="dsh-flow__empty">{t('flow.empty')}</p>
+          ) : searchActive && !searchHasMatches ? (
+            <p className="dsh-flow__empty dsh-flow__no-results" role="status">
+              {t('flow.search.noMatches', { query: searchQuery })}
+            </p>
           ) : mode === 'diagram' ? (
             <div className="dsh-flow__diagram" role="group" aria-label={t('flow.diagramAria')}>
               <div className="dsh-flow__chart" data-flow-zoom={zoomPercent} style={chartStyle}>
