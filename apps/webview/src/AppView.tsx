@@ -325,7 +325,9 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
       id: 'runtime-update',
       tone: 'warning',
       title: t('runtime.updateAvailable'),
-      message: t('runtime.updateAvailableDetail', { version: state.dshUpdate?.latestVersion ?? '—' }),
+      message: state.dshUpdate?.unsupportedVersions?.includes(runtimeUpdateVersion)
+        ? t('runtime.unsupportedVersion', { version: runtimeUpdateVersion })
+        : t('runtime.updateAvailableDetail', { version: runtimeUpdateVersion }),
       dismissLabel: t('runtime.dismissUpdate'),
       onDismiss: () => {
         setDismissedRuntimeUpdateVersion(runtimeUpdateVersion)

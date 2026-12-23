@@ -110,6 +110,15 @@ export function parseDshUpdateSnapshot(value: unknown): DshUpdateSnapshot | unde
     const entry = snapshot[key]
     return entry === undefined ? undefined : typeof entry === 'string' ? entry : undefined
   }
+  const { availableVersions, unsupportedVersions } = snapshot
+  if (
+    unsupportedVersions !== undefined &&
+    (!Array.isArray(unsupportedVersions) ||
+      !unsupportedVersions.every(
+        (version): version is string => typeof version === 'string' && availableVersions.includes(version),
+      ))
+  )
+    return undefined
   const currentSource = optionalString('currentSource')
   const currentVersion = optionalString('currentVersion')
   const globalVersion = optionalString('globalVersion')
@@ -148,7 +157,8 @@ export function parseDshUpdateSnapshot(value: unknown): DshUpdateSnapshot | unde
     ...(latestVersion === undefined ? {} : { latestVersion }),
     ...(latestTagVersion === undefined ? {} : { latestTagVersion }),
     ...(nextTagVersion === undefined ? {} : { nextTagVersion }),
-    availableVersions: snapshot.availableVersions,
+    availableVersions,
+    ...(unsupportedVersions === undefined ? {} : { unsupportedVersions }),
     updateAvailable: snapshot.updateAvailable,
     checkedAt: snapshot.checkedAt,
     ...(failure === undefined ? {} : { failure }),

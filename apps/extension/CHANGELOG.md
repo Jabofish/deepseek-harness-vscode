@@ -6,8 +6,10 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 ## Unreleased
 
-- Added exact DSH `0.3.0-rc.3` and `0.3.0-rc.4` support. Guided installation now defaults to `0.3.0-rc.4`.
-- 新增 DSH `0.3.0-rc.3` 和 `0.3.0-rc.4` 精确适配，引导安装默认使用 `0.3.0-rc.4`。
+- Added exact DSH `0.3.0-rc.3` through `0.3.0-rc.5` support. Guided installation now defaults to `0.3.0-rc.5`.
+- 新增 DSH `0.3.0-rc.3` 至 `0.3.0-rc.5` 精确适配，引导安装默认使用 `0.3.0-rc.5`。
+- Update notices and Settings flag DSH versions the extension does not yet support. You can still choose Install anyway.
+- 更新通知和设置页会标明当前扩展暂不支持的 DSH 版本，并保留“仍然安装”选项。
 - Opening a long session reads its history once and starts or re-baselines the live follow stream only after the transcript is installed, so a follow replay no longer triggers repeated workspace and history reads before the conversation appears.
 - 打开长会话时只读取一次历史，并在转录安装后才启动或重建实时 follow 流，避免 follow 回放触发重复的工作区与历史读取而拖慢对话显示。
 

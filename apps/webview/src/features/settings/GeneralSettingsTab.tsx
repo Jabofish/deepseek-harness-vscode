@@ -135,6 +135,9 @@ export function GeneralSettingsTab(input: GeneralSettingsTabProps): ReactElement
   } = input
   const generalRowContext = { permissionDefaultOptions: props.permissionDefaultOptions }
   const { onCheckDshUpdates, onInstallDshVersion, dshUpdate, dshUpdateProgress } = props
+  const unsupportedSelection =
+    effectiveSelectedDshVersion !== undefined &&
+    dshUpdate?.unsupportedVersions?.includes(effectiveSelectedDshVersion) === true
   const [now, setNow] = useState(Date.now)
   const [outputError, setOutputError] = useState<string>()
   const [restarting, setRestarting] = useState(false)
@@ -461,7 +464,11 @@ export function GeneralSettingsTab(input: GeneralSettingsTabProps): ReactElement
                   {t('settings.dshUpdateGlobalLauncherUnverified')}
                 </p>
               ) : null}
-              {dshUpdate.updateAvailable ? (
+              {unsupportedSelection ? (
+                <p className="dsh-settings__runtime-update-notice" role="alert">
+                  {t('runtime.unsupportedVersion', { version: effectiveSelectedDshVersion })}
+                </p>
+              ) : dshUpdate.updateAvailable && effectiveSelectedDshVersion === dshUpdate.latestVersion ? (
                 <p className="dsh-settings__runtime-update-notice" role="status">
                   {t('settings.dshUpdateAvailable', {
                     version: dshUpdate.latestVersion ?? '—',
@@ -489,7 +496,9 @@ export function GeneralSettingsTab(input: GeneralSettingsTabProps): ReactElement
                   disabled={dshUpdateBusy !== undefined}
                   options={availableDshVersions.map((version) => ({
                     value: version,
-                    label: version,
+                    label: dshUpdate.unsupportedVersions?.includes(version)
+                      ? t('settings.dshUnsupportedOption', { version })
+                      : version,
                   }))}
                   placement="below"
                   onChange={setSelectedDshVersion}
@@ -509,7 +518,9 @@ export function GeneralSettingsTab(input: GeneralSettingsTabProps): ReactElement
                     ? t('settings.dshUpdateInstalled')
                     : dshUpdateBusy === 'install'
                       ? t('settings.dshUpdateInstalling')
-                      : t('settings.dshUpdateInstall')}
+                      : unsupportedSelection
+                        ? t('settings.dshInstallAnyway')
+                        : t('settings.dshUpdateInstall')}
                 </button>
               </div>
               {dshUpdate.restartRequired ? (

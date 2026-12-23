@@ -102,7 +102,7 @@ In `auto`, the extension tries the last successful local connection, discovers r
 | `new-isolated`  | Start one dedicated extension-owned DSH.                                             |
 | `custom`        | Probe only the single validated HTTP(S) endpoint supplied by the user.               |
 
-The General settings page can check upstream package versions and install an exact verified version. Updating a global package never stops an external DSH.
+Check for DSH updates in **Settings → General**. The update notice and version list flag unsupported versions. Installing one may prevent connections or break some features. Choose a supported version or select **Install anyway**. Updating a global package never stops an external DSH.
 
 On Windows, the installer verifies the new CLI in a separate directory before switching the global package and launchers. If files are locked, check the installation output, close the listed applications and retry. A failed switch restores the previous version; an interrupted install is recovered on the next attempt. Allow enough temporary disk space for both versions during the update.
 

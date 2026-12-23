@@ -47,6 +47,8 @@ export interface DshUpdateSnapshot {
   readonly latestTagVersion?: string
   readonly nextTagVersion?: string
   readonly availableVersions: readonly string[]
+  /** Registry versions without an exact adapter in this extension build. */
+  readonly unsupportedVersions?: readonly string[]
   readonly updateAvailable: boolean
   readonly checkedAt: string
   readonly failure?: DshUpdateFailure

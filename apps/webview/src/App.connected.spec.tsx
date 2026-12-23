@@ -571,6 +571,22 @@ describe('App connected rendering', () => {
     expect(screen.queryByRole('heading', { name: 'Opening session…' })).toBeNull()
   })
 
+  it('warns when the newest registry release has no matching adapter', () => {
+    currentStore = storeFor({
+      ...connectedState(true),
+      dshUpdate: {
+        status: 'ready',
+        latestVersion: '0.3.0-rc.6',
+        availableVersions: ['0.3.0-rc.6'],
+        unsupportedVersions: ['0.3.0-rc.6'],
+        updateAvailable: true,
+        checkedAt: '2026-12-23T00:00:00.000Z',
+      },
+    })
+    render(<App />)
+    expect(screen.getByText(/does not yet support DSH 0\.3\.0-rc\.6/)).toBeDefined()
+  })
+
   it('keeps the sidebar empty-session behaviour unchanged', () => {
     const initial = connectedState(false)
     currentStore = storeFor(initial)
