@@ -3,11 +3,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SubagentCatalog, SubagentView } from '@dsh-vscode/domain'
-import type { AgentFlowProjection, TimelineNode, TimelineState } from '@dsh-vscode/timeline'
+import type { AgentFlowPayload, AgentFlowProjection, TimelineNode, TimelineState } from '@dsh-vscode/timeline'
 import { FlowView, type FlowViewProps } from './FlowView.js'
 
 type LoadAgentFlow = NonNullable<FlowViewProps['loadAgentFlow']>
 type LoadAgentChildren = NonNullable<FlowViewProps['loadAgentChildren']>
+type LoadAgentPayload = NonNullable<FlowViewProps['loadAgentPayload']>
+type LoadFullNode = NonNullable<FlowViewProps['loadFullNode']>
 
 const subagents: readonly SubagentView[] = [
   {
@@ -161,6 +163,7 @@ const superadmin0Projection: AgentFlowProjection = {
       parentId: 'agent:session-1',
       name: 'zero-preset',
       label: 'Zero session title',
+      preset: 'orchestrator',
       status: 'inactive',
       depth: 1,
       sourceId: 'superadmin0',
@@ -275,6 +278,7 @@ const superadmin1Projection: AgentFlowProjection = {
       parentId: 'agent:session-1',
       name: 'superadmin1',
       label: 'Verify output',
+      preset: 'custom-flow',
       status: 'running',
       depth: 1,
       sourceId: 'superadmin1',
@@ -895,12 +899,12 @@ describe('FlowView causal agent graph', () => {
     const { container } = renderView()
     const workflowToggle = toggle(container, 'workflow:wf-1:member:1')
     expect(workflowToggle.getAttribute('aria-expanded')).toBe('true')
-    expect(workflowToggle.getAttribute('aria-label')).toBe('Collapse check')
+    expect(workflowToggle.getAttribute('aria-label')).toBe('Collapse superadmin0 · Prepare parser')
     workflowToggle.focus()
     fireEvent.click(workflowToggle)
     const collapsed = toggle(container, 'workflow:wf-1:member:1')
     expect(collapsed.getAttribute('aria-expanded')).toBe('false')
-    expect(collapsed.getAttribute('aria-label')).toBe('Expand check')
+    expect(collapsed.getAttribute('aria-label')).toBe('Expand superadmin0 · Prepare parser')
     expect(document.activeElement).toBe(collapsed)
     expect(containerShell(container, 'workflow:wf-1:member:1').dataset.flowCollapsed).toBe('true')
     expect(container.querySelector('[data-flow-container="subagent:superadmin0"]')).toBeNull()
@@ -999,7 +1003,9 @@ describe('FlowView causal agent graph', () => {
 
     // Invocation container headers open the details pane for the agent invocation.
     fireEvent.click(nodeButton(container, 'workflow:wf-1:member:1'))
-    const memberDetails = screen.getByRole('region', { name: 'Details for check' })
+    const memberDetails = screen.getByRole('region', {
+      name: 'Details for superadmin0 · Prepare parser',
+    })
     expect(factValue(memberDetails, 'ID')).toBe('workflow:wf-1:member:1')
     expect(factValue(memberDetails, 'Agent')).toBe('superadmin0 · Prepare parser')
     fireEvent.click(nodeButton(container, 'team-member:team-1:member-1'))
@@ -1254,7 +1260,7 @@ describe('FlowView causal agent graph', () => {
     const { container } = view
     fireEvent.click(card(container, 'model:s0'))
     const childDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
-    expect(factValue(childDetails, 'Agent')).toBe('superadmin0 · Prepare parser')
+    expect(factValue(childDetails, 'Agent')).toBe('orchestrator · superadmin0 · Prepare parser')
     const childLink = within(childDetails).getByRole('button', { name: 'Show in conversation' })
     expect(childLink.hasAttribute('disabled')).toBe(true)
     expect(
@@ -1279,7 +1285,7 @@ describe('FlowView causal agent graph', () => {
 
     fireEvent.click(nodeButton(container, 'subagent:superadmin0'))
     const memberDetails = screen.getByRole('region', {
-      name: 'Details for superadmin0 · Prepare parser',
+      name: 'Details for orchestrator · superadmin0 · Prepare parser',
     })
     expect(
       within(memberDetails).getByText(
@@ -1291,7 +1297,7 @@ describe('FlowView causal agent graph', () => {
     const list = screen.getByRole('group', { name: 'Agent flow list' })
     expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(21)
     const modelRow = list.querySelector('[data-flow-node-id="model:s0"]')?.closest('li')
-    expect(modelRow?.textContent).toContain('Agent: superadmin0 · Prepare parser')
+    expect(modelRow?.textContent).toContain('Agent: orchestrator · superadmin0 · Prepare parser')
     expect(modelRow?.getAttribute('data-flow-depth')).toBe('2')
     const adminRow = list.querySelector('[data-flow-node-id="model:admin"]')?.closest('li')
     expect(adminRow?.textContent).toContain('Agent: admin · Check patch')
@@ -1404,5 +1410,514 @@ describe('FlowView causal agent graph', () => {
     ).toBeDefined()
     expect(screen.getByText(/nodes$/u).textContent).toMatch(/\d+ nodes/u)
     truncated.unmount()
+  })
+
+  it('shows structured preset identity in agent context titles, list rows and details as child projections load', async () => {
+    const s0 = deferred<AgentFlowProjection>()
+    const loaders = mockLoaders()
+    const loadAgentFlow = vi.fn<LoadAgentFlow>((sessionId, signal) => {
+      if (sessionId === 'superadmin0') return s0.promise
+      return loaders.loadAgentFlow(sessionId, signal)
+    })
+    const presets = [{ id: 'orchestrator', trust: 'system' as const, isDefault: false, name: 'Orchestrator' }]
+    const { container } = renderView({
+      presets,
+      loadAgentFlow,
+      loadAgentChildren: loaders.loadAgentChildren,
+    })
+    expect(containerHeader(container, 'workflow:wf-1:member:1').textContent).toContain(
+      'superadmin0 · Prepare parser',
+    )
+    expect(containerHeader(container, 'workflow:wf-1:member:1').textContent).not.toContain('Orchestrator')
+    await act(async () => {
+      s0.resolve(superadmin0Projection)
+      await s0.promise
+    })
+    await waitFor(() => {
+      expect(
+        containerHeader(container, 'workflow:wf-1:member:1').querySelector('.dsh-flow__context-label')
+          ?.textContent,
+      ).toBe('Orchestrator · superadmin0 · Prepare parser')
+      expect(
+        containerHeader(container, 'subagent:superadmin0').querySelector('.dsh-flow__context-label')
+          ?.textContent,
+      ).toBe('Orchestrator · superadmin0 · Prepare parser')
+      expect(
+        containerHeader(container, 'subagent:superadmin1').querySelector('.dsh-flow__context-label')
+          ?.textContent,
+      ).toBe('custom-flow · superadmin1 · Verify output')
+    })
+
+    fireEvent.click(nodeButton(container, 'workflow:wf-1:member:1'))
+    const memberDetails = screen.getByRole('region', {
+      name: 'Details for Orchestrator · superadmin0 · Prepare parser',
+    })
+    expect(factValue(memberDetails, 'Agent')).toBe('Orchestrator · superadmin0 · Prepare parser')
+    expect(memberDetails.textContent).not.toContain('Orchestrator · Orchestrator')
+
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    const list = screen.getByRole('group', { name: 'Agent flow list' })
+    const memberRow = list.querySelector('[data-flow-node-id="workflow:wf-1:member:1"]')?.closest('li')
+    expect(memberRow?.querySelector('.dsh-flow__list-label')?.textContent).toBe(
+      'Orchestrator · superadmin0 · Prepare parser',
+    )
+    expect(memberRow?.textContent).toContain('Agent: Orchestrator · superadmin0 · Prepare parser')
+    const modelRow = list.querySelector('[data-flow-node-id="model:s0"]')?.closest('li')
+    expect(modelRow?.textContent).toContain('Agent: Orchestrator · superadmin0 · Prepare parser')
+  })
+
+  it('deduplicates identical preset, runtime name and task label values', async () => {
+    const loaders = mockLoaders()
+    const dedupedProjection: AgentFlowProjection = {
+      ...superadmin0Projection,
+      agents: [
+        {
+          id: 'agent:superadmin0',
+          parentId: 'agent:session-1',
+          name: 'superadmin0',
+          label: 'Prepare parser',
+          preset: 'superadmin0',
+          status: 'inactive',
+          depth: 1,
+          sourceId: 'superadmin0',
+        },
+      ],
+    }
+    const loadAgentFlow = vi.fn<LoadAgentFlow>((sessionId, signal) => {
+      if (sessionId === 'superadmin0') return Promise.resolve(dedupedProjection)
+      return loaders.loadAgentFlow(sessionId, signal)
+    })
+    const { container } = renderView({
+      loadAgentFlow,
+      loadAgentChildren: loaders.loadAgentChildren,
+    })
+    await waitFor(() =>
+      expect(
+        containerHeader(container, 'workflow:wf-1:member:1').querySelector('.dsh-flow__context-label')
+          ?.textContent,
+      ).toBe('superadmin0 · Prepare parser'),
+    )
+  })
+
+  it('renders selected current-session payloads locally without network reads and keeps them out of cards and list rows', () => {
+    const loadFullNode = vi.fn<LoadFullNode>()
+    const loadAgentPayload = vi.fn<LoadAgentPayload>()
+    const { container } = renderView({ loadFullNode, loadAgentPayload })
+    expect(loadFullNode).not.toHaveBeenCalled()
+    expect(loadAgentPayload).not.toHaveBeenCalled()
+    expectNoDeepContent(container)
+
+    fireEvent.click(card(container, 'turn:1'))
+    expect(screen.getByRole('region', { name: 'Details for Turn 1' })).toBeDefined()
+    expect(container.querySelector('[data-flow-payload]')).toBeNull()
+    fireEvent.click(nodeButton(container, 'workflow:wf-1'))
+    expect(screen.getByRole('region', { name: 'Details for audit' }).textContent).toContain(
+      'No content is available for this item.',
+    )
+    expect(container.querySelector('[data-flow-payload]')?.getAttribute('data-flow-payload')).toBe(
+      'unavailable',
+    )
+    expect(loadFullNode).not.toHaveBeenCalled()
+    expect(loadAgentPayload).not.toHaveBeenCalled()
+
+    fireEvent.click(card(container, 'user:u1'))
+    const userDetails = screen.getByRole('region', { name: 'Details for User message' })
+    expect(within(userDetails).getByText('Prompt', { selector: 'h5' })).toBeDefined()
+    expect(userDetails.querySelector('pre.dsh-flow__payload-text')?.textContent).toBe('PROMPT_BODY_SECRET')
+    expect(userDetails.querySelector('[data-flow-payload]')?.getAttribute('data-flow-payload')).toBe('ready')
+    expect(card(container, 'user:u1').textContent).not.toContain('PROMPT_BODY_SECRET')
+
+    fireEvent.click(card(container, 'model:a1'))
+    const modelDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
+    expect(within(modelDetails).getByText('Response', { selector: 'h5' })).toBeDefined()
+    expect(modelDetails.querySelector('pre.dsh-flow__payload-text')?.textContent).toBe('RESPONSE_BODY_SECRET')
+    expect(within(modelDetails).queryByText('Reasoning', { selector: 'h5' })).toBeNull()
+    expect(modelDetails.textContent).not.toContain('Unknown')
+
+    fireEvent.click(card(container, 'tool:t1'))
+    const toolDetails = screen.getByRole('region', { name: 'Details for shell · t1' })
+    expect(within(toolDetails).getByText('Arguments', { selector: 'h5' })).toBeDefined()
+    expect(within(toolDetails).getByText('Result', { selector: 'h5' })).toBeDefined()
+    expect(within(toolDetails).queryByText('Error', { selector: 'h5' })).toBeNull()
+    const toolText = toolDetails.querySelectorAll('pre.dsh-flow__payload-text')
+    expect(toolText[0]?.textContent).toBe('TOOL_INPUT_SECRET')
+    expect(toolText[1]?.textContent).toBe('TOOL_OUTPUT_SECRET')
+
+    fireEvent.click(card(container, 'tool:t2'))
+    const tool2Details = screen.getByRole('region', { name: 'Details for shell · t2' })
+    expect(within(tool2Details).queryByText('Arguments', { selector: 'h5' })).toBeNull()
+    expect(within(tool2Details).queryByText('Result', { selector: 'h5' })).toBeNull()
+    expect(within(tool2Details).queryByText('Error', { selector: 'h5' })).toBeNull()
+    expect(tool2Details.textContent).toContain('No content is available for this item.')
+    expect(tool2Details.textContent).not.toContain('Unknown')
+    expect(card(container, 'tool:t2').textContent).not.toContain('No content is available')
+
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    const list = screen.getByRole('group', { name: 'Agent flow list' })
+    for (const secret of ['PROMPT_BODY_SECRET', 'RESPONSE_BODY_SECRET', 'TOOL_INPUT_SECRET'])
+      expect(list.textContent).not.toContain(secret)
+    expect(loadFullNode).not.toHaveBeenCalled()
+    expect(loadAgentPayload).not.toHaveBeenCalled()
+  })
+
+  it('renders multi-line assistant reasoning and tool errors from local payloads', () => {
+    const richNodes: readonly TimelineNode[] = [
+      {
+        kind: 'assistant-message',
+        id: 'a-rich',
+        markdown: 'line one\nline two',
+        streaming: false,
+        turn: 1,
+        step: 1,
+        modelLabel: 'deepseek-chat',
+        reasoning: { markdown: 'THINKING_LINE_1\nTHINKING_LINE_2', streaming: false },
+        timing: { stepStartTime: 1_000, firstTokenTime: 1_100, completedTime: 1_200 },
+      },
+      {
+        kind: 'tool',
+        id: 't-rich',
+        tool: {
+          id: 't-rich',
+          name: 'shell',
+          category: 'execution',
+          title: 'shell',
+          status: 'failed',
+          inputSummary: 'INPUT_LINE_1\nINPUT_LINE_2',
+          error: 'BOOM_FAILED',
+          metadata: {},
+        },
+      },
+    ]
+    const { container } = renderView({
+      sessionId: 'session-rich',
+      timeline: { sessionId: 'session-rich', nodes: richNodes },
+      subagents: [],
+    })
+    fireEvent.click(card(container, 'model:a-rich'))
+    const modelDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
+    const modelText = modelDetails.querySelectorAll('pre.dsh-flow__payload-text')
+    expect(modelText[0]?.textContent).toBe('line one\nline two')
+    expect(within(modelDetails).getByText('Reasoning', { selector: 'h5' })).toBeDefined()
+    expect(modelText[1]?.textContent).toBe('THINKING_LINE_1\nTHINKING_LINE_2')
+
+    fireEvent.click(card(container, 'tool:t-rich'))
+    const toolDetails = screen.getByRole('region', { name: 'Details for shell · t-rich' })
+    expect(within(toolDetails).getByText('Arguments', { selector: 'h5' })).toBeDefined()
+    expect(within(toolDetails).getByText('Error', { selector: 'h5' })).toBeDefined()
+    expect(within(toolDetails).queryByText('Result', { selector: 'h5' })).toBeNull()
+    const toolText = toolDetails.querySelectorAll('pre.dsh-flow__payload-text')
+    expect(toolText[0]?.textContent).toBe('INPUT_LINE_1\nINPUT_LINE_2')
+    expect(toolText[1]?.textContent).toBe('BOOM_FAILED')
+  })
+
+  it('lazily loads an omitted current-session node only when selected, with loading and cache', async () => {
+    const pending = deferred<TimelineNode>()
+    const loadFullNode = vi.fn<LoadFullNode>((nodeId, signal) => {
+      void nodeId
+      void signal
+      return pending.promise
+    })
+    const { container } = renderView({ omittedNodeIds: ['u1'], loadFullNode })
+    expect(loadFullNode).not.toHaveBeenCalled()
+    fireEvent.click(card(container, 'turn:1'))
+    expect(loadFullNode).not.toHaveBeenCalled()
+    fireEvent.click(card(container, 'user:u1'))
+    expect(loadFullNode).toHaveBeenCalledWith('u1', expect.any(AbortSignal))
+    const loadingDetails = screen.getByRole('region', { name: 'Details for User message' })
+    expect(within(loadingDetails).getByRole('status').textContent).toContain('Loading content')
+    expect(loadingDetails.querySelector('[data-flow-payload]')?.getAttribute('data-flow-payload')).toBe(
+      'loading',
+    )
+    await act(async () => {
+      pending.resolve({
+        kind: 'user-message',
+        id: 'u1',
+        markdown: 'FULL_LINE_1\nFULL_LINE_2',
+        source: 'user',
+      })
+      await pending.promise
+    })
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole('region', { name: 'Details for User message' })
+          .querySelector('pre.dsh-flow__payload-text')?.textContent,
+      ).toBe('FULL_LINE_1\nFULL_LINE_2'),
+    )
+    expect(
+      screen
+        .getByRole('region', { name: 'Details for User message' })
+        .querySelector('[data-flow-payload]')
+        ?.getAttribute('data-flow-payload'),
+    ).toBe('ready')
+
+    fireEvent.click(card(container, 'tool:t1'))
+    expect(loadFullNode).toHaveBeenCalledTimes(1)
+    fireEvent.click(card(container, 'user:u1'))
+    expect(loadFullNode).toHaveBeenCalledTimes(1)
+    expect(
+      screen
+        .getByRole('region', { name: 'Details for User message' })
+        .querySelector('pre.dsh-flow__payload-text')?.textContent,
+    ).toBe('FULL_LINE_1\nFULL_LINE_2')
+  })
+
+  it('shows a safe retryable alert for a failed current-session payload read', async () => {
+    let fail = true
+    const loadFullNode = vi.fn<LoadFullNode>((nodeId, signal) => {
+      void nodeId
+      void signal
+      if (fail)
+        return Promise.reject(
+          Object.assign(new Error('raw host diagnostic PROMPT_BODY_SECRET'), {
+            code: 'GENERATION_MISMATCH',
+          }),
+        )
+      return Promise.resolve({ kind: 'user-message', id: 'u1', markdown: 'RECOVERED', source: 'user' })
+    })
+    const { container } = renderView({ omittedNodeIds: ['u1'], loadFullNode })
+    fireEvent.click(card(container, 'user:u1'))
+    const details = screen.getByRole('region', { name: 'Details for User message' })
+    await waitFor(() => expect(within(details).getByRole('alert')).toBeDefined())
+    expect(details.querySelector('[data-flow-payload]')?.getAttribute('data-flow-payload')).toBe('error')
+    expect(details.textContent).not.toContain('raw host diagnostic')
+    expect(details.textContent).not.toContain('PROMPT_BODY_SECRET')
+    const retry = within(details).getByRole('button', { name: 'Retry' })
+    fail = false
+    fireEvent.click(retry)
+    await waitFor(() =>
+      expect(details.querySelector('pre.dsh-flow__payload-text')?.textContent).toBe('RECOVERED'),
+    )
+    expect(loadFullNode).toHaveBeenCalledTimes(2)
+  })
+
+  it('aborts omitted payload reads on selection change, unmount and session switch and ignores stale results', async () => {
+    const pending = deferred<TimelineNode>()
+    let signal: AbortSignal | undefined
+    const loadFullNode = vi.fn<LoadFullNode>((nodeId, abortSignal) => {
+      void nodeId
+      signal = abortSignal
+      return pending.promise
+    })
+    const { container } = renderView({ omittedNodeIds: ['u1'], loadFullNode })
+    fireEvent.click(card(container, 'user:u1'))
+    expect(signal?.aborted).toBe(false)
+    fireEvent.click(card(container, 'tool:t1'))
+    expect(signal?.aborted).toBe(true)
+    await act(async () => {
+      pending.resolve({ kind: 'user-message', id: 'u1', markdown: 'STALE_SECRET', source: 'user' })
+      await pending.promise
+    })
+    expect(container.textContent).not.toContain('STALE_SECRET')
+    expect(screen.getByRole('region', { name: 'Details for shell · t1' })).toBeDefined()
+
+    const unmountPending = deferred<TimelineNode>()
+    let unmountSignal: AbortSignal | undefined
+    const unmountLoad = vi.fn<LoadFullNode>((nodeId, abortSignal) => {
+      void nodeId
+      unmountSignal = abortSignal
+      return unmountPending.promise
+    })
+    const unmounted = renderView({ omittedNodeIds: ['u1'], loadFullNode: unmountLoad })
+    fireEvent.click(card(unmounted.container, 'user:u1'))
+    expect(unmountSignal?.aborted).toBe(false)
+    unmounted.unmount()
+    expect(unmountSignal?.aborted).toBe(true)
+
+    const switchPending = deferred<TimelineNode>()
+    let switchSignal: AbortSignal | undefined
+    const switchLoad = vi.fn<LoadFullNode>((nodeId, abortSignal) => {
+      void nodeId
+      switchSignal = abortSignal
+      return switchPending.promise
+    })
+    const switched = renderView({ omittedNodeIds: ['u1'], loadFullNode: switchLoad })
+    fireEvent.click(card(switched.container, 'user:u1'))
+    expect(switchSignal?.aborted).toBe(false)
+    switched.rerender(
+      <FlowView
+        sessionId="session-2"
+        timeline={{ sessionId: 'session-2', nodes: [] }}
+        subagents={[]}
+        loadFullNode={switchLoad}
+      />,
+    )
+    expect(switchSignal?.aborted).toBe(true)
+    await act(async () => {
+      switchPending.resolve({
+        kind: 'user-message',
+        id: 'u1',
+        markdown: 'STALE_AFTER_SWITCH',
+        source: 'user',
+      })
+      await switchPending.promise
+    })
+    expect(switched.container.textContent).not.toContain('STALE_AFTER_SWITCH')
+  })
+
+  it('lazily reads child-session payloads with loading, caching, undefined handling and truncation notes', async () => {
+    const modelPayload = deferred<AgentFlowPayload | undefined>()
+    const loadAgentPayload = vi.fn<LoadAgentPayload>((sessionId, sourceId, signal) => {
+      void sessionId
+      void signal
+      if (sourceId === 's0-model-row') return modelPayload.promise
+      return Promise.resolve(undefined)
+    })
+    const { view } = await renderLoadedView({ loadAgentPayload })
+    const { container } = view
+    expect(loadAgentPayload).not.toHaveBeenCalled()
+    fireEvent.click(card(container, 'model:s0'))
+    expect(loadAgentPayload).toHaveBeenCalledWith('superadmin0', 's0-model-row', expect.any(AbortSignal))
+    const loadingDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
+    expect(within(loadingDetails).getByRole('status').textContent).toContain('Loading content')
+    await act(async () => {
+      modelPayload.resolve({
+        kind: 'message',
+        role: 'assistant',
+        markdown: 'CHILD_LINE_1\nCHILD_LINE_2',
+        reasoning: 'CHILD_REASON',
+        truncated: true,
+      })
+      await modelPayload.promise
+    })
+    const details = screen.getByRole('region', { name: 'Details for deepseek-chat' })
+    await waitFor(() =>
+      expect(details.querySelector('pre.dsh-flow__payload-text')?.textContent).toBe(
+        'CHILD_LINE_1\nCHILD_LINE_2',
+      ),
+    )
+    expect(within(details).getByText('Response', { selector: 'h5' })).toBeDefined()
+    expect(within(details).getByText('Reasoning', { selector: 'h5' })).toBeDefined()
+    expect(details.querySelectorAll('pre.dsh-flow__payload-text')[1]?.textContent).toBe('CHILD_REASON')
+    expect(within(details).getByText('Content is truncated to a bounded length.')).toBeDefined()
+    expect(details.querySelector('[data-flow-payload]')?.getAttribute('data-flow-payload')).toBe('truncated')
+
+    fireEvent.click(card(container, 'model:a1'))
+    fireEvent.click(card(container, 'model:s0'))
+    expect(loadAgentPayload.mock.calls.filter(([sessionId]) => sessionId === 'superadmin0')).toHaveLength(1)
+
+    fireEvent.click(card(container, 'tool:s0'))
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole('region', { name: 'Details for read_file · s0' })
+          .querySelector('[data-flow-payload]')
+          ?.getAttribute('data-flow-payload'),
+      ).toBe('unavailable'),
+    )
+    expect(loadAgentPayload).toHaveBeenCalledWith('superadmin0', 's0-tool-row', expect.any(AbortSignal))
+    const undefinedDetails = screen.getByRole('region', { name: 'Details for read_file · s0' })
+    expect(undefinedDetails.textContent).toContain('No content is available for this item.')
+    expect(within(undefinedDetails).queryByRole('alert')).toBeNull()
+    expect(within(undefinedDetails).queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+  it('shows a safe retryable alert for a failed child payload read', async () => {
+    let fail = true
+    const loadAgentPayload = vi.fn<LoadAgentPayload>((sessionId, sourceId, signal) => {
+      void sessionId
+      void sourceId
+      void signal
+      if (fail)
+        return Promise.reject(
+          Object.assign(new Error('raw child diagnostic'), { code: 'GENERATION_MISMATCH' }),
+        )
+      return Promise.resolve({
+        kind: 'message',
+        role: 'assistant',
+        markdown: 'CHILD_RECOVERED',
+        truncated: false,
+      })
+    })
+    const { view } = await renderLoadedView({ loadAgentPayload })
+    const { container } = view
+    fireEvent.click(card(container, 'model:s0'))
+    const details = screen.getByRole('region', { name: 'Details for deepseek-chat' })
+    await waitFor(() => expect(within(details).getByRole('alert')).toBeDefined())
+    expect(details.querySelector('[data-flow-payload]')?.getAttribute('data-flow-payload')).toBe('error')
+    expect(details.textContent).not.toContain('raw child diagnostic')
+    fail = false
+    fireEvent.click(within(details).getByRole('button', { name: 'Retry' }))
+    await waitFor(() =>
+      expect(details.querySelector('pre.dsh-flow__payload-text')?.textContent).toBe('CHILD_RECOVERED'),
+    )
+    expect(loadAgentPayload.mock.calls.filter(([sessionId]) => sessionId === 'superadmin0')).toHaveLength(2)
+  })
+
+  it('aborts child payload reads on selection change, unmount and session switch and ignores stale results', async () => {
+    const pending = deferred<AgentFlowPayload | undefined>()
+    let signal: AbortSignal | undefined
+    const loadAgentPayload = vi.fn<LoadAgentPayload>((sessionId, sourceId, abortSignal) => {
+      void sessionId
+      void sourceId
+      signal = abortSignal
+      return pending.promise
+    })
+    const { view } = await renderLoadedView({ loadAgentPayload })
+    const { container } = view
+    fireEvent.click(card(container, 'model:s0'))
+    expect(signal?.aborted).toBe(false)
+    fireEvent.click(card(container, 'model:a1'))
+    expect(signal?.aborted).toBe(true)
+    await act(async () => {
+      pending.resolve({
+        kind: 'message',
+        role: 'assistant',
+        markdown: 'STALE_CHILD_PAYLOAD',
+        truncated: false,
+      })
+      await pending.promise
+    })
+    expect(container.textContent).not.toContain('STALE_CHILD_PAYLOAD')
+    expect(screen.getByRole('region', { name: 'Details for deepseek-chat' })).toBeDefined()
+    view.unmount()
+
+    const unmountPending = deferred<AgentFlowPayload | undefined>()
+    let unmountSignal: AbortSignal | undefined
+    const unmountLoad = vi.fn<LoadAgentPayload>((sessionId, sourceId, abortSignal) => {
+      void sessionId
+      void sourceId
+      unmountSignal = abortSignal
+      return unmountPending.promise
+    })
+    const unmounted = await renderLoadedView({ loadAgentPayload: unmountLoad })
+    fireEvent.click(card(unmounted.view.container, 'model:s0'))
+    expect(unmountSignal?.aborted).toBe(false)
+    unmounted.view.unmount()
+    expect(unmountSignal?.aborted).toBe(true)
+
+    const switchPending = deferred<AgentFlowPayload | undefined>()
+    let switchSignal: AbortSignal | undefined
+    const switchLoad = vi.fn<LoadAgentPayload>((sessionId, sourceId, abortSignal) => {
+      void sessionId
+      void sourceId
+      switchSignal = abortSignal
+      return switchPending.promise
+    })
+    const switched = await renderLoadedView({ loadAgentPayload: switchLoad })
+    fireEvent.click(card(switched.view.container, 'model:s0'))
+    expect(switchSignal?.aborted).toBe(false)
+    switched.view.rerender(
+      <FlowView
+        sessionId="session-2"
+        timeline={{ sessionId: 'session-2', nodes: [] }}
+        subagents={[]}
+        loadAgentPayload={switchLoad}
+        loadAgentFlow={switched.loadAgentFlow}
+        loadAgentChildren={switched.loadAgentChildren}
+      />,
+    )
+    expect(switchSignal?.aborted).toBe(true)
+    await act(async () => {
+      switchPending.resolve({
+        kind: 'message',
+        role: 'assistant',
+        markdown: 'STALE_AFTER_SWITCH',
+        truncated: false,
+      })
+      await switchPending.promise
+    })
+    expect(switched.view.container.textContent).not.toContain('STALE_AFTER_SWITCH')
+    switched.view.unmount()
   })
 })

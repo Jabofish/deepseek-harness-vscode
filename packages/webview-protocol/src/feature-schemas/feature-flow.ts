@@ -6,6 +6,11 @@ import {
   AGENT_FLOW_MAX_LABEL_LENGTH,
   AGENT_FLOW_MAX_NODES,
   AGENT_FLOW_NODE_KINDS,
+  AGENT_FLOW_PAYLOAD_MAX_MARKDOWN_LENGTH,
+  AGENT_FLOW_PAYLOAD_MAX_REASONING_LENGTH,
+  AGENT_FLOW_PAYLOAD_MAX_TOOL_ERROR_LENGTH,
+  AGENT_FLOW_PAYLOAD_MAX_TOOL_INPUT_LENGTH,
+  AGENT_FLOW_PAYLOAD_MAX_TOOL_OUTPUT_LENGTH,
   AGENT_FLOW_ROLES,
   AGENT_FLOW_STATUSES,
 } from '@dsh-vscode/timeline'
@@ -32,12 +37,15 @@ const flowTokenUsageSchema = z
 
 export const flowReadPayloadSchema = z.object({ sessionId: id }).strict()
 
+export const flowPayloadRequestPayloadSchema = z.object({ sessionId: id, sourceId }).strict()
+
 export const agentFlowAgentSchema = z
   .object({
     id: flowId,
     parentId: flowId.optional(),
     name: flowLabel.optional(),
     label: flowLabel.optional(),
+    preset: flowLabel.optional(),
     status: z.enum(AGENT_FLOW_STATUSES).optional(),
     depth: z.number().int().nonnegative().max(AGENT_FLOW_MAX_AGENTS).optional(),
     sourceId: sourceId.optional(),
@@ -91,9 +99,46 @@ export const agentFlowResponsePayloadSchema = z
   })
   .strict()
 
+export const agentFlowMessagePayloadSchema = z
+  .object({
+    kind: z.literal('message'),
+    role: z.enum(['user', 'assistant']),
+    markdown: z.string().max(AGENT_FLOW_PAYLOAD_MAX_MARKDOWN_LENGTH),
+    reasoning: z.string().max(AGENT_FLOW_PAYLOAD_MAX_REASONING_LENGTH).optional(),
+    truncated: z.boolean(),
+  })
+  .strict()
+
+export const agentFlowToolPayloadSchema = z
+  .object({
+    kind: z.literal('tool'),
+    input: z.string().max(AGENT_FLOW_PAYLOAD_MAX_TOOL_INPUT_LENGTH).optional(),
+    output: z.string().max(AGENT_FLOW_PAYLOAD_MAX_TOOL_OUTPUT_LENGTH).optional(),
+    error: z.string().max(AGENT_FLOW_PAYLOAD_MAX_TOOL_ERROR_LENGTH).optional(),
+    truncated: z.boolean(),
+  })
+  .strict()
+
+export const agentFlowPayloadSchema = z.discriminatedUnion('kind', [
+  agentFlowMessagePayloadSchema,
+  agentFlowToolPayloadSchema,
+])
+
+export const agentFlowPayloadResponsePayloadSchema = z
+  .object({
+    kind: z.literal('flow.payload'),
+    payload: agentFlowPayloadSchema.optional(),
+  })
+  .strict()
+
 export type FlowReadPayload = z.infer<typeof flowReadPayloadSchema>
+export type FlowPayloadRequestPayload = z.infer<typeof flowPayloadRequestPayloadSchema>
 export type AgentFlowAgentDto = z.infer<typeof agentFlowAgentSchema>
 export type AgentFlowNodeDto = z.infer<typeof agentFlowNodeSchema>
 export type AgentFlowEdgeDto = z.infer<typeof agentFlowEdgeSchema>
 export type AgentFlowProjectionDto = z.infer<typeof agentFlowProjectionSchema>
 export type AgentFlowResponsePayload = z.infer<typeof agentFlowResponsePayloadSchema>
+export type AgentFlowMessagePayloadDto = z.infer<typeof agentFlowMessagePayloadSchema>
+export type AgentFlowToolPayloadDto = z.infer<typeof agentFlowToolPayloadSchema>
+export type AgentFlowPayloadDto = z.infer<typeof agentFlowPayloadSchema>
+export type AgentFlowPayloadResponsePayload = z.infer<typeof agentFlowPayloadResponsePayloadSchema>

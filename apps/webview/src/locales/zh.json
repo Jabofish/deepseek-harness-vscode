@@ -2263,5 +2263,17 @@
   "flow.node.expand": "展开 {node}",
   "flow.node.collapse": "收起 {node}",
   "flow.role.turn": "回合边界",
-  "flow.role.user": "用户请求"
+  "flow.role.user": "用户请求",
+  "flow.payload.heading": "内容",
+  "flow.payload.loading": "正在加载内容…",
+  "flow.payload.error": "无法加载该项内容。",
+  "flow.payload.retry": "重试",
+  "flow.payload.unavailable": "该项没有可用内容。",
+  "flow.payload.prompt": "提示词",
+  "flow.payload.response": "回复",
+  "flow.payload.reasoning": "推理",
+  "flow.payload.toolInput": "参数",
+  "flow.payload.toolOutput": "结果",
+  "flow.payload.toolError": "错误",
+  "flow.payload.truncated": "内容已截断为受限长度。"
 }

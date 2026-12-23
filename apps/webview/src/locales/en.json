@@ -2263,5 +2263,17 @@
   "flow.node.expand": "Expand {node}",
   "flow.node.collapse": "Collapse {node}",
   "flow.role.turn": "Turn boundary",
-  "flow.role.user": "User request"
+  "flow.role.user": "User request",
+  "flow.payload.heading": "Content",
+  "flow.payload.loading": "Loading content…",
+  "flow.payload.error": "Unable to load this item's content.",
+  "flow.payload.retry": "Retry",
+  "flow.payload.unavailable": "No content is available for this item.",
+  "flow.payload.prompt": "Prompt",
+  "flow.payload.response": "Response",
+  "flow.payload.reasoning": "Reasoning",
+  "flow.payload.toolInput": "Arguments",
+  "flow.payload.toolOutput": "Result",
+  "flow.payload.toolError": "Error",
+  "flow.payload.truncated": "Content is truncated to a bounded length."
 }

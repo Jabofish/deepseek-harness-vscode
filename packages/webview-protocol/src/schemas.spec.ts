@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  AGENT_FLOW_MAX_LABEL_LENGTH,
+  AGENT_FLOW_PAYLOAD_MAX_MARKDOWN_LENGTH,
+  AGENT_FLOW_PAYLOAD_MAX_REASONING_LENGTH,
+  AGENT_FLOW_PAYLOAD_MAX_TOOL_ERROR_LENGTH,
+  AGENT_FLOW_PAYLOAD_MAX_TOOL_INPUT_LENGTH,
+  AGENT_FLOW_PAYLOAD_MAX_TOOL_OUTPUT_LENGTH,
+} from '@dsh-vscode/timeline'
+import {
   MAX_DIAGNOSTICS_TIMING_DURATION_MS,
   diagnosticsSnapshotSchema,
   hostEnvelopeSchema,
@@ -866,6 +874,7 @@ describe('agent flow read feature protocol', () => {
         parentId: 'agent:session-1',
         name: 'Worker',
         label: 'Task label',
+        preset: 'admin',
         status: 'inactive',
         depth: 1,
         sourceId: 'child-1',
@@ -967,5 +976,133 @@ describe('agent flow read feature protocol', () => {
         },
       }).success,
     ).toBe(false)
+    expect(
+      featureResponseSchema.safeParse({
+        ...response,
+        payload: {
+          ...response.payload,
+          projection: {
+            ...projection,
+            agents: [{ ...projection.agents[0], preset: 'p'.repeat(AGENT_FLOW_MAX_LABEL_LENGTH + 1) }],
+          },
+        },
+      }).success,
+    ).toBe(false)
+    expect(
+      featureResponseSchema.safeParse({
+        ...response,
+        payload: {
+          ...response.payload,
+          projection: {
+            ...projection,
+            agents: [{ ...projection.agents[0], preset: 'Admin [path]' }],
+          },
+        },
+      }).success,
+    ).toBe(true)
+  })
+})
+
+describe('agent flow payload feature protocol', () => {
+  const messagePayload = {
+    kind: 'message',
+    role: 'assistant',
+    markdown: 'Line one\nLine two /home/private/out.txt token=abc',
+    reasoning: 'Reasoning\nline two password=secret',
+    truncated: false,
+  }
+  const toolPayload = {
+    kind: 'tool',
+    input: 'input /home/private/in.txt\nsecond line',
+    output: 'output line one\noutput line two',
+    error: 'error /home/private/err.txt',
+    truncated: true,
+  }
+
+  it('accepts the strict flow.payload request and bounded payload responses', () => {
+    expect(
+      featureRequestSchema.safeParse({
+        type: 'flow.payload',
+        requestId: 'flow-payload-1',
+        payload: { sessionId: 'child-1', sourceId: 'assistant:1:1' },
+      }).success,
+    ).toBe(true)
+    for (const payload of [messagePayload, toolPayload]) {
+      expect(
+        featureResponseSchema.safeParse({
+          type: 'feature.response',
+          requestId: 'flow-payload-1',
+          ok: true,
+          payload: { kind: 'flow.payload', payload },
+        }).success,
+      ).toBe(true)
+    }
+    expect(
+      featureResponseSchema.safeParse({
+        type: 'feature.response',
+        requestId: 'flow-payload-1',
+        ok: true,
+        payload: { kind: 'flow.payload' },
+      }).success,
+    ).toBe(true)
+    expect(
+      featureResponseSchema.safeParse({
+        type: 'feature.response',
+        requestId: 'flow-payload-1',
+        ok: true,
+        payload: {
+          kind: 'flow.payload',
+          payload: { kind: 'message', role: 'user', markdown: '', truncated: false },
+        },
+      }).success,
+    ).toBe(true)
+  })
+
+  it('rejects missing/unsafe ownership, extra fields and oversized payloads', () => {
+    for (const payload of [
+      { sessionId: 'child-1', sourceId: '' },
+      { sessionId: '', sourceId: 'message-1' },
+      { sessionId: 'child-1', sourceId: '/home/private/source' },
+      { sessionId: 'child-1', sourceId: 'source with spaces' },
+      { sessionId: 'child-1', sourceId: 's'.repeat(257) },
+      { sessionId: 'child-1', sourceId: 'message-1', markdown: 'extra' },
+    ])
+      expect(
+        featureRequestSchema.safeParse({
+          type: 'flow.payload',
+          requestId: 'flow-payload-bad',
+          payload,
+        }).success,
+      ).toBe(false)
+
+    const response = (payload: unknown): boolean =>
+      featureResponseSchema.safeParse({
+        type: 'feature.response',
+        requestId: 'flow-payload-bad',
+        ok: true,
+        payload: { kind: 'flow.payload', payload },
+      }).success
+    expect(response({ ...messagePayload, metadata: { jobId: 'job-1' } })).toBe(false)
+    expect(response({ ...messagePayload, role: 'system' })).toBe(false)
+    expect(response({ ...messagePayload, truncated: undefined })).toBe(false)
+    expect(
+      response({ ...messagePayload, markdown: 'm'.repeat(AGENT_FLOW_PAYLOAD_MAX_MARKDOWN_LENGTH + 1) }),
+    ).toBe(false)
+    expect(
+      response({ ...messagePayload, reasoning: 'r'.repeat(AGENT_FLOW_PAYLOAD_MAX_REASONING_LENGTH + 1) }),
+    ).toBe(false)
+    expect(
+      response({ ...toolPayload, input: 'i'.repeat(AGENT_FLOW_PAYLOAD_MAX_TOOL_INPUT_LENGTH + 1) }),
+    ).toBe(false)
+    expect(
+      response({ ...toolPayload, output: 'o'.repeat(AGENT_FLOW_PAYLOAD_MAX_TOOL_OUTPUT_LENGTH + 1) }),
+    ).toBe(false)
+    expect(
+      response({ ...toolPayload, error: 'e'.repeat(AGENT_FLOW_PAYLOAD_MAX_TOOL_ERROR_LENGTH + 1) }),
+    ).toBe(false)
+    expect(response({ kind: 'message', role: 'user', markdown: 'x', truncated: false, extra: true })).toBe(
+      false,
+    )
+    expect(response({ kind: 'tool', input: 'x', truncated: false, path: '/home/private' })).toBe(false)
   })
 })

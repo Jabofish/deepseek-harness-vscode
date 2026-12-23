@@ -7,6 +7,7 @@ import {
 } from '@dsh-vscode/domain'
 import type { AdvancedAgentUseCases } from '@dsh-vscode/application'
 import {
+  buildAgentFlowPayload,
   buildAgentFlow,
   reduceTimelineBatch,
   type AgentFlowProjection,
@@ -15,7 +16,7 @@ import {
 } from '@dsh-vscode/timeline'
 import type { FeatureRequest } from '@dsh-vscode/webview-protocol'
 
-type FlowFeatureRequest = Extract<FeatureRequest, { readonly type: 'flow.read' }>
+type FlowFeatureRequest = Extract<FeatureRequest, { readonly type: 'flow.read' | 'flow.payload' }>
 
 export const AGENT_FLOW_CHILD_HISTORY_PAGE_SIZE = 50
 
@@ -69,18 +70,52 @@ export async function handleFlowFeatureRequest(
     throw error
   }
   if (signal.aborted || dependencies.requireBackend() !== backend) throw cancelled()
+  if (request.type === 'flow.read')
+    return {
+      kind: 'agent.flow' as const,
+      projection: projectSubagentFlowPage(childId, detail, page),
+    }
+  const timeline = reduceSubagentHistoryPage(childId, page)
+  const node = timeline.nodes.find((candidate) => candidate.id === request.payload.sourceId)
+  if (node === undefined) throw payloadUnavailable()
+  const payload = buildAgentFlowPayload(node)
   return {
-    kind: 'agent.flow' as const,
-    projection: projectSubagentFlowPage(childId, detail, page),
+    kind: 'flow.payload' as const,
+    ...(payload === undefined ? {} : { payload }),
   }
+}
+
+export interface SubagentFlowDetail {
+  readonly title: string
+  readonly agentPreset?: string | undefined
+  readonly parentSessionId?: string | undefined
+  /** Structured preset fallback when the session summary omitted `agentPreset`. */
+  readonly configuration?: { readonly preset?: string | undefined } | undefined
 }
 
 /** Reduce one bounded child history page without installing it into any surface. */
 export function projectSubagentFlowPage(
   childId: string,
-  detail: Pick<SessionDetail, 'title' | 'agentPreset' | 'parentSessionId'>,
+  detail: SubagentFlowDetail,
   page: SubagentHistoryPage,
 ): AgentFlowProjection {
+  const timeline = reduceSubagentHistoryPage(childId, page)
+  const projection = buildAgentFlow({
+    nodes: timeline.nodes,
+    sessionId: childId,
+    ownerAgentId: childId,
+    activeTurn: timeline.activeTurn,
+    closedTurns: timeline.closedTurns,
+    turnTimings: timeline.turnTimings,
+    sessionTitle: detail.title,
+    sessionPresetName: detail.agentPreset ?? detail.configuration?.preset,
+    parentSessionId: detail.parentSessionId,
+  })
+  return page.hasMore && !projection.truncated ? { ...projection, truncated: true } : projection
+}
+
+/** Validate and reduce one bounded child history page without touching any surface. */
+function reduceSubagentHistoryPage(childId: string, page: SubagentHistoryPage): TimelineState {
   const rawEvents: unknown = page.events
   if (!Array.isArray(rawEvents)) throw malformedPage()
   const events: SequencedBackendEvent[] = []
@@ -94,26 +129,23 @@ export function projectSubagentFlowPage(
   }
   events.sort((left, right) => left.sequence - right.sequence)
   const initial: TimelineState = { sessionId: childId, nodes: [], lastSequence: -1 }
-  const timeline = reduceTimelineBatch(initial, events)
-  const projection = buildAgentFlow({
-    nodes: timeline.nodes,
-    sessionId: childId,
-    ownerAgentId: childId,
-    activeTurn: timeline.activeTurn,
-    closedTurns: timeline.closedTurns,
-    turnTimings: timeline.turnTimings,
-    sessionTitle: detail.title,
-    sessionPresetName: detail.agentPreset,
-    parentSessionId: detail.parentSessionId,
-  })
-  return page.hasMore && !projection.truncated ? { ...projection, truncated: true } : projection
+  return reduceTimelineBatch(initial, events)
 }
 
 function cancelled(): AppError {
   return new AppError({
     code: 'REQUEST_CANCELLED',
-    message: 'The child agent flow read was cancelled.',
+    message: 'The child agent flow request was cancelled.',
     retryable: false,
+  })
+}
+
+function payloadUnavailable(): AppError {
+  return new AppError({
+    code: 'GENERATION_MISMATCH',
+    message:
+      'The selected flow payload is not in the bounded child history page. Refresh the flow and try again.',
+    retryable: true,
   })
 }
 

@@ -23,13 +23,16 @@ import {
   AGENT_FLOW_MAX_EDGES,
   AGENT_FLOW_MAX_NODES,
   agentFlowId,
+  buildAgentFlowPayload,
   createAgentFlowProjector,
   type AgentFlowAgent,
   type AgentFlowEdge,
   type AgentFlowNode,
+  type AgentFlowPayload,
   type AgentFlowProjection,
   type AgentFlowRole,
   type AgentFlowSource,
+  type TimelineNode,
   type TimelineState,
 } from '@dsh-vscode/timeline'
 
@@ -125,8 +128,35 @@ export interface FlowViewProps {
     sessionId: string,
     signal?: AbortSignal,
   ) => Promise<SubagentCatalog | undefined>
+  readonly loadAgentPayload?: (
+    sessionId: string,
+    sourceId: string,
+    signal?: AbortSignal,
+  ) => Promise<AgentFlowPayload | undefined>
+  readonly loadFullNode?: (nodeId: string, signal?: AbortSignal) => Promise<TimelineNode>
   readonly onShowInConversation?: ((sourceId: string) => void) | undefined
 }
+
+type FlowPayloadView =
+  | { readonly status: 'loading' }
+  | { readonly status: 'error' }
+  | { readonly status: 'ready'; readonly payload: AgentFlowPayload | undefined }
+
+interface FlowPayloadTarget {
+  readonly key: string
+  readonly mode: 'local' | 'full' | 'child' | 'unavailable'
+  readonly sourceId: string
+  readonly childSessionId?: string
+  readonly node?: TimelineNode
+}
+
+const EMPTY_PAYLOAD_CACHE: ReadonlyMap<string, AgentFlowPayload | undefined> = new Map()
+const AGENT_CONTEXT_NODE_KINDS: ReadonlySet<AgentFlowNode['kind']> = new Set([
+  'agent',
+  'subagent',
+  'workflow-member',
+  'team-member',
+])
 
 interface FlowRelationView {
   readonly key: string
@@ -259,9 +289,13 @@ function nodeCountLabel(count: number, t: Translate): string {
   return t('flow.count.plural', { count })
 }
 
-function peerLabel(peer: AgentFlowNode | undefined, t: Translate): string {
+function peerLabel(
+  peer: AgentFlowNode | undefined,
+  t: Translate,
+  labelForNode: (node: AgentFlowNode) => string,
+): string {
   if (peer === undefined) return t('flow.unknown')
-  return `${roleLabel(presentationRoleForNode(peer), t)} · ${nodeDisplayName(peer, t)}`
+  return `${roleLabel(presentationRoleForNode(peer), t)} · ${labelForNode(peer)}`
 }
 
 function relationLines(
@@ -269,6 +303,7 @@ function relationLines(
   relationsByNode: ReadonlyMap<string, FlowRelations>,
   nodeById: ReadonlyMap<string, AgentFlowNode>,
   t: Translate,
+  labelForNode: (node: AgentFlowNode) => string,
 ): readonly string[] {
   const relations = relationsByNode.get(nodeId)
   if (relations === undefined) return []
@@ -290,7 +325,7 @@ function relationLines(
     t('flow.relationItem', {
       direction: view.direction === 'incoming' ? t('flow.incoming') : t('flow.outgoing'),
       relation: relationLabel(view.edge.kind, t),
-      peer: peerLabel(view.peer, t),
+      peer: peerLabel(view.peer, t, labelForNode),
     }),
   )
 }
@@ -318,11 +353,30 @@ function relationsForNode(
   ]
 }
 
-function agentDisplayLabel(agent: AgentFlowAgent, root: boolean, t: Translate): string {
+function resolvedPresetLabel(
+  preset: string | undefined,
+  presets: readonly AgentPresetDescriptor[] | undefined,
+  t: Translate,
+): string | undefined {
+  const presetId = preset?.trim()
+  if (presetId === undefined || presetId === '') return undefined
+  const descriptor = presets?.find((entry) => entry.id === presetId)
+  return descriptor === undefined ? presetId : presetDisplayName(descriptor, t)
+}
+
+function agentDisplayLabel(
+  agent: AgentFlowAgent,
+  root: boolean,
+  presets: readonly AgentPresetDescriptor[] | undefined,
+  t: Translate,
+): string {
   if (root) return agent.label ?? agent.name ?? t('flow.label.rootAgent')
-  const parts = [agent.name, agent.label].filter(
-    (value): value is string => value !== undefined && value.trim() !== '',
-  )
+  const parts: string[] = []
+  for (const candidate of [resolvedPresetLabel(agent.preset, presets, t), agent.name, agent.label]) {
+    const value = candidate?.trim()
+    if (value === undefined || value === '' || parts.includes(value)) continue
+    parts.push(value)
+  }
   if (parts.length > 0) return parts.join(' · ')
   return agent.sourceId ?? t('flow.label.childAgent')
 }
@@ -356,6 +410,9 @@ function mergeAgent(existing: AgentFlowAgent | undefined, incoming: AgentFlowAge
       : { parentId: existing.parentId ?? incoming.parentId }),
     ...((existing.name ?? incoming.name) === undefined ? {} : { name: existing.name ?? incoming.name }),
     ...((existing.label ?? incoming.label) === undefined ? {} : { label: existing.label ?? incoming.label }),
+    ...((existing.preset ?? incoming.preset) === undefined
+      ? {}
+      : { preset: existing.preset ?? incoming.preset }),
     ...((existing.status ?? incoming.status) === undefined
       ? {}
       : { status: existing.status ?? incoming.status }),
@@ -428,8 +485,8 @@ function directAgentDescriptors(
  * rectangles with nested sub-graphs and orthogonal causal arrows between
  * nodes and containers. Contexts collapse with focus restoration, zoom is
  * bounded, and an accessible nested list alternative and details pane share
- * the same safe projection. Deep bodies stay in the transcript and are only
- * reachable through "Show in conversation".
+ * the same safe projection. Only the selected node lazily reads its bounded
+ * payload into the details pane; the transcript link stays available.
  */
 export const FlowView = memo(function FlowView(props: FlowViewProps): ReactElement {
   const { t, locale } = useI18n()
@@ -446,6 +503,12 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     errors: new Map(),
     truncated: false,
   }))
+  const [payloadCache, setPayloadCache] = useState<{
+    readonly sessionKey: string | undefined
+    readonly entries: ReadonlyMap<string, AgentFlowPayload | undefined>
+  }>(() => ({ sessionKey: props.sessionId ?? props.timeline.sessionId, entries: new Map() }))
+  const [payloadErrorKey, setPayloadErrorKey] = useState<string | undefined>()
+  const [payloadRetryVersion, setPayloadRetryVersion] = useState(0)
   const previousSessionRef = useRef(props.sessionId)
   const selectedControlRef = useRef<HTMLButtonElement | null>(null)
   const pendingFocusRef = useRef<string | undefined>(undefined)
@@ -460,8 +523,14 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
   loadAgentFlowRef.current = props.loadAgentFlow
   const loadAgentChildrenRef = useRef(props.loadAgentChildren)
   loadAgentChildrenRef.current = props.loadAgentChildren
+  const loadAgentPayloadRef = useRef(props.loadAgentPayload)
+  loadAgentPayloadRef.current = props.loadAgentPayload
+  const loadFullNodeRef = useRef(props.loadFullNode)
+  loadFullNodeRef.current = props.loadFullNode
   const discoveryGenerationRef = useRef(0)
   const discoveryRunRef = useRef<DiscoveryRun | undefined>(undefined)
+  const payloadGenerationRef = useRef(0)
+  const payloadTargetRef = useRef<FlowPayloadTarget | undefined>(undefined)
 
   useEffect(() => {
     if (previousSessionRef.current === props.sessionId) return
@@ -472,6 +541,14 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     selectedControlRef.current = null
     pendingFocusRef.current = undefined
   }, [props.sessionId])
+
+  const sessionKey = props.sessionId ?? props.timeline.sessionId
+  useEffect(() => {
+    setPayloadCache((previous) =>
+      previous.sessionKey === sessionKey ? previous : { sessionKey, entries: new Map() },
+    )
+    setPayloadErrorKey(undefined)
+  }, [sessionKey])
 
   // The projector is session-scoped; source fields are compared by reference so
   // turn timing, catalogue and lineage changes invalidate the projection even
@@ -514,7 +591,6 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     projection.agents[0]?.id ??
     agentFlowId(props.sessionId ?? props.timeline.sessionId ?? '') ??
     'agent:unscoped'
-  const sessionKey = props.sessionId ?? props.timeline.sessionId
   const directChildKey = useMemo(
     () => props.subagents.map((entry) => `${entry.kind}:${entry.id}`).join('|'),
     [props.subagents],
@@ -597,10 +673,12 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     }
     return relations
   }, [mergedEdges])
-  const presentSourceIds = useMemo(
-    () => new Set(props.timeline.nodes.map((node) => node.id)),
-    [props.timeline.nodes],
-  )
+  const timelineNodeById = useMemo(() => {
+    const byId = new Map<string, TimelineNode>()
+    for (const node of props.timeline.nodes) byId.set(node.id, node)
+    return byId
+  }, [props.timeline.nodes])
+  const presentSourceIds = useMemo(() => new Set(timelineNodeById.keys()), [timelineNodeById])
   const childNodeIds = useMemo(() => {
     const ids = new Set<string>()
     for (const child of activeChildState.projections.values())
@@ -618,6 +696,23 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     () => (selected === undefined ? [] : relationsForNode(selected.id, relationsByNode, nodeById)),
     [nodeById, relationsByNode, selected],
   )
+  const displayLabelForNode = useCallback(
+    (node: AgentFlowNode): string => {
+      const agent = agentById.get(node.agentId)
+      if (agent === undefined) return nodeDisplayName(node, t)
+      const hasIdentity =
+        agent.preset !== undefined ||
+        agent.name !== undefined ||
+        agent.label !== undefined ||
+        agent.sourceId !== undefined
+      if (!hasIdentity) return nodeDisplayName(node, t)
+      if (node.kind === 'agent') return agentDisplayLabel(agent, agent.id === rootAgentId, props.presets, t)
+      if (node.agentId !== rootAgentId && AGENT_CONTEXT_NODE_KINDS.has(node.kind))
+        return agentDisplayLabel(agent, false, props.presets, t)
+      return nodeDisplayName(node, t)
+    },
+    [agentById, props.presets, rootAgentId, t],
+  )
   const childStatusByNodeId = useMemo(() => {
     const statuses = new Map<string, ChildRowStatus>()
     for (const [agentId, nodeId] of graphLayout.spawnNodeIdByAgent) {
@@ -632,14 +727,142 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
         loading,
         ...(error === undefined ? {} : { error }),
         truncated,
-        agentLabel: agent === undefined ? agentId : agentDisplayLabel(agent, false, t),
+        agentLabel: agent === undefined ? agentId : agentDisplayLabel(agent, false, props.presets, t),
       })
     }
     return statuses
-  }, [activeChildState, agentById, rootAgentId, t, graphLayout.spawnNodeIdByAgent])
+  }, [activeChildState, agentById, props.presets, rootAgentId, t, graphLayout.spawnNodeIdByAgent])
   const rootAgent = agentById.get(rootAgentId)
   const rootAgentLabel =
-    rootAgent === undefined ? t('flow.label.rootAgent') : agentDisplayLabel(rootAgent, true, t)
+    rootAgent === undefined ? t('flow.label.rootAgent') : agentDisplayLabel(rootAgent, true, props.presets, t)
+  const activePayloadCache = useMemo(
+    () => (payloadCache.sessionKey === sessionKey ? payloadCache.entries : EMPTY_PAYLOAD_CACHE),
+    [payloadCache, sessionKey],
+  )
+  const hasFullNodeLoader = props.loadFullNode !== undefined
+  const hasAgentPayloadLoader = props.loadAgentPayload !== undefined
+  const payloadTarget = useMemo<FlowPayloadTarget | undefined>(() => {
+    if (selected === undefined) return undefined
+    const sourceId = selected.sourceId
+    if (sourceId === undefined) return undefined
+    const baseKey = `${sessionKey ?? ''}\u0000${sourceId}`
+    const childNode = selected.agentId !== rootAgentId || childNodeIds.has(selected.id)
+    if (childNode) {
+      const childSessionId = agentById.get(selected.agentId)?.sourceId
+      if (childSessionId === undefined || !hasAgentPayloadLoader)
+        return { key: `${baseKey}\u0000unavailable`, mode: 'unavailable', sourceId }
+      return {
+        key: `${baseKey}\u0000child\u0000${childSessionId}`,
+        mode: 'child',
+        sourceId,
+        childSessionId,
+      }
+    }
+    const timelineNode = timelineNodeById.get(sourceId)
+    if (timelineNode !== undefined && !omittedSourceIds.has(sourceId))
+      return { key: `${baseKey}\u0000local`, mode: 'local', sourceId, node: timelineNode }
+    if (!hasFullNodeLoader) return { key: `${baseKey}\u0000unavailable`, mode: 'unavailable', sourceId }
+    return { key: `${baseKey}\u0000full`, mode: 'full', sourceId }
+  }, [
+    agentById,
+    childNodeIds,
+    hasAgentPayloadLoader,
+    hasFullNodeLoader,
+    omittedSourceIds,
+    rootAgentId,
+    selected,
+    sessionKey,
+    timelineNodeById,
+  ])
+  payloadTargetRef.current = payloadTarget
+  const localPayload = useMemo(
+    () => (payloadTarget?.mode === 'local' ? buildAgentFlowPayload(payloadTarget.node) : undefined),
+    [payloadTarget],
+  )
+  const payloadKey = payloadTarget?.key
+  const payloadMode = payloadTarget?.mode
+  const payloadSourceId = payloadTarget?.sourceId
+  const payloadChildSessionId = payloadTarget?.childSessionId
+  useEffect(() => {
+    if (payloadKey === undefined || payloadMode === 'local' || payloadMode === 'unavailable') return
+    if (activePayloadCache.has(payloadKey)) return
+    const loadFull = loadFullNodeRef.current
+    const loadChild = loadAgentPayloadRef.current
+    if (payloadMode === 'full' && loadFull === undefined) return
+    if (payloadMode === 'child' && (loadChild === undefined || payloadChildSessionId === undefined)) return
+    const generation = ++payloadGenerationRef.current
+    const controller = new AbortController()
+    const key = payloadKey
+    setPayloadErrorKey((previous) => (previous === key ? undefined : previous))
+    const run = async (): Promise<void> => {
+      try {
+        let payload: AgentFlowPayload | undefined
+        if (payloadMode === 'full') {
+          const node = await loadFull!(payloadSourceId!, controller.signal)
+          if (
+            controller.signal.aborted ||
+            generation !== payloadGenerationRef.current ||
+            payloadTargetRef.current?.key !== key
+          )
+            return
+          payload = buildAgentFlowPayload(node)
+        } else {
+          payload = await loadChild!(payloadChildSessionId!, payloadSourceId!, controller.signal)
+        }
+        if (
+          controller.signal.aborted ||
+          generation !== payloadGenerationRef.current ||
+          payloadTargetRef.current?.key !== key
+        )
+          return
+        setPayloadCache((previous) => {
+          const base =
+            previous.sessionKey === sessionKey
+              ? previous.entries
+              : new Map<string, AgentFlowPayload | undefined>()
+          if (base.has(key)) return previous
+          const entries = new Map(base)
+          entries.set(key, payload)
+          return { sessionKey, entries }
+        })
+        setPayloadErrorKey((previous) => (previous === key ? undefined : previous))
+      } catch (error) {
+        if (
+          controller.signal.aborted ||
+          generation !== payloadGenerationRef.current ||
+          payloadTargetRef.current?.key !== key ||
+          isAbortError(error)
+        )
+          return
+        setPayloadErrorKey(key)
+      }
+    }
+    void run()
+    return () => {
+      controller.abort()
+    }
+  }, [
+    activePayloadCache,
+    payloadChildSessionId,
+    payloadKey,
+    payloadMode,
+    payloadRetryVersion,
+    payloadSourceId,
+    sessionKey,
+  ])
+  const payloadView = useMemo<FlowPayloadView | undefined>(() => {
+    if (payloadTarget === undefined) return undefined
+    if (payloadTarget.mode === 'local') return { status: 'ready', payload: localPayload }
+    if (payloadTarget.mode === 'unavailable') return { status: 'ready', payload: undefined }
+    if (activePayloadCache.has(payloadTarget.key))
+      return { status: 'ready', payload: activePayloadCache.get(payloadTarget.key) }
+    if (payloadErrorKey === payloadTarget.key) return { status: 'error' }
+    return { status: 'loading' }
+  }, [activePayloadCache, localPayload, payloadErrorKey, payloadTarget])
+  const retryPayload = useCallback((): void => {
+    setPayloadErrorKey(undefined)
+    setPayloadRetryVersion((value) => value + 1)
+  }, [])
   const zoomScale = zoomPercent / 100
   const chartStyle = useMemo<CSSProperties>(() => ({ zoom: zoomScale }), [zoomScale])
   useLayoutEffect(() => {
@@ -1019,8 +1242,9 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
           const agent = agentById.get(selected.agentId)
           return agent === undefined
             ? selected.agentId
-            : agentDisplayLabel(agent, selected.agentId === rootAgentId, t)
+            : agentDisplayLabel(agent, selected.agentId === rootAgentId, props.presets, t)
         })()
+  const selectedDisplayLabel = selected === undefined ? undefined : displayLabelForNode(selected)
   const childSource =
     selected !== undefined && (selected.agentId !== rootAgentId || childNodeIds.has(selected.id))
 
@@ -1223,7 +1447,11 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
                       <FlowContainerHeader
                         key={container.id}
                         container={container}
-                        rootAgentLabel={rootAgentLabel}
+                        label={
+                          container.id === rootAgentId || container.node === undefined
+                            ? rootAgentLabel
+                            : displayLabelForNode(container.node)
+                        }
                         rootAgentStatus={rootAgent?.status}
                         selected={selectedId === container.node?.id}
                         related={container.node !== undefined && related.nodeIds.has(container.node.id)}
@@ -1248,11 +1476,12 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
                   const agentLabel =
                     agent === undefined
                       ? placement.node.agentId
-                      : agentDisplayLabel(agent, agent.id === rootAgentId, t)
+                      : agentDisplayLabel(agent, agent.id === rootAgentId, props.presets, t)
                   return (
                     <FlowListRow
                       key={placement.node.id}
                       node={placement.node}
+                      nodeLabel={displayLabelForNode(placement.node)}
                       agentLabel={agentLabel}
                       depth={placement.depth}
                       {...(placement.parentId === undefined ? {} : { parentId: placement.parentId })}
@@ -1260,7 +1489,13 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
                       related={related.nodeIds.has(placement.node.id)}
                       locale={locale}
                       t={t}
-                      relationLines={relationLines(placement.node.id, relationsByNode, nodeById, t)}
+                      relationLines={relationLines(
+                        placement.node.id,
+                        relationsByNode,
+                        nodeById,
+                        t,
+                        displayLabelForNode,
+                      )}
                       onSelect={selectNode}
                       onKeyDown={handleNodeKeyDown}
                     />
@@ -1273,11 +1508,15 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
         {selected === undefined ? null : (
           <FlowDetails
             node={selected}
+            displayName={selectedDisplayLabel ?? selected.agentId}
             agentLabel={selectedAgentLabel ?? selected.agentId}
             childSource={childSource}
             locale={locale}
             t={t}
             relations={selectedRelations}
+            labelForNode={displayLabelForNode}
+            payload={payloadView}
+            onRetryPayload={retryPayload}
             sourcePresent={selected.sourceId !== undefined && presentSourceIds.has(selected.sourceId)}
             sourceOmitted={selected.sourceId !== undefined && omittedSourceIds.has(selected.sourceId)}
             canShow={
@@ -1294,7 +1533,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
 
 const FlowContainerHeader = memo(function FlowContainerHeader(props: {
   readonly container: FlowContainerPlacement
-  readonly rootAgentLabel: string
+  readonly label: string
   readonly rootAgentStatus?: AgentFlowNode['status'] | undefined
   readonly selected: boolean
   readonly related: boolean
@@ -1309,7 +1548,7 @@ const FlowContainerHeader = memo(function FlowContainerHeader(props: {
   const { container, t } = props
   const node = container.node
   const role: AgentFlowRole = node?.role ?? 'agent'
-  const label = node === undefined ? props.rootAgentLabel : nodeDisplayName(node, t)
+  const label = props.label
   const status = node?.status ?? props.rootAgentStatus ?? 'unknown'
   const toggleLabel = container.collapsed
     ? t('flow.node.expand', { node: label })
@@ -1479,6 +1718,7 @@ const FlowCard = memo(function FlowCard(props: {
 
 const FlowListRow = memo(function FlowListRow(props: {
   readonly node: AgentFlowNode
+  readonly nodeLabel: string
   readonly agentLabel: string
   readonly depth: number
   readonly parentId?: string | undefined
@@ -1520,7 +1760,7 @@ const FlowListRow = memo(function FlowListRow(props: {
           <span>{roleLabel(presentationRole, t)}</span>
           <span>{kindLabel(node.kind, t)}</span>
         </span>
-        <span className="dsh-flow__list-label">{nodeDisplayName(node, t)}</span>
+        <span className="dsh-flow__list-label">{props.nodeLabel}</span>
         <span className="dsh-flow__list-meta">
           {facts.map((fact) => (
             <span key={fact.key}>
@@ -1537,13 +1777,100 @@ const FlowListRow = memo(function FlowListRow(props: {
   )
 })
 
+function FlowPayloadField(props: { readonly label: string; readonly text: string }): ReactElement {
+  return (
+    <div className="dsh-flow__payload-field">
+      <h5>{props.label}</h5>
+      <pre className="dsh-flow__payload-text">{props.text}</pre>
+    </div>
+  )
+}
+
+function FlowPayloadContent(props: {
+  readonly payload: FlowPayloadView
+  readonly t: Translate
+  readonly onRetry: () => void
+}): ReactElement {
+  const { payload, t } = props
+  const heading = <h4>{t('flow.payload.heading')}</h4>
+  if (payload.status === 'loading') {
+    return (
+      <div className="dsh-flow__payload" data-flow-payload="loading">
+        {heading}
+        <p className="dsh-flow__payload-state" role="status">
+          {t('flow.payload.loading')}
+        </p>
+      </div>
+    )
+  }
+  if (payload.status === 'error') {
+    return (
+      <div className="dsh-flow__payload" data-flow-payload="error">
+        {heading}
+        <p className="dsh-flow__payload-error" role="alert">
+          {t('flow.payload.error')}{' '}
+          <button
+            type="button"
+            className="dsh-flow__child-retry"
+            data-flow-payload-retry="true"
+            onClick={props.onRetry}
+          >
+            {t('flow.payload.retry')}
+          </button>
+        </p>
+      </div>
+    )
+  }
+  const value = payload.payload
+  if (value === undefined) {
+    return (
+      <div className="dsh-flow__payload" data-flow-payload="unavailable">
+        {heading}
+        <p className="dsh-flow__details-note">{t('flow.payload.unavailable')}</p>
+      </div>
+    )
+  }
+  const fields: { readonly key: string; readonly label: string; readonly text: string }[] = []
+  if (value.kind === 'message') {
+    if (value.role === 'user') {
+      fields.push({ key: 'prompt', label: t('flow.payload.prompt'), text: value.markdown })
+    } else {
+      fields.push({ key: 'response', label: t('flow.payload.response'), text: value.markdown })
+      if (value.reasoning !== undefined)
+        fields.push({ key: 'reasoning', label: t('flow.payload.reasoning'), text: value.reasoning })
+    }
+  } else {
+    if (value.input !== undefined)
+      fields.push({ key: 'input', label: t('flow.payload.toolInput'), text: value.input })
+    if (value.output !== undefined)
+      fields.push({ key: 'output', label: t('flow.payload.toolOutput'), text: value.output })
+    if (value.error !== undefined)
+      fields.push({ key: 'error', label: t('flow.payload.toolError'), text: value.error })
+  }
+  return (
+    <div className="dsh-flow__payload" data-flow-payload={value.truncated ? 'truncated' : 'ready'}>
+      {heading}
+      {fields.length === 0 ? (
+        <p className="dsh-flow__details-note">{t('flow.payload.unavailable')}</p>
+      ) : (
+        fields.map((field) => <FlowPayloadField key={field.key} label={field.label} text={field.text} />)
+      )}
+      {value.truncated ? <p className="dsh-flow__payload-truncated">{t('flow.payload.truncated')}</p> : null}
+    </div>
+  )
+}
+
 function FlowDetails(props: {
   readonly node: AgentFlowNode
+  readonly displayName: string
   readonly agentLabel: string
   readonly childSource: boolean
   readonly locale: Locale
   readonly t: Translate
   readonly relations: readonly FlowRelationView[]
+  readonly labelForNode: (node: AgentFlowNode) => string
+  readonly payload?: FlowPayloadView | undefined
+  readonly onRetryPayload: () => void
   readonly sourcePresent: boolean
   readonly sourceOmitted: boolean
   readonly canShow: boolean
@@ -1565,7 +1892,7 @@ function FlowDetails(props: {
         : undefined
   const canShow = props.canShow && !props.childSource && sourceId !== undefined && props.sourcePresent
   const facts = flowFacts(node, locale, t, props.agentLabel)
-  const displayName = nodeDisplayName(node, t)
+  const displayName = props.displayName
   const presentationRole = presentationRoleForNode(node)
   return (
     <aside
@@ -1604,6 +1931,9 @@ function FlowDetails(props: {
           </Fragment>
         ))}
       </dl>
+      {props.payload === undefined ? null : (
+        <FlowPayloadContent payload={props.payload} t={t} onRetry={props.onRetryPayload} />
+      )}
       <div className="dsh-flow__relations" role="group" aria-label={t('flow.relations')}>
         <h4>{t('flow.relations')}</h4>
         {props.relations.length === 0 ? (
@@ -1615,7 +1945,7 @@ function FlowDetails(props: {
                 {t('flow.relationItem', {
                   direction: relation.direction === 'incoming' ? t('flow.incoming') : t('flow.outgoing'),
                   relation: relationLabel(relation.edge.kind, t),
-                  peer: peerLabel(relation.peer, t),
+                  peer: peerLabel(relation.peer, t, props.labelForNode),
                 })}
               </li>
             ))}

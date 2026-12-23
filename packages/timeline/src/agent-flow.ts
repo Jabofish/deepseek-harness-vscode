@@ -8,7 +8,9 @@ import { projectToolCallTree, type ToolCallTreeNode, type ToolTimelineNode } fro
  *
  * Everything in the projected DTO comes from structured timeline, turn,
  * catalogue and team state. Model text, tool input/output, markdown bodies,
- * file/workspace paths and provider request ids never enter the result.
+ * file/workspace paths and provider request ids never enter the projection.
+ * `buildAgentFlowPayload` exposes only the selected node's bounded structured
+ * message/tool content on demand; it never synthesizes a body.
  * Times are epoch milliseconds and stay absent when the structured state has
  * no valid time; running or unknown nodes never receive a fabricated end or
  * duration. The results are capped and carry a `truncated` flag.
@@ -27,6 +29,21 @@ export const AGENT_FLOW_MAX_LABEL_LENGTH = 120
 export const AGENT_FLOW_MAX_AGENTS = 512
 const AGENT_FLOW_MAX_IDENTIFIER_LENGTH = 200
 const AGENT_FLOW_MAX_INPUT_LABEL_LENGTH = 4096
+/**
+ * Lazy per-node payload caps. Payloads preserve the selected structured
+ * transcript content (multi-line text, paths and credential-shaped text
+ * included) because it mirrors content the transcript already sent to the
+ * Webview; the flow projection labels stay sanitized/redacted separately.
+ * Every field is independently bounded so one large message or tool output
+ * cannot inflate the response; crossing the cap sets `truncated`.
+ */
+export const AGENT_FLOW_PAYLOAD_MAX_MARKDOWN_LENGTH = 65_536
+export const AGENT_FLOW_PAYLOAD_MAX_REASONING_LENGTH = 65_536
+export const AGENT_FLOW_PAYLOAD_MAX_TOOL_INPUT_LENGTH = 65_536
+export const AGENT_FLOW_PAYLOAD_MAX_TOOL_OUTPUT_LENGTH = 65_536
+export const AGENT_FLOW_PAYLOAD_MAX_TOOL_ERROR_LENGTH = 8_192
+/** Hard input inspection bound above every field cap so oversized timeline strings stay cheap. */
+const AGENT_FLOW_MAX_PAYLOAD_INPUT_LENGTH = 131_072
 
 export const AGENT_FLOW_ROLES = ['agent', 'model', 'tool', 'subagent', 'workflow', 'team'] as const
 export type AgentFlowRole = (typeof AGENT_FLOW_ROLES)[number]
@@ -98,6 +115,8 @@ export interface AgentFlowAgent {
   readonly parentId?: string
   readonly name?: string
   readonly label?: string
+  /** Bounded sanitised structured preset id/display name of the agent session, when known. */
+  readonly preset?: string
   readonly status?: AgentFlowStatus
   readonly depth?: number
   /** Safe bounded session/catalogue source id when the agent has one. */
@@ -148,6 +167,76 @@ export interface AgentFlowProjection {
   readonly edges: readonly AgentFlowEdge[]
   readonly agents: readonly AgentFlowAgent[]
   readonly truncated: boolean
+}
+
+/** Selected-node message payload; text comes only from the structured timeline message. */
+export interface AgentFlowMessagePayload {
+  readonly kind: 'message'
+  readonly role: 'user' | 'assistant'
+  readonly markdown: string
+  readonly reasoning?: string
+  readonly truncated: boolean
+}
+
+/** Selected-node tool payload; only structured summaries/error are read, never metadata. */
+export interface AgentFlowToolPayload {
+  readonly kind: 'tool'
+  readonly input?: string
+  readonly output?: string
+  readonly error?: string
+  readonly truncated: boolean
+}
+
+export type AgentFlowPayload = AgentFlowMessagePayload | AgentFlowToolPayload
+
+/**
+ * Build the bounded payload for one selected timeline node from its structured
+ * transcript fields. Other node kinds have no flow payload and return
+ * `undefined`; prompt, system, provider request bodies and tool metadata are
+ * never synthesized.
+ */
+export function buildAgentFlowPayload(node: TimelineNode | undefined): AgentFlowPayload | undefined {
+  if (!isRecord(node) || typeof node.kind !== 'string') return undefined
+  switch (node.kind) {
+    case 'user-message': {
+      const markdown = sanitizePayloadText(node.markdown, AGENT_FLOW_PAYLOAD_MAX_MARKDOWN_LENGTH)
+      return {
+        kind: 'message',
+        role: 'user',
+        markdown: markdown?.text ?? '',
+        truncated: markdown?.truncated === true,
+      }
+    }
+    case 'assistant-message': {
+      const markdown = sanitizePayloadText(node.markdown, AGENT_FLOW_PAYLOAD_MAX_MARKDOWN_LENGTH)
+      const reasoning = isRecord(node.reasoning)
+        ? sanitizePayloadText(node.reasoning.markdown, AGENT_FLOW_PAYLOAD_MAX_REASONING_LENGTH)
+        : undefined
+      return {
+        kind: 'message',
+        role: 'assistant',
+        markdown: markdown?.text ?? '',
+        ...(reasoning === undefined ? {} : { reasoning: reasoning.text }),
+        truncated: markdown?.truncated === true || reasoning?.truncated === true,
+      }
+    }
+    case 'tool': {
+      const tool = isRecord(node.tool) ? node.tool : undefined
+      if (tool === undefined) return undefined
+      const input = sanitizePayloadText(tool.inputSummary, AGENT_FLOW_PAYLOAD_MAX_TOOL_INPUT_LENGTH)
+      const output = sanitizePayloadText(tool.outputSummary, AGENT_FLOW_PAYLOAD_MAX_TOOL_OUTPUT_LENGTH)
+      const error = sanitizePayloadText(tool.error, AGENT_FLOW_PAYLOAD_MAX_TOOL_ERROR_LENGTH)
+      return {
+        kind: 'tool',
+        ...(input === undefined ? {} : { input: input.text }),
+        ...(output === undefined ? {} : { output: output.text }),
+        ...(error === undefined ? {} : { error: error.text }),
+        truncated: input?.truncated === true || output?.truncated === true || error?.truncated === true,
+      }
+    }
+    default:
+      return undefined
+  }
 }
 
 /**
@@ -278,6 +367,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     parentId?: string
     name?: string
     label?: string
+    preset?: string
     status?: AgentFlowStatus
     sourceId?: string
   }
@@ -288,6 +378,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     readonly parentId?: string | undefined
     readonly name?: string | undefined
     readonly label?: string | undefined
+    readonly preset?: string | undefined
     readonly status?: AgentFlowStatus | undefined
     readonly sourceId?: string | undefined
   }): void => {
@@ -296,6 +387,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
       if (existing.parentId === undefined && input.parentId !== undefined) existing.parentId = input.parentId
       if (existing.name === undefined && input.name !== undefined) existing.name = input.name
       if (existing.label === undefined && input.label !== undefined) existing.label = input.label
+      if (existing.preset === undefined && input.preset !== undefined) existing.preset = input.preset
       if (existing.status === undefined && input.status !== undefined) existing.status = input.status
       if (existing.sourceId === undefined && input.sourceId !== undefined) existing.sourceId = input.sourceId
       return
@@ -309,6 +401,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
       ...(input.parentId === undefined ? {} : { parentId: input.parentId }),
       ...(input.name === undefined ? {} : { name: input.name }),
       ...(input.label === undefined ? {} : { label: input.label }),
+      ...(input.preset === undefined ? {} : { preset: input.preset }),
       ...(input.status === undefined ? {} : { status: input.status }),
       ...(input.sourceId === undefined ? {} : { sourceId: input.sourceId }),
     }
@@ -332,6 +425,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     ...(parentAgentFlowId === undefined ? {} : { parentId: parentAgentFlowId }),
     ...(sessionPresetLabel === undefined ? {} : { name: sessionPresetLabel }),
     ...(sessionTitleLabel === undefined ? {} : { label: sessionTitleLabel }),
+    ...(sessionPresetLabel === undefined ? {} : { preset: sessionPresetLabel }),
     sourceId: rootOwnerRawId,
   })
   const contextCandidates: Candidate[] = []
@@ -1068,6 +1162,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
         ...(agent.parentId === undefined ? {} : { parentId: agent.parentId }),
         ...(agent.name === undefined ? {} : { name: agent.name }),
         ...(agent.label === undefined ? {} : { label: agent.label }),
+        ...(agent.preset === undefined ? {} : { preset: agent.preset }),
         ...(agent.status === undefined ? {} : { status: agent.status }),
         depth,
         ...(agent.sourceId === undefined ? {} : { sourceId: agent.sourceId }),
@@ -1331,8 +1426,46 @@ const SENSITIVE_TEXT_PATTERN =
 /** Bounded single-line label; removes control characters, absolute paths and credential-shaped text. */
 function sanitizeLabel(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
+  const sanitized = sanitizeLabelText(value.slice(0, AGENT_FLOW_MAX_INPUT_LABEL_LENGTH))
+  if (sanitized === undefined) return undefined
+  return sanitized.length > AGENT_FLOW_MAX_LABEL_LENGTH
+    ? `${sanitized.slice(0, AGENT_FLOW_MAX_LABEL_LENGTH - 1)}…`
+    : sanitized
+}
+
+interface SanitizedPayloadText {
+  readonly text: string
+  readonly truncated: boolean
+}
+
+/**
+ * Preserve one selected payload field's real structured content with a larger
+ * explicit limit and report whether anything was clipped. Line endings are
+ * normalized to LF and control characters are replaced, but whitespace,
+ * newlines, paths and credential-shaped text are preserved.
+ */
+function sanitizePayloadText(value: unknown, maximumLength: number): SanitizedPayloadText | undefined {
+  if (typeof value !== 'string') return undefined
+  const inspected = value.slice(0, AGENT_FLOW_MAX_PAYLOAD_INPUT_LENGTH)
+  const inputClipped = value.length > inspected.length
+  const normalized = inspected
+    .replace(/\r\n?/gu, '\n')
+    // eslint-disable-next-line no-control-regex -- payload sanitization strips NUL/C0/C1 controls while keeping newline and tab.
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, ' ')
+  if (normalized === '') return undefined
+  if (normalized.length > maximumLength)
+    return { text: `${normalized.slice(0, maximumLength - 1)}…`, truncated: true }
+  if (inputClipped)
+    return normalized.length >= maximumLength
+      ? { text: `${normalized.slice(0, maximumLength - 1)}…`, truncated: true }
+      : { text: `${normalized}…`, truncated: true }
+  return { text: normalized, truncated: false }
+}
+
+/** Shared bounded single-line redaction for flow labels and payload fields. */
+function sanitizeLabelText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
   const cleaned = value
-    .slice(0, AGENT_FLOW_MAX_INPUT_LABEL_LENGTH)
     // eslint-disable-next-line no-control-regex -- label sanitisation deliberately removes C0/C1 controls.
     .replace(/[\u0000-\u001f\u007f-\u009f]+/gu, ' ')
     .replace(/\s+/gu, ' ')
@@ -1350,7 +1483,5 @@ function sanitizeLabel(value: unknown): string | undefined {
     .replace(/\s+/gu, ' ')
     .trim()
   if (redacted === '') return undefined
-  return redacted.length > AGENT_FLOW_MAX_LABEL_LENGTH
-    ? `${redacted.slice(0, AGENT_FLOW_MAX_LABEL_LENGTH - 1)}…`
-    : redacted
+  return redacted
 }

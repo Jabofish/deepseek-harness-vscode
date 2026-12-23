@@ -3,8 +3,15 @@ import { describe, expect, it } from 'vitest'
 
 import {
   AGENT_FLOW_MAX_EDGES,
+  AGENT_FLOW_MAX_LABEL_LENGTH,
   AGENT_FLOW_MAX_NODES,
+  AGENT_FLOW_PAYLOAD_MAX_MARKDOWN_LENGTH,
+  AGENT_FLOW_PAYLOAD_MAX_REASONING_LENGTH,
+  AGENT_FLOW_PAYLOAD_MAX_TOOL_ERROR_LENGTH,
+  AGENT_FLOW_PAYLOAD_MAX_TOOL_INPUT_LENGTH,
+  AGENT_FLOW_PAYLOAD_MAX_TOOL_OUTPUT_LENGTH,
   buildAgentFlow,
+  buildAgentFlowPayload,
   createAgentFlowProjector,
   type AgentFlowEdge,
   type AgentFlowNode,
@@ -1002,6 +1009,7 @@ describe('buildAgentFlow', () => {
         parentId: 'agent:parent-session',
         name: 'Deep mode',
         label: 'Lead work',
+        preset: 'Deep mode',
         depth: 0,
         sourceId: 'session-root',
       },
@@ -1057,6 +1065,33 @@ describe('buildAgentFlow', () => {
     expect(serialized).not.toContain('SECRET_LEAD_RESPONSE')
   })
 
+  it('propagates a bounded sanitised structured preset on the root agent only', () => {
+    const flow = buildAgentFlow({
+      sessionId: 'session-root',
+      sessionTitle: 'Lead work',
+      sessionPresetName: '  Admin /home/private/preset.txt token=abc  ',
+      nodes: [],
+    })
+    expect(flow.agents).toHaveLength(1)
+    expect(flow.agents[0]).toMatchObject({
+      id: 'agent:session-root',
+      name: 'Admin [path] token=[redacted]',
+      label: 'Lead work',
+      preset: 'Admin [path] token=[redacted]',
+    })
+
+    const bounded = buildAgentFlow({
+      sessionId: 'session-root',
+      sessionPresetName: 'p'.repeat(AGENT_FLOW_MAX_LABEL_LENGTH * 2),
+      nodes: [],
+    })
+    expect(bounded.agents[0]?.preset).toHaveLength(AGENT_FLOW_MAX_LABEL_LENGTH)
+    expect(bounded.agents[0]?.preset?.endsWith('…')).toBe(true)
+
+    const absent = buildAgentFlow({ sessionId: 'session-root', nodes: [] })
+    expect(absent.agents[0]?.preset).toBeUndefined()
+  })
+
   it('lets a child session projection emit its own root agent lane', () => {
     const flow = buildAgentFlow({
       sessionId: 'superadmin0',
@@ -1085,6 +1120,217 @@ describe('buildAgentFlow', () => {
     ])
     expect(flow.nodes.every((node) => node.agentId === 'agent:superadmin0')).toBe(true)
     expect(JSON.stringify(flow)).not.toContain('SECRET_CHILD_RESPONSE')
+  })
+})
+
+describe('buildAgentFlowPayload', () => {
+  it('builds real multi-line message payloads from structured user and assistant nodes only', () => {
+    const user = buildAgentFlowPayload({
+      kind: 'user-message',
+      id: 'u1',
+      markdown: 'Line one\r\nLine two /home/george/private.txt token=abc123',
+    })
+    expect(user).toEqual({
+      kind: 'message',
+      role: 'user',
+      markdown: 'Line one\nLine two /home/george/private.txt token=abc123',
+      truncated: false,
+    })
+
+    const assistant = buildAgentFlowPayload({
+      kind: 'assistant-message',
+      id: 'assistant:1:1',
+      markdown: 'RESPONSE /home/private/out.txt password=secret',
+      streaming: false,
+      reasoning: { markdown: 'THINKING\nLine two token=xyz', streaming: false },
+    })
+    expect(assistant).toEqual({
+      kind: 'message',
+      role: 'assistant',
+      markdown: 'RESPONSE /home/private/out.txt password=secret',
+      reasoning: 'THINKING\nLine two token=xyz',
+      truncated: false,
+    })
+
+    expect(
+      buildAgentFlowPayload({
+        kind: 'assistant-message',
+        id: 'assistant:2:1',
+        markdown: '',
+        streaming: false,
+      }),
+    ).toEqual({ kind: 'message', role: 'assistant', markdown: '', truncated: false })
+
+    expect(
+      buildAgentFlowPayload({
+        kind: 'user-message',
+        id: 'u-control',
+        markdown: 'A\r\nB\rC\tD\u0000E\u007fF',
+      }),
+    ).toEqual({
+      kind: 'message',
+      role: 'user',
+      markdown: 'A\nB\nC\tD E F',
+      truncated: false,
+    })
+  })
+
+  it('keeps projection labels sanitised while payloads preserve transcript content', () => {
+    const flow = buildAgentFlow({
+      sessionId: 'session-root',
+      nodes: [
+        {
+          kind: 'workflow',
+          id: 'workflow:run-1',
+          workflow: {
+            id: 'run-1',
+            sessionId: 'session-root',
+            name: 'audit /home/private/plan.txt token=abc',
+            status: 'running',
+            stages: [],
+          },
+        },
+        { kind: 'user-message', id: 'u1', markdown: '/home/private/prompt.txt\ntoken=secret' },
+      ],
+    })
+    expect(nodeById(flow.nodes, 'workflow:run-1').label).toBe('audit [path] token=[redacted]')
+    expect(JSON.stringify(flow)).not.toContain('/home/private')
+    expect(
+      buildAgentFlowPayload({
+        kind: 'user-message',
+        id: 'u1',
+        markdown: '/home/private/prompt.txt\ntoken=secret',
+      }),
+    ).toEqual({
+      kind: 'message',
+      role: 'user',
+      markdown: '/home/private/prompt.txt\ntoken=secret',
+      truncated: false,
+    })
+  })
+
+  it('builds tool payloads from structured summaries and error only', () => {
+    const node: TimelineNode = {
+      kind: 'tool',
+      id: 'call-1',
+      tool: {
+        id: 'call-1',
+        name: 'read',
+        category: 'filesystem',
+        title: 'read /home/private/title.txt',
+        status: 'failed',
+        inputSummary: 'INPUT /home/private/in.txt password=abc',
+        outputSummary: 'OUTPUT /home/private/out.txt',
+        error: 'ERROR /home/private/err.txt',
+        locations: [{ path: '/home/private/in.txt', line: 3 }],
+        metadata: { jobId: 'job-1', requestId: 'req-1', providerRequestId: 'prov-1' },
+      },
+    }
+    const payload = buildAgentFlowPayload(node)
+    expect(payload).toEqual({
+      kind: 'tool',
+      input: 'INPUT /home/private/in.txt password=abc',
+      output: 'OUTPUT /home/private/out.txt',
+      error: 'ERROR /home/private/err.txt',
+      truncated: false,
+    })
+    const serialized = JSON.stringify(payload)
+    for (const content of [
+      '/home/private/in.txt',
+      'password=abc',
+      '/home/private/out.txt',
+      '/home/private/err.txt',
+    ])
+      expect(serialized, content).toContain(content)
+    for (const secret of [
+      '/home/private/title.txt',
+      'job-1',
+      'req-1',
+      'prov-1',
+      'locations',
+      'metadata',
+      'inputSummary',
+      'outputSummary',
+    ])
+      expect(serialized, secret).not.toContain(secret)
+  })
+
+  it('returns no payload for other node kinds and malformed nodes', () => {
+    expect(
+      buildAgentFlowPayload({
+        kind: 'workflow',
+        id: 'workflow:run-1',
+        workflow: { id: 'run-1', sessionId: 'session-root', name: 'audit', status: 'running', stages: [] },
+      }),
+    ).toBeUndefined()
+    expect(
+      buildAgentFlowPayload({
+        kind: 'turn-terminal',
+        id: 'turn-terminal:1',
+        turn: 1,
+        sequence: 2,
+        reason: 'aborted',
+      }),
+    ).toBeUndefined()
+    expect(buildAgentFlowPayload(undefined)).toBeUndefined()
+    expect(
+      buildAgentFlowPayload({ kind: 'tool', id: 'bad', tool: null } as unknown as TimelineNode),
+    ).toBeUndefined()
+  })
+
+  it('clips every payload field to its cap and sets explicit truncation flags', () => {
+    const user = buildAgentFlowPayload({
+      kind: 'user-message',
+      id: 'u1',
+      markdown: 'x'.repeat(AGENT_FLOW_PAYLOAD_MAX_MARKDOWN_LENGTH + 10),
+    })
+    expect(user).toMatchObject({ kind: 'message', role: 'user', truncated: true })
+    if (user?.kind !== 'message') throw new Error('Expected message payload')
+    expect(user.markdown).toHaveLength(AGENT_FLOW_PAYLOAD_MAX_MARKDOWN_LENGTH)
+    expect(user.markdown.endsWith('…')).toBe(true)
+
+    const assistant = buildAgentFlowPayload({
+      kind: 'assistant-message',
+      id: 'assistant:1:1',
+      markdown: 'short',
+      streaming: false,
+      reasoning: { markdown: 'y'.repeat(AGENT_FLOW_PAYLOAD_MAX_REASONING_LENGTH + 10), streaming: false },
+    })
+    expect(assistant).toMatchObject({ kind: 'message', role: 'assistant', truncated: true })
+    if (assistant?.kind !== 'message') throw new Error('Expected message payload')
+    expect(assistant.markdown).toBe('short')
+    expect(assistant.reasoning).toHaveLength(AGENT_FLOW_PAYLOAD_MAX_REASONING_LENGTH)
+    expect(assistant.reasoning?.endsWith('…')).toBe(true)
+
+    const tool = buildAgentFlowPayload({
+      kind: 'tool',
+      id: 'call-1',
+      tool: {
+        id: 'call-1',
+        name: 'bash',
+        category: 'execution',
+        title: 'bash',
+        status: 'failed',
+        inputSummary: 'i'.repeat(AGENT_FLOW_PAYLOAD_MAX_TOOL_INPUT_LENGTH + 10),
+        outputSummary: 'o'.repeat(AGENT_FLOW_PAYLOAD_MAX_TOOL_OUTPUT_LENGTH + 10),
+        error: 'e'.repeat(AGENT_FLOW_PAYLOAD_MAX_TOOL_ERROR_LENGTH + 10),
+        metadata: {},
+      },
+    })
+    expect(tool?.kind).toBe('tool')
+    expect(tool?.truncated).toBe(true)
+    if (tool?.kind !== 'tool') throw new Error('Expected tool payload')
+    expect(tool.input).toHaveLength(AGENT_FLOW_PAYLOAD_MAX_TOOL_INPUT_LENGTH)
+    expect(tool.output).toHaveLength(AGENT_FLOW_PAYLOAD_MAX_TOOL_OUTPUT_LENGTH)
+    expect(tool.error).toHaveLength(AGENT_FLOW_PAYLOAD_MAX_TOOL_ERROR_LENGTH)
+
+    const exact = 'a'.repeat(AGENT_FLOW_PAYLOAD_MAX_MARKDOWN_LENGTH)
+    expect(buildAgentFlowPayload({ kind: 'user-message', id: 'u2', markdown: exact })).toEqual({
+      kind: 'message',
+      role: 'user',
+      markdown: exact,
+      truncated: false,
+    })
   })
 })
 

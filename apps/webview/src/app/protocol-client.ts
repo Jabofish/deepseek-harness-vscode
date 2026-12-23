@@ -190,7 +190,8 @@ export class ProtocolClient {
           parsed.type === 'subagent.send' ||
           parsed.type === 'mods.band.read' ||
           parsed.type === 'mods.band.press' ||
-          parsed.type === 'flow.read'
+          parsed.type === 'flow.read' ||
+          parsed.type === 'flow.payload'
         )
           this.cancelTimedOutRequest(parsed.requestId)
       }, timeoutMs)

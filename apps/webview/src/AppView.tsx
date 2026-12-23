@@ -358,6 +358,15 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
     (sessionId: string, signal?: AbortSignal) => store.loadSubagentChildren(sessionId, signal),
     [store],
   )
+  const loadAgentPayload = useCallback(
+    (sessionId: string, sourceId: string, signal?: AbortSignal) =>
+      store.readAgentFlowPayload(sessionId, sourceId, signal),
+    [store],
+  )
+  const loadFullNode = useCallback(
+    (nodeId: string, signal?: AbortSignal) => store.loadTranscriptNode(nodeId, signal),
+    [store],
+  )
   return (
     <AppErrorBoundary>
       <main
@@ -889,6 +898,8 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
                       panelLabelledBy={CONVERSATION_VIEW_IDS.flow.tab}
                       loadAgentFlow={loadAgentFlow}
                       loadAgentChildren={loadAgentChildren}
+                      loadAgentPayload={loadAgentPayload}
+                      loadFullNode={loadFullNode}
                       onShowInConversation={(nodeId) => {
                         if (!state.timeline.nodes.some((node) => node.id === nodeId)) return
                         setConversationView('chat')

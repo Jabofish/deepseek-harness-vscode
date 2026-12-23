@@ -663,12 +663,15 @@ export function createFeatureRequestHandler(deps: FeatureRequestHandlerDependenc
             abortSignal,
           ),
       })
-    if (request.type === 'flow.read')
+    if (request.type === 'flow.read' || request.type === 'flow.payload') {
+      if (request.type === 'flow.payload')
+        requireTrustedWorkspace('Trust the workspace before reading flow payloads.')
       return handleFlowFeatureRequest(request, signal, {
         advancedUseCases,
         requireBackend: () => backendService.requireBackend(),
         requireCurrentWorkspaceSession,
       })
+    }
     throw new AppError({
       code: 'FEATURE_DISABLED',
       message: `The staged feature route ${request.type} is not enabled yet.`,

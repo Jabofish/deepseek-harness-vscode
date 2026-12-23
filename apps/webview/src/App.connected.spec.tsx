@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 
 import type { HostMessage, FeatureHostMessage, WebviewRequest } from '@dsh-vscode/webview-protocol'
 import type { DiagnosticsSnapshot } from '@dsh-vscode/domain'
+import type { AgentFlowProjection } from '@dsh-vscode/timeline'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppState, AppStore, DshSettingsSnapshot } from './app/store.js'
 import type * as StoreModule from './app/store.js'
@@ -419,6 +420,7 @@ function storeFor(state: AppState): AppStore {
     recoverPluginInstall: vi.fn().mockResolvedValue(undefined),
     loadSubagentChildren: vi.fn().mockResolvedValue(undefined),
     readAgentFlow: vi.fn().mockResolvedValue(undefined),
+    readAgentFlowPayload: vi.fn().mockResolvedValue(undefined),
     updateGoal: vi.fn().mockResolvedValue(undefined),
     clearGoal: vi.fn().mockResolvedValue(undefined),
     exportSession: vi.fn().mockResolvedValue(undefined),
@@ -604,6 +606,83 @@ describe('App connected rendering', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Flow' }))
     await waitFor(() => expect(readAgentFlow).toHaveBeenCalledWith('child-1', expect.any(AbortSignal)))
     expect(view.container.querySelector('[data-flow-node-id="subagent:child-1"]')).not.toBeNull()
+  })
+
+  it('wires the Flow payload reader to the selected child node', async () => {
+    const initial = connectedState(true)
+    const childProjection: AgentFlowProjection = {
+      agents: [
+        {
+          id: 'agent:child-1',
+          parentId: 'agent:s1',
+          name: 'child',
+          label: 'Child one',
+          preset: 'standard',
+          status: 'inactive',
+          depth: 1,
+          sourceId: 'child-1',
+        },
+      ],
+      nodes: [
+        {
+          id: 'agent:child-1',
+          agentId: 'agent:child-1',
+          kind: 'agent',
+          role: 'agent',
+          status: 'inactive',
+          label: 'Child one',
+        },
+        {
+          id: 'model:child-m1',
+          agentId: 'agent:child-1',
+          kind: 'model',
+          role: 'model',
+          status: 'completed',
+          label: 'deepseek-chat',
+          sourceId: 'child-m1',
+        },
+      ],
+      edges: [],
+      truncated: false,
+    }
+    currentStore = storeFor({
+      ...initial,
+      subagents: {
+        entries: [
+          {
+            kind: 'child',
+            id: 'child-1',
+            name: 'child',
+            label: 'Child one',
+            activity: 'inactive',
+            parentSessionId: 's1',
+            mode: 'one-shot',
+            hasChildren: false,
+          },
+        ],
+        parentAvailable: true,
+      },
+    })
+    vi.spyOn(currentStore, 'readAgentFlow').mockResolvedValue(childProjection)
+    const readAgentFlowPayload = vi.spyOn(currentStore, 'readAgentFlowPayload').mockResolvedValue({
+      kind: 'message',
+      role: 'assistant',
+      markdown: 'CHILD_PAYLOAD_BODY',
+      truncated: false,
+    })
+    const view = render(<App />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Flow' }))
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-flow-node-id="model:child-m1"]')).not.toBeNull(),
+    )
+    expect(readAgentFlowPayload).not.toHaveBeenCalled()
+    fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-flow-node-id="model:child-m1"]')!)
+    await waitFor(() =>
+      expect(readAgentFlowPayload).toHaveBeenCalledWith('child-1', 'child-m1', expect.any(AbortSignal)),
+    )
+    await waitFor(() =>
+      expect(view.container.querySelector('.dsh-flow__payload-text')?.textContent).toBe('CHILD_PAYLOAD_BODY'),
+    )
   })
 
   it('keeps the sidebar empty-session behaviour unchanged', () => {

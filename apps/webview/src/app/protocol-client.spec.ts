@@ -179,6 +179,36 @@ describe('ProtocolClient', () => {
     })
     client.dispose()
   })
+
+  it('cancels a flow payload read with feature.request.cancel and rejects it as AbortError', async () => {
+    const posted: ProtocolEnvelope[] = []
+    const client = new ProtocolClient({
+      postMessage: (value) => posted.push(value),
+      getState: () => undefined,
+      setState: () => undefined,
+    })
+    const controller = new AbortController()
+    const reading = client.featureRequest(
+      {
+        type: 'flow.payload',
+        requestId: 'flow-payload-cancel',
+        payload: { sessionId: 'child-1', sourceId: 'user-1' },
+      },
+      controller.signal,
+    )
+    const rejected = expect(reading).rejects.toMatchObject({ name: 'AbortError' })
+    controller.abort()
+    await rejected
+    expect(posted[0]?.message).toMatchObject({
+      type: 'flow.payload',
+      payload: { sessionId: 'child-1', sourceId: 'user-1' },
+    })
+    expect(posted[1]?.message).toMatchObject({
+      type: 'feature.request.cancel',
+      payload: { targetRequestId: 'flow-payload-cancel' },
+    })
+    client.dispose()
+  })
   it('matches the response family as well as the request id', async () => {
     const client = new ProtocolClient({
       postMessage: () => undefined,

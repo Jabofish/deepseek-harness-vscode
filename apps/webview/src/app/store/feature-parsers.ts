@@ -13,7 +13,7 @@ import type {
   TaskSummary,
 } from '@dsh-vscode/domain'
 import { featureResponseSchema, type FeatureResponse } from '@dsh-vscode/webview-protocol'
-import type { AgentFlowProjection } from '@dsh-vscode/timeline'
+import type { AgentFlowPayload, AgentFlowProjection } from '@dsh-vscode/timeline'
 import { object } from './unknown-record.js'
 
 type FeatureSuccessResponse = Extract<FeatureResponse, { readonly ok: true }>
@@ -99,11 +99,40 @@ export function parseFeatureAgentFlowResult(value: unknown): AgentFlowProjection
       ...(agent.parentId === undefined ? {} : { parentId: agent.parentId }),
       ...(agent.name === undefined ? {} : { name: agent.name }),
       ...(agent.label === undefined ? {} : { label: agent.label }),
+      ...(agent.preset === undefined ? {} : { preset: agent.preset }),
       ...(agent.status === undefined ? {} : { status: agent.status }),
       ...(agent.depth === undefined ? {} : { depth: agent.depth }),
       ...(agent.sourceId === undefined ? {} : { sourceId: agent.sourceId }),
     })),
     truncated: projection.truncated,
+  }
+}
+
+export function parseFeatureAgentFlowPayloadResult(value: unknown): AgentFlowPayload | undefined {
+  const parsed = featureResponseSchema.safeParse({
+    type: 'feature.response',
+    requestId: 'store-parse',
+    ok: true,
+    payload: value,
+  })
+  if (!parsed.success || parsed.data.ok !== true || parsed.data.payload.kind !== 'flow.payload')
+    return undefined
+  const payload = parsed.data.payload.payload
+  if (payload === undefined) return undefined
+  if (payload.kind === 'message')
+    return {
+      kind: 'message',
+      role: payload.role,
+      markdown: payload.markdown,
+      ...(payload.reasoning === undefined ? {} : { reasoning: payload.reasoning }),
+      truncated: payload.truncated,
+    }
+  return {
+    kind: 'tool',
+    ...(payload.input === undefined ? {} : { input: payload.input }),
+    ...(payload.output === undefined ? {} : { output: payload.output }),
+    ...(payload.error === undefined ? {} : { error: payload.error }),
+    truncated: payload.truncated,
   }
 }
 
