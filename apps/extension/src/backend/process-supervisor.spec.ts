@@ -459,6 +459,9 @@ describe('DshProcessSupervisor', () => {
 
       await readyCallbackStarted.promise
       await vi.advanceTimersByTimeAsync(15_000)
+      expect(callbackSignal?.aborted).toBe(false)
+      expect(kill).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(15_000)
 
       await expect(starting).rejects.toMatchObject({
         code: 'BACKEND_UNREACHABLE',

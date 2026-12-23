@@ -856,10 +856,10 @@ export function createManagedEndpointLoginHandler(
         retryable: false,
       })
     }
-    const loginSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+    // The supervisor owns the login deadline and aborts this signal on timeout.
     let response: Response
     try {
-      response = await fetcher(launchUrl, { method: 'GET', redirect: 'manual', signal: loginSignal })
+      response = await fetcher(launchUrl, { method: 'GET', redirect: 'manual', signal })
     } catch (error) {
       signal.throwIfAborted()
       throw new AppError({

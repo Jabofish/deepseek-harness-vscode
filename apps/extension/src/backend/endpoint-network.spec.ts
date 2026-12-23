@@ -25,6 +25,36 @@ afterEach(async () => {
 })
 
 describe('endpoint network boundary', () => {
+  it('keeps local login and RPC traffic off the host fetch hook', async () => {
+    const server = createServer((request, response) => {
+      if (request.method === 'GET') {
+        response.writeHead(302, { location: '/', 'set-cookie': 'session=fixture' })
+        response.end()
+      } else response.end('ok')
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Server fixture did not bind')
+    const hostFetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Host fetch unavailable'))
+    const value = network()
+    try {
+      const base = `http://127.0.0.1:${address.port}`
+      const login = await value.fetch(base + '/?token=fixture', { redirect: 'manual' })
+      expect(login.status).toBe(302)
+      expect(login.headers.get('set-cookie')).toBe('session=fixture')
+      await login.body?.cancel()
+      const rpc = await value.fetch(new URL('/api', base), { method: 'POST', body: '{}' })
+      expect(await rpc.text()).toBe('ok')
+      expect(hostFetch).not.toHaveBeenCalled()
+    } finally {
+      hostFetch.mockRestore()
+      await value.dispose()
+      server.close()
+      await once(server, 'close')
+    }
+  })
+
   it('verifies localhost resolution before automatic HTTP or WebSocket dialing', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response())
     const rejected = network({ fetch, resolve: async () => [{ address: '10.0.0.8', family: 4 }] })
