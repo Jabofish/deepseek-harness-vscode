@@ -1,7 +1,8 @@
 import { lookup } from 'node:dns/promises'
 import { createHash } from 'node:crypto'
 import { isIP, type LookupFunction } from 'node:net'
-import { Agent } from 'undici'
+import { ReadableStream as NodeReadableStream } from 'node:stream/web'
+import { Agent, fetch as directFetch } from 'undici'
 import WebSocket from 'ws'
 import {
   AppError,
@@ -34,11 +35,16 @@ interface EndpointNetworkSession {
 export class EndpointNetwork {
   private readonly sessions = new Map<string, EndpointNetworkSession>()
   private readonly fetcher: typeof globalThis.fetch
+  private readonly localFetch: typeof fetchLoopback
+  private readonly localAgent = new Agent()
   private readonly resolver: (hostname: string) => Promise<readonly ResolvedEndpointAddress[]>
   private disposed = false
 
   public constructor(dependencies: EndpointNetworkDependencies = {}) {
     this.fetcher = dependencies.fetch ?? globalThis.fetch
+    // VS Code wraps global fetch with host network policy. A loopback login
+    // token and its subsequent RPCs must stay on the local socket.
+    this.localFetch = dependencies.fetch ?? fetchLoopback
     this.resolver = dependencies.resolve ?? resolveAddresses
   }
 
@@ -137,19 +143,20 @@ export class EndpointNetwork {
         const signal = init?.signal ?? (input instanceof Request ? input.signal : AbortSignal.timeout(2_000))
         return this.prepare(endpoint, false, signal).then(() => this.fetch(input, init))
       }
-      return this.fetcher(input, { ...init, redirect: init?.redirect === 'manual' ? 'manual' : 'error' })
     }
-    const requestSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+    const requestSignal = init?.signal ?? (input instanceof Request ? input.signal : null)
+    const sessionSignal = session?.abort.signal
     const options: RequestInit & { readonly dispatcher: Agent } = {
       ...init,
-      dispatcher: session.agent,
+      dispatcher: session?.agent ?? this.localAgent,
       redirect: init?.redirect === 'manual' ? 'manual' : 'error',
       signal:
-        requestSignal === undefined
-          ? session.abort.signal
-          : AbortSignal.any([requestSignal, session.abort.signal]),
+        sessionSignal && requestSignal
+          ? AbortSignal.any([requestSignal, sessionSignal])
+          : (sessionSignal ?? requestSignal),
     }
-    return this.fetcher(input, options)
+    const fetcher = isLoopbackEndpoint(endpoint) ? this.localFetch : this.fetcher
+    return fetcher(input, options)
   }
 
   public webSocketConstructor(): AlphaWebSocketConstructor & {
@@ -202,8 +209,36 @@ export class EndpointNetwork {
 
   public async dispose(): Promise<void> {
     this.disposed = true
-    await this.release()
+    await Promise.all([this.release(), this.localAgent.destroy()])
   }
+}
+
+// Keep the Host's native Request and Response types at the adapter boundary.
+// Forward streams without buffering history, attachments or exports.
+async function fetchLoopback(
+  input: RequestInfo | URL,
+  init: RequestInit & { readonly dispatcher: Agent },
+): Promise<Response> {
+  const request = new Request(input, init)
+  const body = typeof init.body === 'string' ? init.body : request.body
+  if (body !== null && typeof body !== 'string' && !(body instanceof NodeReadableStream))
+    throw new TypeError('Unsupported local request stream')
+  const response = await directFetch(request.url, {
+    dispatcher: init.dispatcher,
+    method: request.method,
+    headers: Array.from(request.headers),
+    body,
+    duplex: 'half',
+    redirect: request.redirect,
+    signal: request.signal,
+  })
+  if (response.body !== null && !(response.body instanceof ReadableStream))
+    throw new TypeError('Unsupported local response stream')
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: Array.from(response.headers),
+  })
 }
 
 function invalidEndpoint(): AppError {
