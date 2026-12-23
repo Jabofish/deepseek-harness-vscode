@@ -20,12 +20,19 @@ vi.mock('vscode', () => ({
     },
   },
 }))
-function harness(options: { onReply?: (method: string) => void; beforeWorkspace?: () => void } = {}): {
+function harness(
+  options: {
+    projectTargets?: boolean
+    onReply?: (method: string) => void
+    beforeWorkspace?: () => void
+  } = {},
+): {
   handler: ReturnType<typeof createFeatureRequestHandler>
   invoke: (type: string, payload: unknown) => Promise<unknown>
   calls: { method: string; args: unknown }[]
   changeBackend: () => void
 } {
+  const project = { ...alpha223Task, target: { ...alpha223Task.target, create: { workspaceId: 'w' } } }
   const calls: { method: string; args: unknown }[] = []
   const transport: DshTransport = {
     remoteRequest: <T>(method: string, args: Readonly<Record<string, unknown>>) => {
@@ -33,7 +40,17 @@ function harness(options: { onReply?: (method: string) => void; beforeWorkspace?
       const value =
         method === 'schedule/catalog'
           ? [
-              alpha223Task,
+              ...(options.projectTargets
+                ? [
+                    project,
+                    {
+                      ...project,
+                      id: 'foreign',
+                      target: { ...project.target, create: { workspaceId: 'other' } },
+                    },
+                    { ...alpha223Task, id: 'same-path-only' },
+                  ]
+                : [alpha223Task]),
               {
                 ...alpha223Task,
                 id: 'outside',
@@ -41,7 +58,9 @@ function harness(options: { onReply?: (method: string) => void; beforeWorkspace?
               },
             ]
           : method === 'schedule/create'
-            ? alpha223Task
+            ? options.projectTargets
+              ? project
+              : alpha223Task
             : { id: alpha223Task.id, deleted: true }
       options.onReply?.(method)
       return Promise.resolve({ ok: true, value } as T)
@@ -52,7 +71,9 @@ function harness(options: { onReply?: (method: string) => void; beforeWorkspace?
     },
     close: () => Promise.resolve(),
   }
-  let backend = { schedules: new Alpha223ScheduleRepository(transport) } as unknown as DshBackend
+  let backend = {
+    schedules: new Alpha223ScheduleRepository(transport, options.projectTargets),
+  } as unknown as DshBackend
   const handler = createFeatureRequestHandler({
     backendService: { requireBackend: () => backend },
     listCurrentWorkspaces: () => {
@@ -157,6 +178,26 @@ describe('alpha223 Schedule Host and strict protocol boundary', () => {
     } finally {
       dispose()
     }
+  })
+  it('scopes project-bound schedules by Host identity and never authorizes cwd-only delivery', async () => {
+    const { invoke, calls } = harness({ projectTargets: true })
+    const catalog = await invoke('schedule.catalog', {})
+    expect(catalog).toMatchObject({
+      kind: 'schedule.catalog',
+      items: [{ id: alpha223Task.id, workspaceId: 'w' }],
+    })
+    expect(JSON.stringify(catalog)).not.toContain('/fixture')
+    await expect(
+      invoke('schedule.create', { ...nativeCreate.payload, workspaceId: 'other' }),
+    ).rejects.toMatchObject({ code: 'RESOURCE_NOT_OWNED' })
+    expect(await invoke('schedule.create', nativeCreate.payload)).toMatchObject({
+      kind: 'schedule.created',
+      item: { workspaceId: 'w' },
+    })
+    const writes = calls.filter((call) => call.method === 'schedule/create')
+    expect(writes).toHaveLength(1)
+    expect(JSON.stringify(writes)).not.toContain('/fixture')
+    expect(JSON.stringify(writes)).toContain('workspaceId')
   })
   it('rechecks trust after workspace discovery and refuses a create that has not reached DSH', async () => {
     const { handler, calls } = harness({

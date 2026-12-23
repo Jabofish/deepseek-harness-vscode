@@ -643,10 +643,23 @@ const SessionTimeline = memo(function SessionTimeline(props: TimelineProps): Rea
     },
     [conversationLayout, displayNodes, heightEstimator, props.sessionId],
   )
+  const followingTail =
+    isPinnedToBottom && revealIndex < 0 && anchorIndex < 0 && props.loadingOlderHistory !== true
+  // A single reply may contain hundreds of tables and code blocks. Once it
+  // fills two viewports, keep one adjacent row while following the tail.
+  // Scrolling away, reveal and prepend restore the normal prefetch window.
+  const tallTail =
+    virtualizeTimeline &&
+    followingTail &&
+    displayNodes.length > 0 &&
+    window.innerHeight > 0 &&
+    heightEstimator(displayNodes[displayNodes.length - 1]!, conversationLayout) >= window.innerHeight * 2
   const virtualized = useVirtualizedCollection({
     items: displayNodes,
     scrollRef,
     enabled: virtualizeTimeline,
+    startAtEnd: followingTail,
+    ...(tallTail && { overscan: 1 }),
     estimateSize: estimateRowHeight,
     getItemKey: timelineNodeKey,
     getPinnedItemIndex: getPinnedTimelineIndex,
@@ -837,15 +850,7 @@ const SessionTimeline = memo(function SessionTimeline(props: TimelineProps): Rea
   // that overshoot individual rows. Readers restoring a position keep the
   // full fallback so history prepends and explicit reveals can anchor there.
   let unmeasuredRowStart = Math.max(0, displayNodes.length - DEFAULT_UNMEASURED_ROW_WINDOW)
-  if (
-    !virtualizedReady &&
-    isPinnedToBottom &&
-    revealIndex < 0 &&
-    anchorIndex < 0 &&
-    props.loadingOlderHistory !== true &&
-    unmeasuredRowStart > 0 &&
-    window.innerHeight > 0
-  ) {
+  if (!virtualizedReady && followingTail && (unmeasuredRowStart > 0 || tallTail) && window.innerHeight > 0) {
     const firstAllowedRow = unmeasuredRowStart
     unmeasuredRowStart = displayNodes.length
     let height = 0

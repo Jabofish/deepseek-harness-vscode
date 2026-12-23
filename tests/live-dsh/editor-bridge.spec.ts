@@ -12,10 +12,11 @@ import {
   EditorCompanionError,
   type EditorCompanionValue,
 } from '../../packages/domain/src/editor-companion.js'
-import { LIVE_TIMEOUT_MS, startManagedRuntime, spawnManagedChild } from './harness.js'
+import { LIVE_TIMEOUT_MS, startManagedRuntime, spawnManagedChild, runtimePackageRoot } from './harness.js'
 import { AlphaLoopbackApiClient } from '../../packages/dsh-adapter/src/versions/alpha/transport.js'
 
 const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
+const registryTools = ['0.3.0-rc.5', '0.4.0-alpha.1'].includes(version)
 const enabled = process.env.DSH_LIVE_SMOKE === '1' && process.env.DSH_LIVE_EDITOR_COMPANION === '1'
 describe.skipIf(!enabled)('DSH published editor companion (isolated real runtime)', () => {
   it(
@@ -30,9 +31,7 @@ describe.skipIf(!enabled)('DSH published editor companion (isolated real runtime
         if (runtimeCommand === undefined)
           throw new Error('Select the exact runtime executable for the probe.')
         let launchCommand = runtimeCommand
-        const runtimeRequire = createRequire(
-          path.join(path.dirname(path.dirname(runtimeCommand)), 'package.json'),
-        )
+        const runtimeRequire = createRequire(path.join(runtimePackageRoot(runtimeCommand), 'package.json'))
         const moduleUrl = (name: string): string =>
           JSON.stringify(pathToFileURL(runtimeRequire.resolve(name)).href)
         await writeFile(
@@ -47,10 +46,10 @@ export function apply(ctx) {
     constructor(ctx) { super(ctx, 'editorBridgeProbe') }
     async invoke(request, signal) {
       const agent = ctx.agents.get(request.sessionId) ?? (await ctx.agents.resume({ resumeSessionId: request.sessionId })).agent
-      const catalogue = ctx.tools.schemas(scopeOf(agent))
+      const catalogue = ${registryTools ? 'ctx.tools.getAll(scopeOf(agent))' : 'ctx.tools.schemas(scopeOf(agent))'}
       if (!${JSON.stringify(Object.keys(EDITOR_COMPANION_TOOLS))}.every(name => catalogue.some(tool => tool.name === name))) return { ok: false, reason: 'not-catalogued' }
       // The pinned alpha release changes Registry execution to ordered batches.
-      const result = ${JSON.stringify(['0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.1', '0.2.3-alpha.2'].includes(version))}
+      const result = ${JSON.stringify(registryTools || ['0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.1', '0.2.3-alpha.2'].includes(version))}
         ? (await ctx.tools.execute({ calls: [{type:'tool-call',id:'fixture-editor-call',name:request.name ?? 'vscode_get_editor_state',arguments:JSON.stringify(request.arguments ?? {})}],agent,signal })).results[0].result
         : await ctx.tools.execute({ name: request.name ?? 'vscode_get_editor_state', arguments: request.arguments ?? {}, callId: 'fixture-editor-call', agent, signal })
       return result.isError ? { ok: false, reason: result.error.code } : { ok: true, snapshot: result.value }

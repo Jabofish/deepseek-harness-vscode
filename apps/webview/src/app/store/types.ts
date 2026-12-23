@@ -143,6 +143,8 @@ export type WebviewBackendState =
  * yet and is treated as the side bar, the surface every Webview starts as.
  */
 export interface SurfaceAssignment {
+  /** Only while the assigned editor is waiting for its first session window. */
+  readonly opening?: true
   readonly kind: 'sidebar' | 'editor'
   /** The session an editor tab is bound to; absent for the side bar. */
   readonly sessionId?: string
@@ -275,6 +277,8 @@ export interface AppState extends SessionModelDirectoryState {
   readonly drawer: 'sessions' | 'jobs' | 'subagents' | 'settings' | 'schedules' | undefined
   /** Host-assigned surface identity; undefined until `ui.surface.assigned` arrives. */
   readonly surface?: SurfaceAssignment | undefined
+  /** VS Code panel visibility, independent of Chromium document visibility. */
+  readonly editorVisible?: boolean
   /** Editor-area chat tabs the Host currently holds. */
   readonly editorChats: number
   readonly surfaceError?: { readonly message: string } | undefined

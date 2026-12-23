@@ -23,12 +23,15 @@ type NativeEntry = ReturnType<typeof parseAlpha223ScheduleCreate>
 export class Alpha223ScheduleRepository implements ScheduleRepository {
   public readonly management = 'host' as const
   private readonly client: Alpha223ScheduleClient
-  public constructor(transport: DshTransport) {
-    this.client = new Alpha223ScheduleClient(transport)
+  public constructor(
+    transport: DshTransport,
+    private readonly projectTargets = false,
+  ) {
+    this.client = new Alpha223ScheduleClient(transport, projectTargets)
   }
 
   public async catalog(signal?: AbortSignal): Promise<readonly ScheduleCatalogEntry[]> {
-    return (await this.client.catalog(signal)).map(catalogEntry)
+    return (await this.client.catalog(signal)).map((entry) => catalogEntry(entry, this.projectTargets))
   }
   public async list(sessionId: string, signal?: AbortSignal): Promise<readonly ScheduleRecord[]> {
     if (sessionId.trim() === '') throw invalid()
@@ -68,17 +71,31 @@ export class Alpha223ScheduleRepository implements ScheduleRepository {
   }
   public async create(request: ScheduleCreateRequest, signal?: AbortSignal): Promise<ScheduleCatalogEntry> {
     if (request.workingDirectory.trim() === '') throw invalid()
-    return catalogEntry(
+    if (this.projectTargets && !request.workspaceId?.trim()) throw invalid()
+    const created = catalogEntry(
       await this.client.create(
         {
           title: request.title,
           prompt: request.prompt,
           timing: remoteTiming(request.timing),
-          target: { kind: request.targetMode, create: { cwd: request.workingDirectory } },
+          target: {
+            kind: request.targetMode,
+            create: this.projectTargets
+              ? { workspaceId: request.workspaceId }
+              : { cwd: request.workingDirectory },
+          },
         },
         signal,
       ),
+      this.projectTargets,
     )
+    if (this.projectTargets && created.workspaceId !== request.workspaceId)
+      throw new AppError({
+        code: 'PROTOCOL_ERROR',
+        message: 'Mismatched Schedule workspace.',
+        retryable: false,
+      })
+    return created
   }
   public async update(request: ScheduleUpdateRequest, signal?: AbortSignal): Promise<ScheduleUpdateResult> {
     try {
@@ -136,10 +153,13 @@ export class Alpha223ScheduleRepository implements ScheduleRepository {
   }
 }
 
-function catalogEntry(entry: NativeEntry): ScheduleCatalogEntry {
+function catalogEntry(entry: NativeEntry, projectTargets: boolean): ScheduleCatalogEntry {
   const target = entry.target
   const agentPreset = target.kind === 'session' ? undefined : target.create.agentPreset
-  const directory = target.kind === 'session' ? undefined : target.create.cwd
+  // From 0.4, a cwd-only schedule creates an unbound session even when its path matches.
+  const create = target.kind === 'session' ? undefined : target.create
+  const directory = projectTargets || create?.workspaceId !== undefined ? undefined : create?.cwd
+  const workspaceId = projectTargets && create?.cwd === undefined ? create?.workspaceId : undefined
   return {
     ...rule(entry),
     status: entry.status,
@@ -156,6 +176,7 @@ function catalogEntry(entry: NativeEntry): ScheduleCatalogEntry {
     ...(entry.updatedAt === undefined ? {} : { updatedAt: entry.updatedAt }),
     ...(entry.lastDelivery === undefined ? {} : { lastDelivery: entry.lastDelivery }),
     involvedSessionIds: entry.involvedSessionIds,
+    ...(workspaceId === undefined ? {} : { workspaceId }),
     ...(directory === undefined ? {} : { targetWorkingDirectory: directory }),
   }
 }

@@ -192,6 +192,31 @@ describe('SettingsDrawer', () => {
     vi.unstubAllGlobals()
   })
 
+  it('warns for an unsupported selection and lets the user install it explicitly', async () => {
+    const dshUpdate = parseDshUpdateSnapshot({
+      status: 'ready',
+      latestVersion: '0.3.0-rc.6',
+      availableVersions: ['0.3.0-rc.6', '0.3.0-rc.5'],
+      unsupportedVersions: ['0.3.0-rc.6'],
+      updateAvailable: true,
+      checkedAt: '2026-12-23T00:00:00.000Z',
+    })!
+    expect(parseDshUpdateSnapshot({ ...dshUpdate, unsupportedVersions: [false] })).toBeUndefined()
+    const onInstallDshVersion = vi.fn().mockResolvedValue(dshUpdate)
+    renderDrawer({ dshUpdate, onInstallDshVersion, onCheckDshUpdates: vi.fn().mockResolvedValue(dshUpdate) })
+    const warning = /does not yet support DSH 0\.3\.0-rc\.6/
+    expect(await screen.findByText(warning)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: /: 0\.3\.0-rc\.6$/ }))
+    fireEvent.click(await screen.findByRole('option', { name: '0.3.0-rc.5' }))
+    expect(screen.queryByText(warning)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Download and install' })).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: /: 0\.3\.0-rc\.5$/ }))
+    fireEvent.click(await screen.findByRole('option', { name: '0.3.0-rc.6 (unsupported)' }))
+    expect(onInstallDshVersion).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Install anyway' }))
+    await waitFor(() => expect(onInstallDshVersion).toHaveBeenCalledWith('0.3.0-rc.6'))
+  })
+
   it('allows reinstalling the selected global version when its launcher failed verification', async () => {
     const version = '0.2.2-rc.5'
     const dshUpdate = parseDshUpdateSnapshot({

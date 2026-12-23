@@ -411,6 +411,10 @@ export function SchedulePanel(props: SchedulePanelProps): ReactElement {
     previousSelectedKey.current = selectedKey
   }, [selectedKey])
 
+  const workspaceNames = useMemo(
+    () => new Map(workspaceChoices.map(({ id, name }) => [id, name])),
+    [workspaceChoices],
+  )
   const visibleRecords = useMemo(() => {
     const query = search.trim().toLocaleLowerCase()
     return records.filter((record) => {
@@ -897,6 +901,7 @@ export function SchedulePanel(props: SchedulePanelProps): ReactElement {
   }
 
   const detailView = {
+    workspaceName: selected?.workspaceId ? workspaceNames.get(selected.workspaceId) : undefined,
     runSelected,
     toggleSelected,
     props,
@@ -1114,6 +1119,7 @@ export function SchedulePanel(props: SchedulePanelProps): ReactElement {
             {visibleRecords.map((record) => {
               const key = scheduleKey(record)
               const isSelected = selectedKey === key
+              const workspaceName = record.workspaceId ? workspaceNames.get(record.workspaceId) : undefined
               return (
                 <li key={key}>
                   <button
@@ -1134,6 +1140,11 @@ export function SchedulePanel(props: SchedulePanelProps): ReactElement {
                       >
                         {t(`schedules.status.${record.status}`)}
                       </span>
+                      {workspaceName ? (
+                        <span>
+                          {t('schedules.create.workspace')} · <bdi>{workspaceName}</bdi>
+                        </span>
+                      ) : null}
                       <span>{formatRule(record, t)}</span>
                       {record.status === 'active' ? (
                         <time dateTime={record.scheduledAt}>

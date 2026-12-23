@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppState, AppStore, DshSettingsSnapshot } from './app/store.js'
 import type * as StoreModule from './app/store.js'
 
+import * as bridge from './vscode-api.js'
+
 let currentStore: AppStore
 
 vi.mock('./app/store.js', () => ({
@@ -479,6 +481,36 @@ function presetSelectionState(enabled: boolean, defaultPresetId: string | undefi
 }
 
 describe('App connected rendering', () => {
+  it('posts app.ready before titlebar and focus reports without waiting for startup data', () => {
+    const order: string[] = []
+    const ready = vi.spyOn(bridge, 'hasVsCodeApi').mockReturnValue(true)
+    const api = vi.spyOn(bridge, 'getVsCodeApi').mockReturnValue({
+      postMessage: () => {
+        order.push('layout')
+      },
+      getState: () => undefined,
+      setState: () => undefined,
+    })
+    currentStore = storeFor(connectedState(true))
+    vi.spyOn(currentStore, 'initialize').mockImplementation(() => {
+      order.push('ready')
+      return new Promise<void>(() => undefined)
+    })
+    vi.spyOn(currentStore, 'reportSurfaceFocus').mockImplementation(() => {
+      order.push('focus')
+      return Promise.resolve()
+    })
+    try {
+      const view = render(<App />)
+      expect(order).toEqual(['ready', 'layout', 'focus'])
+      view.unmount()
+      fireEvent.focus(window)
+      expect(order).toHaveLength(3)
+    } finally {
+      ready.mockRestore()
+      api.mockRestore()
+    }
+  })
   it('offers the session picker while a bound editor has no loaded conversation', () => {
     const initial = connectedState(true)
     currentStore = storeFor({
@@ -849,6 +881,22 @@ describe('App connected rendering', () => {
     expect(document.activeElement).toBe(chatTab)
     expect(screen.getByTestId('timeline')).toBeDefined()
     expect(document.getElementById('dsh-conversation-panel-flow')).toBeNull()
+  })
+
+  it('warns when the newest registry release has no matching adapter', () => {
+    currentStore = storeFor({
+      ...connectedState(true),
+      dshUpdate: {
+        status: 'ready',
+        latestVersion: '0.3.0-rc.6',
+        availableVersions: ['0.3.0-rc.6'],
+        unsupportedVersions: ['0.3.0-rc.6'],
+        updateAvailable: true,
+        checkedAt: '2026-12-23T00:00:00.000Z',
+      },
+    })
+    render(<App />)
+    expect(screen.getByText(/does not yet support DSH 0\.3\.0-rc\.6/)).toBeDefined()
   })
 
   it('keeps the sidebar empty-session behaviour unchanged', () => {

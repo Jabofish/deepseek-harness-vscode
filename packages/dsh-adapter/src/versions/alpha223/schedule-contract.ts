@@ -29,7 +29,11 @@ const common = {
   prompt: text,
   scheduledAt: timestamp,
 }
-const safeCreateSpec = z.object({ cwd: text.optional(), agentPreset: identifier.optional() })
+const safeCreateSpec = z.object({
+  cwd: text.optional(),
+  workspaceId: identifier.optional(),
+  agentPreset: identifier.optional(),
+})
 const target = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('session'), sessionId: identifier }),
   z.object({ kind: z.literal('new_once'), sessionId: identifier, create: safeCreateSpec }),
@@ -82,7 +86,9 @@ const timing = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('rrule'), rrule: text }).strict(),
 ])
 // `cwd` is Host-only. Parsing this request never authorises access to that path.
-const createSpec = z.object({ cwd: text.optional(), agentPreset: identifier.optional() }).strict()
+const createSpec = z
+  .object({ cwd: text.optional(), workspaceId: identifier.optional(), agentPreset: identifier.optional() })
+  .strict()
 const targetRequest = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('session'), sessionId: identifier }).strict(),
   z.object({ kind: z.literal('new_once'), create: createSpec.optional() }).strict(),
@@ -173,8 +179,19 @@ export function parseAlpha223ScheduleCatalog(value: unknown): z.infer<typeof cat
 }
 
 /** Validate native request bodies before the Host performs ownership checks. */
-export function parseAlpha223ScheduleCreateRequest(value: unknown): z.infer<typeof createRequest> {
-  return createRequest.parse(value)
+export function parseAlpha223ScheduleCreateRequest(
+  value: unknown,
+  projectTargets = false,
+): z.infer<typeof createRequest> {
+  return createRequest
+    .refine(({ target }) => {
+      if (!target || target.kind === 'session') return true
+      const create = target.create
+      return projectTargets
+        ? create?.cwd === undefined && create?.workspaceId !== undefined
+        : create?.workspaceId === undefined
+    })
+    .parse(value)
 }
 
 export function parseAlpha223ScheduleEditRequest(value: unknown): z.infer<typeof editRequest> {

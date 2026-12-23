@@ -266,6 +266,22 @@ describe('released rc222 Session contracts', () => {
     })
   })
 
+  it('does not enumerate sessions for an empty direct-control catalog', async () => {
+    class EmptyProjection extends ProbeFixtureTransport {
+      public override remoteRequest<TResponse>(method = ''): Promise<TResponse> {
+        this.methods.push(method)
+        return Promise.resolve({
+          ok: true,
+          value: { kind: 'sequenced', asOfSeq: 5, values: { subagentCatalog: [] } },
+        } as TResponse)
+      }
+    }
+    const transport = new EmptyProjection('protocol-error')
+    const repository = new Rc222SubagentRepository(transport, {})
+    expect(await repository.list('root')).toEqual({ entries: [], parentAvailable: true })
+    expect(transport.methods).toEqual(['session/projections'])
+  })
+
   it('projects names, rejects duplicate sibling names atomically, and permits follow-up with a cold parent', async () => {
     let catalog: unknown[] = [rc222NamedChild]
     const requests: { method: string; payload: { args: Record<string, unknown> } }[] = []

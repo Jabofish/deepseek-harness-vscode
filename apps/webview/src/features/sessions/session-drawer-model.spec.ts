@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@dsh-vscode/domain'
 import {
+  filterWorkspaceSessions,
+  indexWorkspaceSessions,
   projectSessionLists,
   readOrderDrag,
+  sortSessions,
+  workspaceSessionsFor,
   type SessionListProjectionInput,
 } from './session-drawer-model.js'
 
@@ -79,5 +83,91 @@ describe('workspace membership projection', () => {
     })
     expect(result.archivedInScope.map(({ id }) => id)).toEqual(['s1', 's2', 's3'])
     expect(result.archived.map(({ id }) => id)).toEqual(['s2'])
+  })
+
+  it('indexes direct and explicit membership once per workspace in source order', () => {
+    const second = { ...workspace, id: 'other', sessionIds: ['s2', 's2', 'child'] }
+    const inputWithMembership: SessionListProjectionInput = {
+      ...input,
+      visibleWorkspaces: [workspace, second],
+      archivedSessions: [
+        session('s2', 'stale'),
+        session('s3', 'w'),
+        { ...session('child', 'other'), origin: 'subagent' },
+        { ...session('hidden-blank', 'other'), blank: true },
+      ],
+    }
+    const index = indexWorkspaceSessions(inputWithMembership)
+    expect(index.get(workspace)?.sessions).toEqual(workspaceSessionsFor(inputWithMembership, workspace))
+    expect(index.get(second)?.sessions).toEqual(workspaceSessionsFor(inputWithMembership, second))
+    expect(index.get(workspace)?.sessions.map(({ id }) => id)).toEqual(['s1', 's2', 's3', 'current-blank'])
+    expect(index.get(second)?.sessions.map(({ id }) => id)).toEqual(['s1', 's2', 'outside'])
+    expect(index.get(workspace)?.archived.map(({ id }) => id)).toEqual(['s2', 's3'])
+    expect(index.get(second)?.archived.map(({ id }) => id)).toEqual(['s2', 'child', 'hidden-blank'])
+    // The selected workspace may be absent from the visible workspace list.
+    const selectedOnly = indexWorkspaceSessions({ ...inputWithMembership, visibleWorkspaces: [second] })
+    expect(selectedOnly.get(workspace)).toEqual(index.get(workspace))
+  })
+
+  it('keeps grouping, title search, sorting, archive scope and content matches consistent', () => {
+    const second = { ...workspace, id: 'other', sessionIds: ['s2', 's2', 'child'] }
+    const archivedSessions = [session('s2', 'stale'), session('s3', 'w'), session('outside', 'other')]
+    for (const query of ['', 's', 'missing'])
+      for (const sorting of ['manual', 'updated'] as const)
+        for (const workspaceDisplay of ['current', 'grouped'] as const)
+          for (const archiveFilter of ['hide', 'all', 'archived'] as const) {
+            const variant: SessionListProjectionInput = {
+              ...input,
+              visibleWorkspaces: [workspace, second],
+              archivedSessions,
+              contentMatches: [
+                session('s2'),
+                session('external'),
+                { ...session('child'), origin: 'subagent' },
+              ],
+              query,
+              sorting,
+              workspaceDisplay,
+              archiveFilter,
+            }
+            const index = indexWorkspaceSessions(variant)
+            const result = projectSessionLists(variant, index)
+            const current =
+              archiveFilter !== 'archived' && workspaceDisplay === 'current'
+                ? filterWorkspaceSessions(variant, workspace)
+                : []
+            const grouped =
+              archiveFilter !== 'archived' && workspaceDisplay === 'grouped'
+                ? [workspace, second].map((item) => ({
+                    workspace: item,
+                    sessions: filterWorkspaceSessions(variant, item),
+                  }))
+                : []
+            const visible = new Set(
+              [...current, ...grouped.flatMap((group) => group.sessions)].map(({ id }) => id),
+            )
+            const matches =
+              archiveFilter === 'archived'
+                ? []
+                : sortSessions(
+                    variant.contentMatches.filter(
+                      (item) => !visible.has(item.id) && item.origin !== 'subagent' && !item.blank,
+                    ),
+                    sorting,
+                  )
+            const archived =
+              workspaceDisplay === 'current' && archiveFilter !== 'hide'
+                ? archivedSessions.filter(
+                    (item) => item.workspaceId === workspace.id || workspace.sessionIds.includes(item.id),
+                  )
+                : archivedSessions
+            expect(result.current).toEqual(current)
+            expect(result.grouped).toEqual(grouped)
+            expect(result.contentMatches).toEqual(matches)
+            expect(result.archivedInScope).toEqual(archived)
+            expect(result.archived).toEqual(
+              archived.filter((item) => query === '' || item.title.toLowerCase().includes(query)),
+            )
+          }
   })
 })

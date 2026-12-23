@@ -6,10 +6,26 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 ## Unreleased
 
-- Added exact DSH `0.3.0-rc.3` and `0.3.0-rc.4` support. Guided installation now defaults to `0.3.0-rc.4`.
-- 新增 DSH `0.3.0-rc.3` 和 `0.3.0-rc.4` 精确适配，引导安装默认使用 `0.3.0-rc.4`。
-- Opening a long session reads its history once and starts or re-baselines the live follow stream only after the transcript is installed, so a follow replay no longer triggers repeated workspace and history reads before the conversation appears.
-- 打开长会话时只读取一次历史，并在转录安装后才启动或重建实时 follow 流，避免 follow 回放触发重复的工作区与历史读取而拖慢对话显示。
+- Support session history and project schedules on DSH `0.4.0-alpha.1`. Reflect external changes to multi-directory workspaces and show workspace names in the schedule list and details. Guided installation still defaults to `0.3.0-rc.5`.
+- 适配 DSH `0.4.0-alpha.1` 的会话历史和项目定时任务。同步外部对多目录工作区的变更，在定时任务列表和详情中显示工作区名称。引导安装仍默认使用 `0.3.0-rc.5`。
+
+## 0.5.2
+
+### Changes
+
+- Added exact support for DSH `0.3.0-rc.3`, `0.3.0-rc.4` and `0.3.0-rc.5`. Guided installation now defaults to `0.3.0-rc.5` and requires Node `^24.22.3 || >=26.13.1`.
+- Update notifications and Settings mark versions this extension does not yet support. You can choose a supported version or select **Install anyway**.
+- Session switching avoids repeated history reads. The session tree shows subagent and job activity, checks workspace ownership, and discards stale directory responses after reconnecting.
+- Local DSH connections use direct loopback requests. Managed login now has a single 30-second timeout.
+- The model picker opens directly to a searchable list. Replayed one-shot PowerShell commands can omit their description, and commands moved to the background no longer show a premature exit status.
+
+### 更新内容
+
+- 新增 DSH `0.3.0-rc.3`、`0.3.0-rc.4` 和 `0.3.0-rc.5` 精确适配。引导安装默认使用 `0.3.0-rc.5`，要求 Node `^24.22.3 || >=26.13.1`。
+- 更新通知和设置页会标明当前扩展暂不支持的版本。你可以改选受支持的版本，或选择**仍然安装**。
+- 切换会话时减少重复读取历史。会话树显示子代理和后台任务的活动状态，校验工作区归属，并在重连后丢弃过期的目录响应。
+- 本地 DSH 请求直连回环地址，托管登录统一使用 30 秒超时。
+- 模型选择器直接打开可搜索的模型列表。回放单次 PowerShell 命令时允许缺少描述，转入后台的命令不再提前显示退出状态。
 
 ## 0.5.1
 

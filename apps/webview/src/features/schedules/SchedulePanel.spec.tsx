@@ -433,6 +433,25 @@ describe('native Schedule management', () => {
     items,
   })
 
+  it('shows only a matched workspace name in task rows and details', async () => {
+    mountPanel({
+      resolve: (request) =>
+        request.type === 'schedule.catalog'
+          ? catalog([
+              nativeTask,
+              { ...nativeTask, id: 'unmatched', title: 'Other review', workspaceId: 'unknown-private-id' },
+            ])
+          : undefined,
+    })
+    const row = await screen.findByRole('button', { name: /Native review/u })
+    expect(within(row).getByText('Fixture project')).toBeTruthy()
+    fireEvent.click(row)
+    expect(screen.getAllByText('Fixture project')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: /Other review/u }))
+    expect(screen.getAllByText('Fixture project')).toHaveLength(1)
+    expect(document.body.textContent).not.toContain('unknown-private-id')
+  })
+
   it('opens a delivered target only after a receipt and local session availability establish navigation', async () => {
     let delivered = false
     const open = vi.fn()

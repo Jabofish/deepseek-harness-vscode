@@ -7,7 +7,7 @@ import {
   summarizeBillingEntries,
   type BillingEstimate,
 } from '@dsh-vscode/domain'
-import type { FeatureRequest } from '@dsh-vscode/webview-protocol'
+import type { FeatureRequest, FeatureHostEvent } from '@dsh-vscode/webview-protocol'
 import { I18nProvider, useI18n } from '../../i18n.js'
 import { BillingCost } from './BillingCost.js'
 import type { BillingClient } from './billing-client.js'
@@ -111,6 +111,44 @@ it('switches totals and charge rates with the UI language and ignores delayed re
   expect(screen.getByText('参考汇率：1 USD = 7 CNY（ECB，2026-10-23）')).toBeDefined()
   expect(calls.some((call) => call.type === 'billing.estimate' && call.payload.currency === 'CNY')).toBe(true)
   expect(estimate.totals).toEqual([{ currency: 'USD', amount: '1' }])
+})
+
+it('defers hidden estimates and honors price changes before reveal', async () => {
+  vi.useFakeTimers()
+  let reads = 0
+  const request: BillingClient = <T,>(): Promise<T> => {
+    reads++
+    return Promise.resolve({ kind: 'billing.estimate', estimate } as T)
+  }
+  let listener: ((event: FeatureHostEvent) => void) | undefined
+  const subscribe = (cb: (event: FeatureHostEvent) => void): (() => void) => {
+    listener = cb
+    return () => {
+      listener = undefined
+    }
+  }
+  const panel = (paused: boolean): React.ReactElement => (
+    <I18nProvider>
+      <BillingCost request={request} subscribe={subscribe} sessionId="s" usageKey="one" paused={paused} />
+    </I18nProvider>
+  )
+  const view = render(panel(true))
+  await act(() => vi.advanceTimersByTimeAsync(400))
+  expect(reads).toBe(0)
+  view.rerender(panel(false))
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(reads).toBe(1)
+  view.rerender(panel(true))
+  listener?.({
+    type: 'feature.event',
+    name: 'billing.settings.changed',
+    identity: { backendInstanceId: 'backend', connectionGeneration: 1, stream: 'host', localSeq: 1 },
+  })
+  await act(() => vi.advanceTimersByTimeAsync(400))
+  expect(reads).toBe(1)
+  view.rerender(panel(false))
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(reads).toBe(2)
 })
 
 it('uses the default 6.8 rate when a live quote is unavailable', async () => {

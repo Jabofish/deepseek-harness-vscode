@@ -46,7 +46,7 @@ interface ReadyEndpoint {
 // Cold plugin/profile loading on Windows can exceed 30 seconds. Endpoint
 // login remains a separate short step; cancellation still aborts either wait.
 const startupReadinessTimeoutMs = 60_000
-const startupStepTimeoutMs = 15_000
+const endpointInitializationTimeoutMs = 30_000
 
 export class DshProcessSupervisor implements ProcessSupervisor {
   private active: ManagedProcessHandle | undefined
@@ -234,7 +234,7 @@ export class DshProcessSupervisor implements ProcessSupervisor {
           this.dependencies.onReadyEndpoint?.(readyEndpoint.endpoint, readyEndpoint.launchUrl, signal),
         ),
         startupController,
-        startupStepTimeoutMs,
+        endpointInitializationTimeoutMs,
       )
       throwIfCancelled(signal)
       this.throwIfDisposing()

@@ -1,3 +1,5 @@
+import type { BackendEndpoint } from '@dsh-vscode/domain'
+import type { AlphaLoopbackApiClientOptions } from '../alpha/transport.js'
 import type { VersionAdapterIdentity } from '../../adapter-base.js'
 import { Rc301VersionAdapter } from '../rc301/adapter.js'
 
@@ -16,5 +18,14 @@ export class Rc302VersionAdapter extends Rc301VersionAdapter {
     protocolVersion: 'rc302',
     compatibilityPriority: 490,
     fallback: false,
+  }
+
+  protected override createTransportOptions(endpoint: BackendEndpoint): AlphaLoopbackApiClientOptions {
+    // These Session Controllers accept an exclusive beforeSeq without a
+    // preceding follow and expose sequenced projections for model selection.
+    return {
+      ...super.createTransportOptions(endpoint),
+      sessionPassiveReads: ['rc302', 'rc303', 'rc304', 'rc305'].includes(this.identity.protocolVersion),
+    }
   }
 }

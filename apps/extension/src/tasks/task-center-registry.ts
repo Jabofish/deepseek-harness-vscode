@@ -203,12 +203,23 @@ export class TaskCenterRegistry implements TaskRepository {
     const sessionId = query.sessionId ?? this.currentSessionId
     if (sessionId === undefined) throw unavailable('the current session')
 
-    const [session, jobs, goals, subagents] = await Promise.all([
-      backend.sessions.get(sessionId, signal),
+    const observed = backend.sessions.observedSummary?.(sessionId)
+    const [loaded, jobs, goals, subagents] = await Promise.all([
+      observed === undefined ? backend.sessions.get(sessionId, signal) : undefined,
       backend.jobs.list(sessionId, signal),
       backend.goals.list(sessionId, signal),
       backend.subagents.list(sessionId, signal),
     ])
+    throwIfAborted(signal)
+    if (!this.isCurrentAttachment(backend, attachmentGeneration))
+      throw unavailable('the current DSH connection')
+
+    // A live status/title update can replace the cached row while lists load.
+    // Only hydrate history if the row was missing or has since been evicted.
+    const session =
+      backend.sessions.observedSummary?.(sessionId) ??
+      loaded ??
+      (await backend.sessions.get(sessionId, signal))
     throwIfAborted(signal)
     if (!this.isCurrentAttachment(backend, attachmentGeneration))
       throw unavailable('the current DSH connection')

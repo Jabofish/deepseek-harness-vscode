@@ -67,6 +67,7 @@ export type FeatureActionMethods = Pick<
 
 export interface FeatureActions {
   readonly methods: FeatureActionMethods
+  readonly setEditorVisible: (visible: boolean) => void
   /** Answer one folder/session-scoped feature event; false when it is not this group's traffic. */
   readonly applyFeatureEvent: (message: FeatureHostEvent) => boolean
   /** Re-read every session-scoped surface after a session or subagent becomes visible. */
@@ -148,10 +149,13 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
         })
         .catch(() => undefined)
   }
+  let editorVisible = true
+  let deferredChanges: string | undefined
   const refreshChangesState = async (
     sessionId: string | undefined = readState().activeSessionId,
   ): Promise<void> => {
     if (typeof client.featureRequest !== 'function' || sessionId === undefined) return
+    if (sessionId === deferredChanges) deferredChanges = undefined
     const workspaceFolderId = sessionWorkspaceFolderId(sessionId)
     if (workspaceFolderId === undefined) {
       setState((current) =>
@@ -900,11 +904,11 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
       return true
     }
     if (message.name === 'changes.invalidated' && message.sessionId === readState().activeSessionId) {
-      void refreshChangesState(message.sessionId)
+      scheduleChanges(message.sessionId)
       return true
     }
     if (message.name === 'changes.updated' && message.change.sessionId === readState().activeSessionId) {
-      void refreshChangesState(message.change.sessionId)
+      scheduleChanges(message.change.sessionId)
       return true
     }
     if (
@@ -929,8 +933,14 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
     return false
   }
 
+  // A Changes scan may walk the entire history. Retain only the latest
+  // automatic request while a panel is hidden. Explicit reads stay immediate.
+  const scheduleChanges = (sessionId: string): void => {
+    if (editorVisible) void refreshChangesState(sessionId)
+    else deferredChanges = sessionId
+  }
   const refreshSessionScopedStates = (sessionId: string): void => {
-    void refreshChangesState(sessionId)
+    scheduleChanges(sessionId)
     void refreshTasksState(sessionId)
     void refreshCheckpointsState(sessionId)
     void refreshPromptTemplatesState(sessionId)
@@ -940,10 +950,18 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
     methods,
     applyFeatureEvent,
     refreshSessionScopedStates,
+    setEditorVisible: (visible) => {
+      editorVisible = visible
+      if (!visible) return
+      const pending = deferredChanges
+      deferredChanges = undefined
+      if (pending !== undefined && pending === readState().activeSessionId) void refreshChangesState(pending)
+    },
     refreshEditorContextForOpen: (workspaceFolderId) => {
       void refreshEditorContextState(workspaceFolderId)
     },
     retireForSessionSwitch: () => {
+      deferredChanges = undefined
       editorContextRefreshGeneration += 1
       retireChangesRefresh()
       tasksRefreshGeneration += 1

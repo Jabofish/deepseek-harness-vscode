@@ -48,6 +48,25 @@ export type SettingsActionMethods = Pick<
 
 export function createSettingsActions(host: SettingsActionHost): SettingsActionMethods {
   const { client, setState, applyBusyEnter } = host
+  // A late write must retire only reads from its own connection.
+  type SettingsScope = { epoch: AppState['connectionEpoch']; generation: number; writes: number }
+  let pending: SettingsScope | undefined
+  const currentSettings = (): SettingsScope => {
+    const epoch = host.getState().connectionEpoch
+    if (pending === undefined || pending.epoch !== epoch) pending = { epoch, generation: 0, writes: 0 }
+    return pending
+  }
+  const writeSettings = async (write: () => Promise<unknown>): Promise<void> => {
+    const scope = currentSettings()
+    scope.generation += 1
+    scope.writes += 1
+    try {
+      await write()
+    } finally {
+      scope.writes -= 1
+      scope.generation += 1
+    }
+  }
   return {
     readSettings: async () => {
       return parseExtensionSettings(
@@ -55,10 +74,22 @@ export function createSettingsActions(host: SettingsActionHost): SettingsActionM
       )
     },
     readDshSettings: async () => {
+      const scope = currentSettings()
+      const generation = ++scope.generation
+      const duringWrite = scope.writes !== 0
       const snapshot = parseDshSettingsSnapshot(
         await client.request<unknown>({ type: 'settings.read', requestId: requestId() }),
       )
-      if (snapshot !== undefined) applyBusyEnter(snapshot.values)
+      const current = host.getState()
+      if (
+        snapshot !== undefined &&
+        !duringWrite &&
+        scope.writes === 0 &&
+        generation === scope.generation &&
+        current.backend.kind === 'connected' &&
+        current.connectionEpoch === scope.epoch
+      )
+        applyBusyEnter(snapshot.values)
       return snapshot
     },
     openDshSettingsDocument: async () => {
@@ -79,11 +110,13 @@ export function createSettingsActions(host: SettingsActionHost): SettingsActionM
     },
     updateDshSetting: async (path, value, expectedRevision) => {
       const connectionEpoch = host.getState().connectionEpoch
-      await client.request<unknown>({
-        type: 'settings.update',
-        requestId: requestId(),
-        payload: { path, value, expectedRevision },
-      })
+      await writeSettings(() =>
+        client.request<unknown>({
+          type: 'settings.update',
+          requestId: requestId(),
+          payload: { path, value, expectedRevision },
+        }),
+      )
       // DSH resolves the catalog default as `permission.defaultPreset ?? inferred`
       // but publishes no catalog change for it, so the accepted write is the
       // new-session default from here on.
@@ -99,26 +132,30 @@ export function createSettingsActions(host: SettingsActionHost): SettingsActionM
         )
     },
     unsetDshSetting: async (path, expectedRevision) => {
-      await client.request<unknown>({
-        type: 'settings.unset',
-        requestId: requestId(),
-        payload: { path, expectedRevision },
-      })
+      await writeSettings(() =>
+        client.request<unknown>({
+          type: 'settings.unset',
+          requestId: requestId(),
+          payload: { path, expectedRevision },
+        }),
+      )
     },
     mutateDshSettings: async (namespace, operations, expectedRevision) => {
-      await client.request<unknown>({
-        type: 'settings.mutate',
-        requestId: requestId(),
-        payload: {
-          namespace,
-          operations: operations.map((operation) =>
-            operation.op === 'set'
-              ? { op: 'set', path: [...operation.path], value: operation.value }
-              : { op: 'unset', path: [...operation.path] },
-          ),
-          expectedRevision,
-        },
-      })
+      await writeSettings(() =>
+        client.request<unknown>({
+          type: 'settings.mutate',
+          requestId: requestId(),
+          payload: {
+            namespace,
+            operations: operations.map((operation) =>
+              operation.op === 'set'
+                ? { op: 'set', path: [...operation.path], value: operation.value }
+                : { op: 'unset', path: [...operation.path] },
+            ),
+            expectedRevision,
+          },
+        }),
+      )
     },
     createCustomProvider: async (draft) => {
       const result = parseCustomProviderCreateResult(

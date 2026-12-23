@@ -10,6 +10,8 @@ import {
   createImportMetaUrlPlugin,
 } from '../../esbuild-import-meta-url.mjs'
 
+// The first real bundle also starts the esbuild service on a cold worker.
+const bundleOptions = { timeout: 15_000 }
 const temporaryDirectories: string[] = []
 
 function temporaryDirectory(): string {
@@ -54,7 +56,7 @@ afterEach(() => {
 })
 
 describe('esbuild import.meta.url handling', () => {
-  it('inlines the manifest version an upstream module would have read', async () => {
+  it('inlines the manifest version an upstream module would have read', bundleOptions, async () => {
     const entryPoint = upstreamModule(
       [
         `import { createRequire } from 'node:module'`,
@@ -70,7 +72,7 @@ describe('esbuild import.meta.url handling', () => {
     expect(artifact).not.toContain('import_meta.url')
   })
 
-  it('refuses an upstream shape it cannot translate', async () => {
+  it('refuses an upstream shape it cannot translate', bundleOptions, async () => {
     const entryPoint = upstreamModule(
       [
         `import { createRequire } from 'node:module'`,
@@ -82,7 +84,7 @@ describe('esbuild import.meta.url handling', () => {
     await expect(bundle(entryPoint)).rejects.toThrow(/teach this plugin the new shape/u)
   })
 
-  it('refuses a manifest that declares no version', async () => {
+  it('refuses a manifest that declares no version', bundleOptions, async () => {
     const entryPoint = upstreamModule(
       `import { createRequire } from 'node:module'\nexport const identity = createRequire(import.meta.url)("../package.json")\n`,
       { name: '@deepseek-ai/probe-package' },
@@ -91,7 +93,7 @@ describe('esbuild import.meta.url handling', () => {
     await expect(bundle(entryPoint)).rejects.toThrow(/declares no version/u)
   })
 
-  it('fails the build when a bundled module keeps reading import.meta', async () => {
+  it('fails the build when a bundled module keeps reading import.meta', bundleOptions, async () => {
     const entryPoint = plainModule({
       'plain.js': [
         `import { createRequire } from 'node:module'`,

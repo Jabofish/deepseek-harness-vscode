@@ -1168,6 +1168,8 @@ export class AlphaLoopbackApiClient implements DshTransport {
         yield { type: 'host/archived-sessions-changed', sessionIds: value.archivedSessionIds }
         if (pinnedWorkspace)
           yield { type: 'host/pinned-sessions-changed', sessionIds: value.pinnedSessionIds }
+      } else if (frame?.type === 'environment' || frame?.type === 'environmentRemoved') {
+        if (this.options.projectWorkspaceFrame !== undefined) yield { type: 'host/workspace-changed' }
       } else if (frame?.type === 'upsert') {
         if (!isPlainRecord(frame.workspace)) throw malformedResponse('workspace/follow upsert')
         yield { type: 'host/workspace-changed', workspace: frame.workspace }
@@ -1196,7 +1198,11 @@ export class AlphaLoopbackApiClient implements DshTransport {
   ): AsyncGenerator<unknown> {
     if (this.isClosed) return
     const requestSignal = combineSignals(signal, this.closed.signal)
-    for await (const item of this.remoteMux.open(endpoint, args, requestSignal)) yield item
+    for await (const item of this.remoteMux.open(endpoint, args, requestSignal)) {
+      yield endpoint === 'workspace/follow' && this.options.projectWorkspaceFrame !== undefined
+        ? this.options.projectWorkspaceFrame(item)
+        : item
+    }
   }
 
   private withRetry<T>(method: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {

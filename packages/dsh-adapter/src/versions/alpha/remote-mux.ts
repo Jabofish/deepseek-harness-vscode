@@ -80,12 +80,16 @@ export interface AlphaLoopbackApiClientOptions {
   readonly normalizeControlFrame?: (value: unknown) => readonly unknown[] | undefined
   /** Workspace follow profile; alpha171 adds a registry-global pinned-session set. */
   readonly workspaceWireVersion?: AlphaWorkspaceWireVersion
+  /** Check and reduce environment-aware workspace frames before any consumer reads them. */
+  readonly projectWorkspaceFrame?: (frame: unknown) => unknown
   /** Preset roster profile; alpha171's registry has no user-root authoring fields. */
   readonly presetWireVersion?: AlphaPresetWireVersion
   /** Alpha.2, rc.1, and rc.2 add the Session Controller turnWindow request field. */
   readonly sessionHistoryTurnWindow?: boolean
   /** Exact profile supports passive pages with an omitted throughSeq and sequenced projections. */
   readonly sessionPassiveReads?: boolean
+  /** Newer controllers removed the deprecated page alias. */
+  readonly sessionHistoryRemote?: 'session/events'
   /** Exact newer hosts make follow passive unless activation is requested. */
   readonly activateSessionFollow?: boolean
   /**

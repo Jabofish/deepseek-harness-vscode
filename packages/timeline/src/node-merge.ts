@@ -30,6 +30,7 @@ export function mergeTool(
     name: merged.name,
     rawArguments: merged.inputSummary,
     output: merged.outputSummary,
+    recordedCwd: merged.metadata.recordedCwd === true,
     failed: merged.status === 'failed' || merged.error !== undefined,
     settled: merged.status === 'completed' || merged.status === 'failed' || merged.status === 'cancelled',
   })

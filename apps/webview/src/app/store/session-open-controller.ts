@@ -45,13 +45,14 @@ export interface SessionOpenHost {
   readonly jobActions: ReturnType<typeof createJobActions>
   readonly feedbackCache: ReturnType<typeof createFeedbackCache>
   readonly commandDirectory: CommandDirectoryCache
-  readonly requestSessionOpen: (sessionId: string, version: number) => Promise<unknown>
+  readonly requestSessionOpen: (sessionId: string, version: number, recovery: boolean) => Promise<unknown>
   readonly resolveSubagentOpen: (
     sessionId: string,
     knownParentSessionId?: string,
   ) => Promise<SubagentOpenResolution>
   readonly loadCommandDirectory: CommandDirectoryCache['load']
   readonly loadSubagentCatalog: (sessionId: string) => Promise<SubagentCatalog | undefined>
+  readonly loadCurrentSubagentCatalog: (sessionId: string) => Promise<SubagentCatalog | undefined>
   readonly sessionWorkspaceFolderId: (sessionId: string) => string | undefined
   readonly persistWebviewState: (overrides: { readonly activeSessionId?: string }) => void
   readonly nextOpenIntent: () => number
@@ -85,7 +86,7 @@ interface SessionAdvisoryReads {
 export function createSessionOpenController(host: SessionOpenHost): {
   readonly open: (
     requestedSessionId: string,
-    options?: { readonly startup?: boolean; readonly parentSessionId?: string },
+    options?: { readonly startup?: boolean; readonly parentSessionId?: string; readonly recovery?: boolean },
   ) => Promise<void>
   readonly openSubagent: (entry: SubagentView, parentAvailable: boolean) => Promise<void>
 } {
@@ -104,6 +105,7 @@ export function createSessionOpenController(host: SessionOpenHost): {
     resolveSubagentOpen,
     loadCommandDirectory,
     loadSubagentCatalog,
+    loadCurrentSubagentCatalog,
     sessionWorkspaceFolderId,
     persistWebviewState,
   } = host
@@ -160,7 +162,7 @@ export function createSessionOpenController(host: SessionOpenHost): {
       isJobView,
     ),
     feedback: requestFeedbackSnapshot(sessionId),
-    subagents: loadSubagentCatalog(sessionId),
+    subagents: loadCurrentSubagentCatalog(sessionId),
   })
   const hydrateAdvisoryData = (pending: PendingSessionOpen, reads: SessionAdvisoryReads): void => {
     const { sessionId, version } = pending
@@ -249,7 +251,11 @@ export function createSessionOpenController(host: SessionOpenHost): {
   }
   const open = async (
     requestedSessionId: string,
-    options: { readonly startup?: boolean; readonly parentSessionId?: string } = {},
+    options: {
+      readonly startup?: boolean
+      readonly parentSessionId?: string
+      readonly recovery?: boolean
+    } = {},
   ): Promise<void> => {
     const openStartedAt = timingNow()
     let sessionId = requestedSessionId
@@ -290,7 +296,7 @@ export function createSessionOpenController(host: SessionOpenHost): {
       const jobRevisionBeforeOpen = host.getJobActivityRevision?.(sessionId) ?? 0
       let result: unknown
       try {
-        result = await requestSessionOpen(sessionId, version)
+        result = await requestSessionOpen(sessionId, version, options.recovery === true)
       } catch (reason) {
         // A newer open() owns the panel; a stale failure is irrelevant noise.
         if (version !== host.getOpenVersion()) return

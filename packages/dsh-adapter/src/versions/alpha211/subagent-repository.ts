@@ -24,6 +24,12 @@ export class Alpha211SubagentRepository extends Rc6SubagentRepository {
       this.catalogOptions.externalCatalog === true,
       this.catalogOptions.namedCatalog === true,
     )
+    // Direct child controls never consult parent availability. With no
+    // children there is also no running state to join from session.list.
+    if (this.catalogOptions.directChildControls === true && catalog.length === 0) {
+      signal?.throwIfAborted()
+      return { entries: [], parentAvailable: true }
+    }
     const list = recordOrUndefined(await callRpc<unknown>(this.remoteTransport, 'session.list', {}, signal))
     if (!Array.isArray(list?.items)) throw malformed()
     const sessions = new Map(

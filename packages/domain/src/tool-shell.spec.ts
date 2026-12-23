@@ -79,6 +79,12 @@ describe('settledToolPresentation', () => {
     // A persistent shell reports resets and partial output instead of one exit status.
     expect(settled({ rawArguments: JSON.stringify({ command: 'pwd' }) })).toBeUndefined()
     expect(settled({ name: 'pwsh', rawArguments: JSON.stringify({ command: 'pwd' }) })).toBeUndefined()
+    expect(
+      settled({ name: 'pwsh', rawArguments: JSON.stringify({ command: 'pwd' }), recordedCwd: true }),
+    ).toMatchObject({ card: 'terminal', exitCode: 0 })
+    expect(
+      settled({ output: 'partial\n[still running after 500ms; moved to background job job-1]' }),
+    ).toBeUndefined()
     // An errored result may be a failure message rather than rendered output.
     expect(settled({ failed: true })).toBeUndefined()
     // A retained preview's footer can hide the exit marker.

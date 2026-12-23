@@ -418,7 +418,14 @@ export function createFeatureRequestHandler(deps: FeatureRequestHandlerDependenc
         ensureTrust()
         try {
           created = await schedules.create(
-            { title, prompt, timing, targetMode, workingDirectory: workspace.path },
+            {
+              title,
+              prompt,
+              timing,
+              targetMode,
+              workspaceId: workspace.id,
+              workingDirectory: workspace.path,
+            },
             signal,
           )
         } catch (error) {
@@ -432,7 +439,7 @@ export function createFeatureRequestHandler(deps: FeatureRequestHandlerDependenc
         }
         ensureConnection()
         const item = scopedSchedule(created, workspaces)
-        if (item === undefined)
+        if (item === undefined || item.workspaceId !== workspace.id)
           throw new AppError({
             code: 'PROTOCOL_ERROR',
             message: 'The created Schedule target did not match its workspace.',

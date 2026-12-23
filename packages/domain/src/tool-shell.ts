@@ -12,6 +12,7 @@ export interface SettledToolFacts {
   /** The settled result text this row recorded. */
   readonly output: string | undefined
   readonly failed: boolean
+  readonly recordedCwd?: boolean
   readonly settled: boolean
 }
 
@@ -56,13 +57,18 @@ export function settledToolPresentation(
   // errored result may be a failure message rather than rendered output, so
   // parsing it would invent a status; and a retained preview's footer can hide
   // the marker entirely.
-  const persistent = call.kind === 'shell' && call.persistent
+  const persistent = call.kind === 'shell' && call.persistent && !tool.recordedCwd
   if (call.background || tool.failed || persistent || hasSpillNotice(output)) return undefined
   if (call.kind === 'terminal-send') return { phase: 'result', card: 'terminal', output }
   // A shell result with no text is not a rendered result: the renderer states
   // `(no output)` rather than nothing, so there is no marker to read and
   // claiming a clean exit would invent the status.
-  if (output === '') return undefined
+  // A foreground timeout can leave only partial output. It proves no exit status.
+  if (
+    output === '' ||
+    /(?:^|\n)\[still running after [^;\n]+ms; moved to background job [^\]\n]+\]$/u.test(output)
+  )
+    return undefined
   const status = parseShellExitStatus(output)
   // The native client also accepts a null code. Keep that marker in the
   // generic result rather than promoting an unknown exit to a clean one.
@@ -176,7 +182,7 @@ function shellCall(name: string, args: Record<string, unknown>): ShellCall | und
   if (workdir !== undefined && typeof workdir !== 'string') return undefined
   if (background !== undefined && typeof background !== 'boolean') return undefined
   if (!validEscalationFields(args)) return undefined
-  if (description === undefined) return { kind: 'shell', persistent: true, background: false }
+  if (description === undefined) return { kind: 'shell', persistent: true, background: background === true }
   if (typeof description !== 'string' || description.trim() === '') return undefined
   return { kind: 'shell', persistent: false, background: background === true }
 }

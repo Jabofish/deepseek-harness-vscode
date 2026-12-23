@@ -2,13 +2,20 @@ import { describe, expect, it, vi } from 'vitest'
 import type { BackendEvent } from '@dsh-vscode/domain'
 import { Rc303VersionAdapter } from '../src/versions/rc303/adapter.js'
 import { Rc304VersionAdapter } from '../src/versions/rc304/adapter.js'
+import { Rc305VersionAdapter } from '../src/versions/rc305/adapter.js'
+import { Alpha401VersionAdapter } from '../src/versions/alpha401/adapter.js'
 import { Rc302VersionAdapter } from '../src/versions/rc302/adapter.js'
 import {
   alpha301BlockingApprovalRememberFrame,
   alpha301RewindSnapshot,
   alpha301SessionList,
 } from './fixtures/alpha301-contract.js'
-import { blockingTimeout, rc302PresetList } from './fixtures/rc302-contract.js'
+import {
+  blockingTimeout,
+  rc302PresetList,
+  rc302PassivePage,
+  rc302PassiveProjection,
+} from './fixtures/rc302-contract.js'
 import {
   bodyText,
   candidate,
@@ -35,7 +42,10 @@ class Rc302TestSocket extends FakeWebSocket {
         this.message({
           type: 'item',
           streamId: frame.streamId,
-          value: { type: 'baseline', value: { items: [], archivedSessionIds: [], pinnedSessionIds: [] } },
+          value: {
+            type: 'baseline',
+            value: { items: [], environments: [], archivedSessionIds: [], pinnedSessionIds: [] },
+          },
         }),
       )
     }
@@ -88,7 +98,115 @@ describe.each([
   [Rc302VersionAdapter, '0.3.0-rc.2', 'rc302'],
   [Rc303VersionAdapter, '0.3.0-rc.3', 'rc303'],
   [Rc304VersionAdapter, '0.3.0-rc.4', 'rc304'],
+  [Rc305VersionAdapter, '0.3.0-rc.5', 'rc305'],
+  [Alpha401VersionAdapter, '0.4.0-alpha.1', 'alpha401'],
 ] as const)('%s exact contract', (Adapter, version, protocol) => {
+  const historyRemote = protocol === 'alpha401' ? 'session/events' : 'session/page'
+  it('reads change rows, older pages and saved selections without a follow snapshot', async () => {
+    const calls: unknown[] = []
+    const adapter = new Adapter(
+      transportOptions((_input, init) => {
+        const body = JSON.parse(bodyText(init)) as {
+          method: string
+          payload: { args: { request?: unknown } }
+        }
+        calls.push([body.method, body.payload.args.request])
+        switch (body.method) {
+          case historyRemote:
+            return Promise.resolve(wrappedResponse(init, rc302PassivePage))
+          case 'session/projections':
+            return Promise.resolve(wrappedResponse(init, rc302PassiveProjection))
+          case 'models/catalog':
+            return Promise.resolve(
+              wrappedResponse(init, {
+                default: { provider: 'fixture', model: 'first' },
+                routableProviders: ['fixture'],
+                groups: [],
+                failures: [],
+              }),
+            )
+          default:
+            throw new Error('unexpected request')
+        }
+      }),
+    )
+    const transport = adapter.createTransport(endpoint)
+    const sessionId = 'fixture'
+    const address = { kind: 'session', sessionId }
+    try {
+      for (const params of [{ rowsOnly: true }, { beforeSeq: 7 }]) {
+        await expect(
+          transport.request('session.history', { sessionId, maxMessages: 50, ...params }),
+        ).resolves.toMatchObject({ result: { ok: true, value: { events: [], hasMore: false } } })
+      }
+      await expect(transport.request('session.models', { sessionId })).resolves.toMatchObject({
+        result: { ok: true, value: { current: { provider: 'fixture', model: 'second' } } },
+      })
+      expect(calls).toEqual([
+        [historyRemote, { address, maxMessages: 50 }],
+        [historyRemote, { address, maxMessages: 50, beforeSeq: 7 }],
+        ['models/catalog', undefined],
+        ['session/projections', { sessionId }],
+      ])
+    } finally {
+      await transport.close()
+    }
+  })
+
+  it('pages the child log at its follow cursor using the version-specific endpoint', async () => {
+    const calls: unknown[] = []
+    const transport = new Adapter({
+      ...transportOptions((_input, init) => {
+        const body = JSON.parse(bodyText(init)) as { method: string; payload: { args: { request: unknown } } }
+        calls.push([body.method, body.payload.args.request])
+        return Promise.resolve(
+          wrappedResponse(init, { ...rc302PassivePage, cursor: alpha301RewindSnapshot.cursor }),
+        )
+      }),
+      webSocket: Rc302TestSocket,
+    }).createTransport(endpoint)
+    const child = { parentSessionId: 'root-fixture', childSessionId: 'rewind-fixture', mode: 'continuable' }
+    try {
+      await expect(
+        transport.request('subagent.history', { ...child, maxMessages: 50 }),
+      ).resolves.toMatchObject({
+        result: { ok: true, value: { events: [{ event: { seq: 0 } }, { event: { seq: 1 } }] } },
+      })
+      expect(calls).toEqual([])
+      await expect(
+        transport.request('subagent.history', { ...child, beforeSeq: 1, maxMessages: 50 }),
+      ).resolves.toMatchObject({ result: { ok: true, value: { events: [], hasMore: false } } })
+      expect(calls).toEqual([
+        [
+          historyRemote,
+          {
+            address: { kind: 'subagent', ...child },
+            throughSeq: alpha301RewindSnapshot.cursor,
+            beforeSeq: 1,
+            maxMessages: 50,
+          },
+        ],
+      ])
+    } finally {
+      await transport.close()
+    }
+  })
+
+  it('rejects malformed passive page cursors', async () => {
+    const transport = new Adapter(
+      transportOptions((_input, init) =>
+        Promise.resolve(wrappedResponse(init, { ...rc302PassivePage, cursor: -2 })),
+      ),
+    ).createTransport(endpoint)
+    try {
+      await expect(
+        transport.request('session.history', { sessionId: 'fixture', beforeSeq: 7 }),
+      ).rejects.toMatchObject({ code: 'PROTOCOL_ERROR' })
+    } finally {
+      await transport.close()
+    }
+  })
+
   it('inherits rc301 presets, V4 rewind, and remember approvals', async () => {
     const adapter = new Adapter({
       ...transportOptions((_input, init) => {

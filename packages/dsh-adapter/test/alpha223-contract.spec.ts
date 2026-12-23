@@ -8,7 +8,10 @@ import { alpha223Task, alpha223Projection } from './fixtures/alpha223-contract.j
 import { Alpha223VersionAdapter } from '../src/versions/alpha223/adapter.js'
 import { endpoint, transportOptions } from './support/contract-harness.js'
 type Handler = (...args: Parameters<DshTransport['remoteRequest']>) => Promise<unknown>
-function harness(value: unknown): { repository: Alpha223ScheduleRepository; request: Mock<Handler> } {
+function harness(
+  value: unknown,
+  projectTargets = false,
+): { repository: Alpha223ScheduleRepository; request: Mock<Handler> } {
   const request = vi.fn<Handler>().mockResolvedValue({ ok: true, value })
   const transport: DshTransport = {
     remoteRequest: async <T>(...args: Parameters<DshTransport['remoteRequest']>) =>
@@ -19,7 +22,7 @@ function harness(value: unknown): { repository: Alpha223ScheduleRepository; requ
     },
     close: () => Promise.resolve(),
   }
-  return { repository: new Alpha223ScheduleRepository(transport), request }
+  return { repository: new Alpha223ScheduleRepository(transport, projectTargets), request }
 }
 describe('published alpha223 changed contracts', () => {
   it('rejects a semantically malformed later projection before publishing earlier changes', () => {
@@ -72,6 +75,33 @@ describe('published alpha223 changed contracts', () => {
       { ...alpha223Projection, seq: -1 },
     ])
       expect(normalizeAlpha223ControlFrame(frame)).toBeUndefined()
+  })
+  it('uses project identity only on alpha401 and rejects a mismatched creation receipt', async () => {
+    const project = {
+      ...alpha223Task,
+      target: { ...alpha223Task.target, create: { workspaceId: 'project-a' } },
+    }
+    const request = {
+      title: 'Review',
+      prompt: 'Review fixture',
+      workingDirectory: '/fixture/workspace',
+      workspaceId: 'project-a',
+      targetMode: 'new_once',
+      timing: { kind: 'after', seconds: 300 },
+    } as const
+    const current = harness(project, true)
+    expect(await current.repository.create(request)).toMatchObject({ workspaceId: 'project-a' })
+    expect(JSON.stringify(current.request.mock.calls)).not.toContain('/fixture/workspace')
+    expect(JSON.stringify(current.request.mock.calls)).toContain('project-a')
+    await expect(current.repository.create({ ...request, workspaceId: 'other' })).rejects.toMatchObject({
+      code: 'PROTOCOL_ERROR',
+    })
+    const entries = await harness([alpha223Task], true).repository.catalog()
+    expect(entries[0]?.targetWorkingDirectory).toBeUndefined()
+    expect(entries[0]?.workspaceId).toBeUndefined()
+    const old = harness(alpha223Task)
+    await old.repository.create(request)
+    expect(JSON.stringify(old.request.mock.calls)).not.toContain('project-a')
   })
   it('maps new targets and RRULE while retaining scope evidence only for the Host', async () => {
     const { repository } = harness([alpha223Task])

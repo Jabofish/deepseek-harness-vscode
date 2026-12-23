@@ -28,8 +28,8 @@ describe('production version adapter registry', () => {
       [...SUPPORTED_DSH_VERSIONS].sort(),
     )
     expect(adapters[0]).toMatchObject({
-      id: 'dsh-0.3.0-rc.4',
-      protocolVersion: 'rc304',
+      id: 'dsh-0.4.0-alpha.1',
+      protocolVersion: 'alpha401',
       fallback: false,
     })
   })

@@ -7,6 +7,7 @@ import type {
 import { AppError } from '@dsh-vscode/domain'
 import {
   DSH_PACKAGE_NAME,
+  isKnownDshVersion,
   isDshPackageVersion as isDshSemVerVersion,
 } from '@dsh-vscode/dsh-adapter/contracts'
 
@@ -419,6 +420,7 @@ export class DshRuntimeUpdater {
       ...(metadata.latestTagVersion === undefined ? {} : { latestTagVersion: metadata.latestTagVersion }),
       ...(metadata.nextTagVersion === undefined ? {} : { nextTagVersion: metadata.nextTagVersion }),
       availableVersions: metadata.versions,
+      unsupportedVersions: metadata.versions.filter((version) => !isKnownDshVersion(version)),
       updateAvailable,
       checkedAt,
       ...(this.dependencies.canRestart === undefined ? {} : { canRestart: this.dependencies.canRestart() }),

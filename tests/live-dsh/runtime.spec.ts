@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 
+import { runtimePackageRoot } from './harness.js'
 import { resolveLiveRuntime } from './runtime.js'
 
 const scratch = mkdtempSync(path.join(os.tmpdir(), 'dsh-live-runtime-'))
@@ -22,6 +23,19 @@ describe('resolveLiveRuntime', () => {
     })
 
     expect(resolved).toBe(shim)
+  })
+
+  it('loads probe dependencies from the selected package even behind an npm shim', () => {
+    const root = path.join(scratch, 'node_modules', '@deepseek-ai', 'dsh')
+    mkdirSync(path.join(root, 'lib'), { recursive: true })
+    const cli = path.join(root, 'lib', 'bin.js')
+    writeFileSync(cli, '')
+    const shim = path.join(scratch, 'dsh.cmd')
+    writeFileSync(
+      shim,
+      '@ECHO off\nSET dp0=%~dp0\n"%dp0%\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" %*\n',
+    )
+    expect(runtimePackageRoot(process.platform === 'win32' ? shim : cli)).toBe(realpathSync(root))
   })
 
   it('keeps an explicit path untouched', () => {

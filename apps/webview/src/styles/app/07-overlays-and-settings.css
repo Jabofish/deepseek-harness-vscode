@@ -212,6 +212,10 @@
 }
 
 .dsh-settings__summary,
+.dsh-settings__runtime-update-notice[role='alert'] {
+  color: var(--dsh-warning);
+}
+
 .dsh-settings__note,
 .dsh-settings__empty,
 .dsh-settings__description,

@@ -11,6 +11,7 @@ import type { RedactedDiagnostics } from '../backend/diagnostics.js'
 import type { EventLoopLagMonitor } from '../backend/event-loop-lag.js'
 import type { PostFeatureEvent, PublishAccountError } from './host-event-pipeline.js'
 import type { TaskFocusState } from './change-checkpoint-task-assembly.js'
+import type { NonRevokingSessionChange } from './session-scope.js'
 
 export interface BackendAttachDependencies {
   readonly backendService: BackendService
@@ -20,7 +21,7 @@ export interface BackendAttachDependencies {
   readonly eventLoopLag: EventLoopLagMonitor
   readonly publishRecoveredState?: (backend: DshBackend) => void
   readonly stopAllJobFollows: (this: void) => void
-  readonly invalidateCurrentWorkspaceSessionDetails: (this: void) => void
+  readonly invalidateCurrentWorkspaceSessionDetails: (this: void, reason?: NonRevokingSessionChange) => void
   readonly changeTracker: ChangeSetTracker
   readonly taskRegistry: TaskCenterRegistry
   readonly sessionWatch: SessionWatchController
@@ -134,7 +135,9 @@ export function createBackendAttach(deps: BackendAttachDependencies): BackendAtt
         event.type === 'session.added' ||
         event.type === 'session.removed'
       )
-        invalidateCurrentWorkspaceSessionDetails()
+        invalidateCurrentWorkspaceSessionDetails(
+          event.type === 'session.added' || event.type === 'workspace.order.changed' ? event.type : undefined,
+        )
       if (event.type === 'connection.lost') {
         // The reason is pre-sanitized by the adapter (`safeReason`), so it is
         // safe to surface on the diagnostics channel and pin down why a stream

@@ -30,6 +30,35 @@ describe('bounded opening state', () => {
     expect(pending.messages).toEqual([])
   })
 
+  it('keeps one protocol-bounded snapshot outside the control budget without looping on recovery', () => {
+    const recover = vi.fn()
+    const buffer = createPendingOpenBuffer(recover)
+    const pending = buffer.create('s', 1)
+    const large = (revision: number): HostMessage => ({
+      type: 'event',
+      name: 'session.transcript',
+      sequence: revision,
+      payload: { sessionId: 's', revision, nodes: [{ id: 'body', markdown: 'a'.repeat(2_730_616) }] },
+    })
+    const control: HostMessage = {
+      type: 'event',
+      name: 'session.status',
+      sequence: 1,
+      payload: { sessionId: 's', status: 'running' },
+    }
+    const first = large(1),
+      latest = large(2)
+    buffer.capture('s', first)
+    expect(buffer.messagesAfterReplay(pending)[0]).toBe(first)
+    buffer.capture('s', control)
+    buffer.capture('s', latest)
+    buffer.capture('s', first)
+    expect(buffer.messagesAfterReplay(pending)).toEqual([control, latest])
+    buffer.settle(pending, true)
+    expect(recover).not.toHaveBeenCalled()
+    expect(pending.messages).toHaveLength(0)
+  })
+
   it('invalidates overflowing control state and requests authority once after settlement', () => {
     const recover = vi.fn()
     const buffer = createPendingOpenBuffer(recover)

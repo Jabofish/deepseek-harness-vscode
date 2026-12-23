@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MarkdownContent } from './MarkdownContent.js'
+import { writeClipboard } from './clipboard.js'
+
+vi.mock('./clipboard.js', () => ({ writeClipboard: vi.fn().mockResolvedValue(true) }))
 
 describe('MarkdownContent', () => {
   afterEach(() => {
     cleanup()
     vi.unstubAllGlobals()
+    vi.useRealTimers()
+    vi.mocked(writeClipboard).mockReset().mockResolvedValue(true)
   })
 
   it('renders conversation Markdown as structured content', () => {
@@ -86,6 +91,73 @@ describe('MarkdownContent', () => {
     expect(await screen.findByRole('group', { name: 'Code block: custom-dsl' })).toBeDefined()
     expect(screen.getByRole('group', { name: 'Code block: Text' })).toBeDefined()
     expect(document.querySelector('img')).toBeNull()
+  })
+
+  it('treats inherited object keys as plain language labels', () => {
+    const { container } = render(<MarkdownContent markdown={'```constructor\nvalue\n```'} />)
+    expect(screen.getByRole('group', { name: 'Code block: constructor' })).toBeDefined()
+    expect(container.querySelector('pre[data-code-language]')).toBeNull()
+  })
+
+  it('keeps wide tables in blockquotes within the quote and copies only cell content', async () => {
+    const { container } = render(
+      <MarkdownContent
+        markdown={
+          '| A | B | C | D |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |\n\n' +
+          '> | Q | R | S | T |\n> | --- | --- | --- | --- |\n> | x | y | z | w |'
+        }
+      />,
+    )
+    expect(container.querySelectorAll('.dsh-markdown__copy-region--table-wide')).toHaveLength(1)
+    expect(container.querySelector('blockquote .dsh-markdown__copy-region--table-fill')).not.toBeNull()
+    const buttons = screen.getAllByRole('button', { name: 'Copy' })
+    const first = buttons[0]
+    if (first === undefined) throw new Error('Missing copy button')
+    fireEvent.click(first)
+    await waitFor(() => expect(writeClipboard).toHaveBeenCalledWith('A\tB\tC\tD\n1\t2\t3\t4'))
+  })
+
+  it('keeps native copy controls focused and announces success and failure until reset', async () => {
+    vi.useFakeTimers()
+    render(<MarkdownContent markdown={'```text\nfirst\n```\n\n```text\nsecond\n```'} />)
+    const buttons = screen.getAllByRole('button', { name: 'Copy' })
+    const first = buttons[0]
+    const second = buttons[1]
+    if (first === undefined || second === undefined) throw new Error('Missing copy controls')
+    first.focus()
+    await act(async () => {
+      fireEvent.click(first)
+      fireEvent.click(first)
+      await Promise.resolve()
+    })
+    expect(document.activeElement).toBe(first)
+    expect(writeClipboard).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('status').textContent).toBe('Copied')
+    vi.mocked(writeClipboard).mockResolvedValueOnce(false)
+    await act(async () => {
+      fireEvent.click(second)
+      await Promise.resolve()
+    })
+    expect(screen.getAllByRole('status').map((status) => status.textContent)).toContain('Copy failed')
+    await act(() => vi.advanceTimersByTime(1_000))
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Copy' })).toHaveLength(2)
+  })
+
+  it('escapes fenced code and preserves math and explicit links alongside tables', () => {
+    const { container } = render(
+      <MarkdownContent
+        markdown={
+          '```bad\n</code><img src=x onerror=alert(1)> & "\n```\n\n' +
+          '$x^2$ and [docs](https://example.com)\n\n| a | b |\n| --- | --- |\n| c | d |'
+        }
+      />,
+    )
+    expect(container.querySelector('img, script')).toBeNull()
+    expect(container.querySelector('pre')?.textContent).toContain('</code><img src=x onerror=alert(1)> & "')
+    expect(container.querySelector('.katex')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'docs' }).getAttribute('href')).toBeNull()
+    expect(container.querySelector('table')?.rows).toHaveLength(2)
   })
 
   it('opens a unique produced-file mention and leaves an ambiguous mention as text', () => {

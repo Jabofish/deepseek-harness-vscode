@@ -20,12 +20,20 @@ import {
   type ConnectedBackend,
   type DshBackend,
   type FeatureEventIdentity,
+  type SessionHistoryPage,
   type ToolCallView,
   type ToolLocationView,
 } from '@dsh-vscode/domain'
 
 const MAX_HISTORY_CURSORS = 32
 const MAX_HISTORY_PAGES = 100
+const HISTORY_PAGE_MESSAGES = 50
+// Keep the original scan's maximum requested history volume even when pages grow.
+const MAX_HISTORY_MESSAGES = MAX_HISTORY_PAGES * HISTORY_PAGE_MESSAGES
+const MAX_HISTORY_PAGE_MESSAGES = 500
+const TARGET_HISTORY_PAGE_WEIGHT = 512 * 1024
+const MAX_HISTORY_EVENT_WEIGHT = 16 * 1024
+const MAX_HISTORY_WEIGHT_NODES = 65_536
 
 const HASH_PATTERN = /^[a-f0-9]{64}$/u
 
@@ -196,6 +204,7 @@ export class ChangeSetTracker {
     try {
       const generation = this.attachmentGeneration
       const cursorGeneration = this.historyCursorGeneration
+      const scan = { invalidations: 0 }
       // Only the Changes list reuses a successful scan. Callers such as
       // checkpoint creation retain their independent full recovery.
       const reuseHistory = ownedSession !== undefined && backend.connection === this.backend
@@ -208,13 +217,64 @@ export class ChangeSetTracker {
       let summariesRead = true
       let complete = false
       let exhaustedBudget = false
-      for (let pageIndex = 0; pageIndex < MAX_HISTORY_PAGES; pageIndex += 1) {
+      let requests = 0
+      let remainingMessages = MAX_HISTORY_MESSAGES
+      let nextPageSize = HISTORY_PAGE_MESSAGES
+      let useLargerPages = true
+      while (requests < MAX_HISTORY_PAGES && remainingMessages > 0) {
         throwIfAborted(signal)
         if (generation !== this.attachmentGeneration) return false
-        const page = await backend.sessions.history(sessionId, before, signal, { pagePurpose: 'changes' })
+        const pageSize = Math.min(nextPageSize, remainingMessages)
+        requests += 1
+        remainingMessages -= pageSize
+        let page: SessionHistoryPage
+        try {
+          page = await backend.sessions.history(sessionId, before, signal, {
+            pagePurpose: 'changes',
+            ...(pageSize === HISTORY_PAGE_MESSAGES ? {} : { pageSize }),
+          })
+        } catch (error) {
+          throwIfAborted(signal)
+          // An older host may reject a larger window. Retry that same cursor once
+          // at the standard size, within both original scan budgets.
+          if (
+            pageSize > HISTORY_PAGE_MESSAGES &&
+            error instanceof AppError &&
+            ['INVALID_CONFIGURATION', 'PROTOCOL_ERROR', 'CONTEXT_LIMIT'].includes(error.code)
+          ) {
+            // This failed probe is the sole extra request. Keep the effective
+            // window budget intact and use standard pages for the rest.
+            requests -= 1
+            remainingMessages += pageSize
+            useLargerPages = false
+            nextPageSize = HISTORY_PAGE_MESSAGES
+            continue
+          }
+          throw error
+        }
         throwIfAborted(signal)
         if (generation !== this.attachmentGeneration) return false
-        if (pageIndex === 0) {
+        const hasAnnouncements = page.events.some(
+          ({ event, sequence }) =>
+            (knownThrough === undefined || sequence > knownThrough) &&
+            event.type === 'unknown' &&
+            event.name === 'workspace/changes',
+        )
+        if (
+          pageSize > HISTORY_PAGE_MESSAGES &&
+          (hasAnnouncements || (page.hasMore && historyMessageCount(page) < pageSize))
+        ) {
+          // Message-aligned cuts can refer to source sequences absent from this
+          // DTO, and older hosts may cap the window. Re-read once at the
+          // standard size, then keep the original window for this scan.
+          requests -= 1
+          remainingMessages += pageSize
+          useLargerPages = false
+          nextPageSize = HISTORY_PAGE_MESSAGES
+          continue
+        }
+        if (hasAnnouncements) useLargerPages = false
+        if (before === undefined) {
           head = page.coveredSequenceRanges?.at(-1)?.to ?? page.events.at(-1)?.sequence
           if (cached !== undefined && (head === undefined || head < cached.head)) {
             this.historyCursors.delete(cacheKey)
@@ -241,6 +301,7 @@ export class ChangeSetTracker {
               session.cwd,
               entry.sequence,
               generation,
+              scan,
               signal,
             )
             summariesRead &&= read
@@ -253,20 +314,24 @@ export class ChangeSetTracker {
         }
         if (next === undefined || (before !== undefined && next >= before)) break
         before = next
-        exhaustedBudget = pageIndex + 1 === MAX_HISTORY_PAGES
+        exhaustedBudget = requests === MAX_HISTORY_PAGES || remainingMessages === 0
+        if (useLargerPages && requests >= 2) nextPageSize = nextHistoryPageSize(page, pageSize)
       }
       const latest = this.historyCursors.get(cacheKey)
+      // Eviction can discard part of this scan's projection. Reuse its durable
+      // head only while unchanged, then recover from scratch after an append.
+      const cacheComplete = complete && scan.invalidations === 0
       if (
         reuseHistory &&
         (complete || exhaustedBudget) &&
         summariesRead &&
         head !== undefined &&
-        (latest === undefined || head > latest.head || (head === latest.head && complete)) &&
+        (latest === undefined || head > latest.head || (head === latest.head && cacheComplete)) &&
         generation === this.attachmentGeneration &&
-        cursorGeneration === this.historyCursorGeneration
+        cursorGeneration + scan.invalidations === this.historyCursorGeneration
       ) {
         this.historyCursors.delete(cacheKey)
-        this.historyCursors.set(cacheKey, { head, complete })
+        this.historyCursors.set(cacheKey, { head, complete: cacheComplete })
         while (this.historyCursors.size > MAX_HISTORY_CURSORS)
           this.historyCursors.delete(this.historyCursors.keys().next().value!)
       }
@@ -291,6 +356,7 @@ export class ChangeSetTracker {
     cwd: string | undefined,
     sequence: number,
     generation: number,
+    scan?: { invalidations: number },
     signal?: AbortSignal,
   ): Promise<boolean> {
     const summary = await backend.workspaceChanges?.summary(sessionId, sequence, signal)
@@ -348,11 +414,11 @@ export class ChangeSetTracker {
       this.entries.set(changeId, change)
       this.onChange?.(change)
     }
-    this.trim()
+    this.trim(scan)
     for (const id of this.upstream.keys()) if (!this.entries.has(id)) this.upstream.delete(id)
     while (this.turnCuts.size > CHANGE_LIMITS.maxFiles * 2) {
       this.turnCuts.delete(this.turnCuts.keys().next().value as string)
-      this.invalidateHistoryCursors()
+      this.invalidateHistoryCursors(scan)
     }
     // A new cut may only remove rows or suppress local evidence. Invalidate
     // after committing the whole snapshot even when no file survived filtering.
@@ -654,12 +720,13 @@ export class ChangeSetTracker {
     this.onChange?.(this.entries.get(changeId)!)
   }
 
-  private invalidateHistoryCursors(): void {
+  private invalidateHistoryCursors(scan?: { invalidations: number }): void {
     this.historyCursors.clear()
     this.historyCursorGeneration += 1
+    if (scan !== undefined) scan.invalidations += 1
   }
 
-  private trim(): void {
+  private trim(scan?: { invalidations: number }): void {
     let totalBytes = 0
     const entries = [...this.entries.values()].sort((left, right) => right.lastSeenAt - left.lastSeenAt)
     for (let index = 0; index < entries.length; index++) {
@@ -667,10 +734,70 @@ export class ChangeSetTracker {
       totalBytes += entry.diffs === undefined ? 0 : changeDiffsBytes(entry.diffs)
       if (index >= CHANGE_LIMITS.maxFiles || totalBytes > CHANGE_LIMITS.maxTotalBytes) {
         this.entries.delete(entry.changeId)
-        if (this.upstream.has(entry.changeId)) this.invalidateHistoryCursors()
+        if (this.upstream.has(entry.changeId)) this.invalidateHistoryCursors(scan)
       }
     }
   }
+}
+
+/**
+ * Estimate the decoded page without serializing its potentially large tool and
+ * Markdown payloads. Unknown or deeply nested values keep the standard window.
+ * The estimate controls only subsequent requests and cannot bound the response
+ * already in flight.
+ */
+function nextHistoryPageSize(page: SessionHistoryPage, currentSize: number): number {
+  if (
+    historyMessageCount(page) < Math.ceil(currentSize * 0.8) ||
+    (currentSize >= MAX_HISTORY_PAGE_MESSAGES && !page.hasMore)
+  )
+    return HISTORY_PAGE_MESSAGES
+
+  let weight = 0
+  let nodes = 0
+  let eventWeight = 0
+  const measure = (value: unknown, depth: number): boolean => {
+    nodes += 1
+    eventWeight += 16
+    if (typeof value === 'string') eventWeight += value.length
+    if (
+      nodes > MAX_HISTORY_WEIGHT_NODES ||
+      eventWeight > MAX_HISTORY_EVENT_WEIGHT ||
+      weight + eventWeight > TARGET_HISTORY_PAGE_WEIGHT ||
+      depth > 8
+    )
+      return false
+    if (Array.isArray(value)) {
+      for (const item of value) if (!measure(item, depth + 1)) return false
+    } else if (value !== null && typeof value === 'object') {
+      for (const key in value) {
+        if (!Object.hasOwn(value, key)) continue
+        eventWeight += key.length
+        if (!measure((value as Record<string, unknown>)[key], depth + 1)) return false
+      }
+    }
+    return true
+  }
+  for (const entry of page.events) {
+    eventWeight = 48
+    if (!measure(entry.event, 0)) return HISTORY_PAGE_MESSAGES
+    weight += eventWeight
+  }
+  if (weight === 0) return HISTORY_PAGE_MESSAGES
+  const byWeight = Math.floor((TARGET_HISTORY_PAGE_WEIGHT * currentSize) / weight / HISTORY_PAGE_MESSAGES)
+  return Math.max(
+    HISTORY_PAGE_MESSAGES,
+    Math.min(MAX_HISTORY_PAGE_MESSAGES, currentSize * 2, byWeight * HISTORY_PAGE_MESSAGES),
+  )
+}
+
+/** The upstream message limit counts surface messages, including their surrounding events. */
+function historyMessageCount(page: SessionHistoryPage): number {
+  let count = 0
+  for (const { event } of page.events) {
+    if (event.type === 'message.user' || event.type === 'message.completed') count += 1
+  }
+  return count
 }
 
 interface ChangeCandidate {

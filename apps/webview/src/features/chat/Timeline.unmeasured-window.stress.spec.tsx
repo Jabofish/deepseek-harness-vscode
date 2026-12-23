@@ -9,13 +9,14 @@ import { Timeline } from './Timeline.js'
 import type * as TimelineRowModule from './TimelineRow.js'
 
 // Counts DOM work under a simulated viewport; run with pnpm test:stress.
-const counters = vi.hoisted(() => ({ rowRenders: 0 }))
+const counters = vi.hoisted(() => ({ rowRenders: 0, renderedHead: false }))
 
 vi.mock('./TimelineRow.js', async (importOriginal) => {
   const actual = await importOriginal<typeof TimelineRowModule>()
   return {
     TimelineRow: (props: Parameters<typeof actual.TimelineRow>[0]) => {
       counters.rowRenders += 1
+      if (props.node.id === 'user-0') counters.renderedHead = true
       return createElement(actual.TimelineRow, props)
     },
   }
@@ -96,6 +97,12 @@ describe('Timeline unmeasured window', { tags: ['stress'] }, () => {
     })
   })
 
+  it('skips the oldest rows while measuring a bottom-pinned conversation', () => {
+    counters.renderedHead = false
+    withViewport(() => mountAndCount(200))
+    expect(counters.renderedHead).toBe(false)
+  })
+
   it('anchors the unmeasured frame at the tail with indexes into the full list', () => {
     const nodes = sessionNodes(500)
     const view = render(<Timeline sessionId="session-unmeasured" nodes={nodes} streaming={false} />)
@@ -126,6 +133,23 @@ describe('Timeline unmeasured window', { tags: ['stress'] }, () => {
     } finally {
       view.unmount()
     }
+  })
+
+  it('does not mount several screens of dense predecessors behind a full-height tail', () => {
+    withViewport(() => {
+      const nodes = sessionNodes(25).map((node): TimelineNode =>
+        node.kind === 'assistant-message' ? { ...node, markdown: 'Dense line. '.repeat(3000) } : node,
+      )
+      const view = render(<Timeline sessionId="dense-tail" nodes={nodes} streaming={false} />)
+      try {
+        const rows = view.container.querySelectorAll('.dsh-timeline__row')
+        expect(rows.length).toBeGreaterThan(0)
+        expect(rows.length).toBeLessThanOrEqual(2)
+        expect(view.container.textContent).toContain('Dense line.')
+      } finally {
+        view.unmount()
+      }
+    })
   })
 
   it('keeps the whole conversation when it is shorter than the window', () => {

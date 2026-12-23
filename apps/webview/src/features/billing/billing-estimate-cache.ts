@@ -30,6 +30,14 @@ interface ClientCache {
 }
 const clients = new WeakMap<BillingClient, ClientCache>()
 let settleOrder = 0
+// Keep settings invalidation subscribed while the panel has no estimate
+// listeners. On reveal, look up the latest cache entry and usage key.
+const pausedSnapshot: Snapshot = { failed: false, refreshing: false }
+const pausedEntry = {
+  subscribe: (): (() => void) => () => undefined,
+  getSnapshot: (): Snapshot => pausedSnapshot,
+  refresh: (): void => undefined,
+}
 
 /** Labels and transient details share one bounded cache, isolated by connection and session. */
 export function useBillingEstimate(
@@ -39,6 +47,7 @@ export function useBillingEstimate(
   sessionId: string,
   usageKey: string,
   currency: BillingDisplayCurrency,
+  paused = false,
 ): Snapshot & { readonly refresh: () => void; readonly refreshIfStale: () => void } {
   const cache = useMemo(() => {
     let value = clients.get(request)
@@ -49,8 +58,8 @@ export function useBillingEstimate(
     return value
   }, [request])
   const entry = useMemo(
-    () => entryFor(cache, request, scope, sessionId, usageKey, currency),
-    [cache, request, scope, sessionId, usageKey, currency],
+    () => (paused ? pausedEntry : entryFor(cache, request, scope, sessionId, usageKey, currency)),
+    [cache, request, scope, sessionId, usageKey, currency, paused],
   )
   const snapshot = useSyncExternalStore(entry.subscribe, entry.getSnapshot)
   useEffect(

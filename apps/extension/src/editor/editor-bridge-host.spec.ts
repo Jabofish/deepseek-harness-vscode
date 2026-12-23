@@ -120,6 +120,7 @@ function harness(
   cwd = path.resolve('editor-bridge-fixture'),
   broker?: EditorCompanionBroker,
   withSetup = false,
+  readSessionCwd?: (id: string, signal: AbortSignal) => Promise<string | undefined>,
 ): {
   host: EditorBridgeHost
   attach: ReturnType<typeof vi.fn>
@@ -267,6 +268,7 @@ function harness(
     },
     sessionNavigation: navigation,
     openSessionIds: () => openSessions,
+    readSessionCwd,
   } as unknown as ConstructorParameters<typeof EditorBridgeHost>[0]
   return {
     host: new EditorBridgeHost(dependencies),
@@ -434,6 +436,32 @@ describe('automatic editor sharing', () => {
     } finally {
       await external.host.dispose()
       install.mockRestore()
+    }
+  })
+
+  it('uses scoped folder metadata without a second legacy history request', async () => {
+    const cwd = path.resolve('editor-bridge-fixture')
+    const lookup = vi.fn().mockResolvedValue(cwd)
+    const { host, backendService } = harness('managed', false, cwd, undefined, false, lookup)
+    const read = vi.spyOn(backendService.requireBackend().sessions, 'get')
+    try {
+      expect(await host.enable()).toBe(true)
+      expect(lookup).toHaveBeenCalledWith('session-a', expect.any(AbortSignal))
+      expect(read).not.toHaveBeenCalled()
+    } finally {
+      await host.dispose()
+    }
+  })
+
+  it('does not hydrate an external session to decline legacy sharing', async () => {
+    const { host, backendService } = harness('external')
+    const read = vi.spyOn(backendService.requireBackend().sessions, 'get')
+    try {
+      expect(await host.enable()).toBe(false)
+      expect(host.snapshot()).toMatchObject({ phase: 'limited', reason: 'missing' })
+      expect(read).not.toHaveBeenCalled()
+    } finally {
+      await host.dispose()
     }
   })
 
