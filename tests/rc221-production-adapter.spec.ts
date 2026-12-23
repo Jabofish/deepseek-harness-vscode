@@ -31,6 +31,7 @@ describe.each([
   { version: '0.3.0-alpha.1', protocol: 'alpha301' },
   { version: '0.3.0-rc.1', protocol: 'rc301' },
   { version: '0.3.0-rc.4', protocol: 'rc304' },
+  { version: '0.3.0-rc.5', protocol: 'rc305' },
   { version: '0.3.0-rc.3', protocol: 'rc303' },
   { version: '0.3.0-rc.2', protocol: 'rc302' },
 ])('$protocol production Adapter assembly', ({ version, protocol }) => {

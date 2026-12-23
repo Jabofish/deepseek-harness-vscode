@@ -42,6 +42,26 @@ function updater(
 }
 
 describe('DshRuntimeUpdater', () => {
+  it('keeps unverified versions selectable and distinguishes exact adapter support from npm tags', async () => {
+    const subject = updater((_exe, args) =>
+      Promise.resolve({
+        stdout:
+          args[0] === 'list'
+            ? '{}'
+            : JSON.stringify({
+                'dist-tags': { latest: '0.3.0-rc.6', next: '0.3.0-rc.5' },
+                versions: ['0.3.0-rc.5', '0.3.0-rc.6', '0.3.0-alpha.2'],
+              }),
+        stderr: '',
+      }),
+    )
+    expect(await subject.checkForUpdates()).toMatchObject({
+      latestVersion: '0.3.0-rc.6',
+      availableVersions: ['0.3.0-rc.6', '0.3.0-rc.5', '0.3.0-alpha.2'],
+      unsupportedVersions: ['0.3.0-rc.6', '0.3.0-alpha.2'],
+    })
+  })
+
   it.each([
     { next: '0.3.0-rc.4', expectedNext: '0.3.0-rc.4' },
     { next: '0.2.3-alpha.1', expectedNext: undefined },

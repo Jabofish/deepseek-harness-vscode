@@ -339,10 +339,20 @@ describe('DSH running tool calls carry their own intended mutation', () => {
 })
 
 describe('DSH running shell calls carry their own command', () => {
-  it('shows a replayed one-shot Bash command without a description', () => {
+  it('retains only the recorded cwd flag from a one-shot PowerShell result', () => {
+    const result = mapped(rc6Mapper, 'tool/result', {
+      callId: 'pwsh',
+      meta: { cwd: 'C:/private/work' },
+      outputSummary: 'done',
+    })
+    expect(result.metadata.recordedCwd).toBe(true)
+    expect(JSON.stringify(result)).not.toContain('private/work')
+  })
+
+  it.each(['bash', 'pwsh'])('shows a replayed one-shot %s command without a description', (name) => {
     const call = mapped(rc6Mapper, 'tool/call', {
-      callId: 'bash-replay',
-      name: 'bash',
+      callId: 'shell-replay',
+      name,
       arguments: JSON.stringify({ command: 'pwd' }),
     })
     expect(call.presentation).toMatchObject({ card: 'terminal' })

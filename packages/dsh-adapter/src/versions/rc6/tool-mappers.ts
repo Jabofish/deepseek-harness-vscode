@@ -36,6 +36,10 @@ export function tool(
   const source = objectOrUndefined(message?.source)
   const isPtcDispatch = typeof value.subCallId === 'string' || typeof value.parentCallId === 'string'
   const messageIsError = value.isError === true || messageHasToolError(message)
+  // A recorded absolute cwd distinguishes one-shot shell results on replay.
+  // Only carry the fact across the boundary, never the path.
+  const cwd = phase === 'result' ? objectOrUndefined(value.meta)?.cwd : undefined
+  const recordedCwd = typeof cwd === 'string' && /^(?:\/|[a-z]:[\\/]|\\\\)/iu.test(cwd)
   const viewEnvelope = objectOrUndefined(value.view)
   const view = objectOrUndefined(viewEnvelope?.view) ?? viewEnvelope
   const name = firstString(value.toolName, value.name, view?.name, view?.toolName)
@@ -131,7 +135,7 @@ export function tool(
     ...(autoReviewDenial === undefined ? {} : { autoReviewDenial }),
     ...(locations === undefined ? {} : { locations }),
     ...(presentation === undefined ? {} : { presentation }),
-    metadata: objectOrUndefined(safePayload(view)) ?? {},
+    metadata: { ...objectOrUndefined(safePayload(view)), ...(recordedCwd ? { recordedCwd: true } : {}) },
   }
 }
 

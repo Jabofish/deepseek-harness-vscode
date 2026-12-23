@@ -25,7 +25,7 @@ export class Rc302VersionAdapter extends Rc301VersionAdapter {
     // preceding follow and expose sequenced projections for model selection.
     return {
       ...super.createTransportOptions(endpoint),
-      sessionPassiveReads: ['rc302', 'rc303', 'rc304'].includes(this.identity.protocolVersion),
+      sessionPassiveReads: ['rc302', 'rc303', 'rc304', 'rc305'].includes(this.identity.protocolVersion),
     }
   }
 }
