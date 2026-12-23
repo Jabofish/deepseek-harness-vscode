@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SubagentView } from '@dsh-vscode/domain'
 import type { TimelineNode, TimelineState } from '@dsh-vscode/timeline'
@@ -160,6 +160,32 @@ function nodeButton(container: HTMLElement, id: string): HTMLButtonElement {
   return button
 }
 
+function groupToggle(container: HTMLElement, id: string): HTMLButtonElement {
+  const button = container.querySelector<HTMLButtonElement>(`[data-flow-group-toggle="${id}"]`)
+  if (button === null) throw new Error(`Missing flow group toggle ${id}`)
+  return button
+}
+
+function zoomValue(container: HTMLElement): HTMLElement {
+  const value = container.querySelector<HTMLElement>('.dsh-flow__zoom-value')
+  if (value === null) throw new Error('Missing flow zoom value')
+  return value
+}
+
+function keyboardEvent(init: KeyboardEventInit): KeyboardEvent {
+  return new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+}
+
+function wheelEvent(init: WheelEventInit): WheelEvent {
+  return new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init })
+}
+
+function buttonByName(name: string): HTMLButtonElement {
+  const button = screen.getByRole('button', { name })
+  if (!(button instanceof HTMLButtonElement)) throw new Error(`Missing button ${name}`)
+  return button
+}
+
 function factValue(region: HTMLElement, label: string): string | null {
   const term = within(region).getByText(label, { selector: 'dt' })
   return term.nextElementSibling?.textContent ?? null
@@ -315,6 +341,110 @@ describe('FlowView', () => {
     expect(list.textContent).toContain('Tool subcall')
   })
 
+  it('renders nested sub-invocation groups and collapses/expands descendants with focus restoration', () => {
+    const { container } = renderView()
+    expect(container.querySelectorAll('.dsh-flow__group')).toHaveLength(2)
+    const workflowHeader = container.querySelector<HTMLElement>(
+      '.dsh-flow__group-header[data-flow-group="workflow:wf-1"]',
+    )
+    const memberHeader = container.querySelector<HTMLElement>(
+      '.dsh-flow__group-header[data-flow-group="workflow:wf-1:member:1"]',
+    )
+    expect(workflowHeader?.getAttribute('data-flow-group-depth')).toBe('0')
+    expect(memberHeader?.getAttribute('data-flow-group-depth')).toBe('1')
+    expect(within(workflowHeader!).getByText('Workflow run · audit')).toBeDefined()
+    expect(within(memberHeader!).getByText('Workflow member · check')).toBeDefined()
+    const workflowToggle = groupToggle(container, 'workflow:wf-1')
+    expect(workflowToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(workflowToggle.getAttribute('aria-label')).toBe('Collapse Workflow run · audit')
+    expect(container.querySelectorAll('[data-flow-node-id]')).toHaveLength(13)
+
+    workflowToggle.focus()
+    fireEvent.click(workflowToggle)
+    const collapsedToggle = groupToggle(container, 'workflow:wf-1')
+    expect(collapsedToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(collapsedToggle.getAttribute('aria-label')).toBe('Expand Workflow run · audit')
+    expect(document.activeElement).toBe(collapsedToggle)
+    expect(container.querySelector('[data-flow-node-id="workflow:wf-1"]')).not.toBeNull()
+    expect(container.querySelector('[data-flow-node-id="workflow:wf-1:member:1"]')).toBeNull()
+    expect(container.querySelector('[data-flow-node-id="subagent:child-1"]')).toBeNull()
+    expect(container.querySelectorAll('.dsh-flow__group')).toHaveLength(1)
+    expect(container.querySelector('[data-flow-group="workflow:wf-1:member:1"]')).toBeNull()
+    expect(container.querySelectorAll('[data-flow-node-id]')).toHaveLength(11)
+    expect(
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[data-flow-node-id]'))
+        .map((button) => Number(button.style.gridRow))
+        .sort((left, right) => left - right),
+    ).toEqual(Array.from({ length: 11 }, (_, index) => index + 1))
+    const collapsedEdges = Array.from(container.querySelectorAll('[data-flow-edge]'))
+    expect(collapsedEdges.some((entry) => entry.getAttribute('data-flow-kind') === 'workflow-member')).toBe(
+      false,
+    )
+    expect(collapsedEdges.some((entry) => entry.getAttribute('data-flow-kind') === 'member-child')).toBe(
+      false,
+    )
+    expect(collapsedEdges.some((entry) => entry.getAttribute('data-flow-kind') === 'agent-workflow')).toBe(
+      true,
+    )
+    for (const edge of collapsedEdges)
+      expect(['workflow:wf-1:member:1', 'subagent:child-1']).not.toContain(edge.getAttribute('data-flow-to'))
+
+    fireEvent.click(collapsedToggle)
+    expect(groupToggle(container, 'workflow:wf-1').getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelectorAll('[data-flow-node-id]')).toHaveLength(13)
+    expect(container.querySelectorAll('.dsh-flow__group')).toHaveLength(2)
+
+    fireEvent.click(groupToggle(container, 'workflow:wf-1:member:1'))
+    expect(groupToggle(container, 'workflow:wf-1:member:1').getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('[data-flow-node-id="workflow:wf-1:member:1"]')).not.toBeNull()
+    expect(container.querySelector('[data-flow-node-id="subagent:child-1"]')).toBeNull()
+    expect(container.querySelectorAll('[data-flow-node-id]')).toHaveLength(12)
+    expect(
+      Array.from(container.querySelectorAll('[data-flow-edge]')).some(
+        (entry) => entry.getAttribute('data-flow-kind') === 'member-child',
+      ),
+    ).toBe(false)
+    expect(
+      Array.from(container.querySelectorAll('[data-flow-edge]')).some(
+        (entry) => entry.getAttribute('data-flow-kind') === 'workflow-member',
+      ),
+    ).toBe(true)
+  })
+
+  it('clears a selected hidden node, keeps the list full-data, and resets groups on session change', () => {
+    const view = renderView()
+    const { container } = view
+    fireEvent.click(nodeButton(container, 'subagent:child-1'))
+    expect(screen.getByRole('region', { name: 'Details for Child one' })).toBeDefined()
+    fireEvent.click(groupToggle(container, 'workflow:wf-1'))
+    expect(screen.queryByRole('region', { name: 'Details for Child one' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    const list = screen.getByRole('group', { name: 'Agent flow list' })
+    expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(13)
+    expect(list.querySelector('[data-flow-node-id="subagent:child-1"]')).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Diagram' }))
+    expect(groupToggle(container, 'workflow:wf-1').getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(zoomValue(container).textContent).toBe('120%')
+
+    view.rerender(
+      <FlowView
+        sessionId="session-2"
+        timeline={{
+          nodes,
+          sessionId: 'session-2',
+          turnTimings: { '1': { startedAt: 500, endedAt: 5_000, endReason: 'completed' } },
+        }}
+        subagents={subagents}
+      />,
+    )
+    expect(groupToggle(container, 'workflow:wf-1').getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelectorAll('.dsh-flow__group')).toHaveLength(2)
+    expect(zoomValue(container).textContent).toBe('100%')
+  })
+
   it('keeps the same nodes, selection and details in the list alternative', () => {
     const { container } = renderView()
     const diagramIds = Array.from(container.querySelectorAll<HTMLElement>('[data-flow-node-id]')).map(
@@ -394,6 +524,205 @@ describe('FlowView', () => {
       />,
     )
     expect(view.container.querySelector('[data-flow-node-id="agent:parent-session"]')).not.toBeNull()
+  })
+
+  it('zooms the diagram canvas only with bounded toolbar controls and accessible percentage', () => {
+    const { container } = renderView()
+    const canvas = container.querySelector<HTMLElement>('.dsh-flow__canvas')
+    const frame = container.querySelector<HTMLElement>('.dsh-flow__canvas-frame')
+    const headers = container.querySelector<HTMLElement>('.dsh-flow__headers')
+    const toolbar = container.querySelector<HTMLElement>('.dsh-flow__toolbar')
+    expect(canvas).not.toBeNull()
+    expect(frame).not.toBeNull()
+    expect(headers).not.toBeNull()
+    expect(toolbar).not.toBeNull()
+    if (canvas === null || frame === null || headers === null || toolbar === null) return
+
+    const zoomIn = buttonByName('Zoom in')
+    const zoomOut = buttonByName('Zoom out')
+    const reset = buttonByName('Reset zoom to 100%')
+    expect(zoomValue(container).textContent).toBe('100%')
+    expect(zoomValue(container).getAttribute('aria-live')).toBe('polite')
+    expect(zoomValue(container).getAttribute('aria-label')).toBe('Zoom 100%')
+    expect(zoomOut.disabled).toBe(false)
+    expect(reset.disabled).toBe(true)
+    expect(canvas.style.transform).toBe('scale(1)')
+    const initialWidth = Number.parseFloat(frame.style.width)
+    const initialHeight = Number.parseFloat(frame.style.height)
+    const initialCanvasWidth = canvas.style.width
+
+    fireEvent.click(zoomIn)
+    expect(zoomValue(container).textContent).toBe('110%')
+    expect(zoomValue(container).getAttribute('aria-label')).toBe('Zoom 110%')
+    expect(canvas.style.transform).toBe('scale(1.1)')
+    expect(Number.parseFloat(frame.style.width)).toBeCloseTo(initialWidth * 1.1, 1)
+    expect(Number.parseFloat(frame.style.height)).toBeCloseTo(initialHeight * 1.1, 1)
+    expect(headers.style.width).toBe(frame.style.width)
+    expect(headers.style.gridTemplateColumns).toContain('14.3rem')
+    expect(canvas.style.width).toBe(initialCanvasWidth)
+    expect(toolbar.style.transform).toBe('')
+    expect(headers.style.transform).toBe('')
+
+    fireEvent.click(reset)
+    expect(zoomValue(container).textContent).toBe('100%')
+    for (let index = 0; index < 10; index += 1) fireEvent.click(zoomOut)
+    expect(zoomValue(container).textContent).toBe('50%')
+    expect(zoomOut.disabled).toBe(true)
+    expect(zoomIn.disabled).toBe(false)
+    expect(reset.disabled).toBe(false)
+    fireEvent.click(zoomOut)
+    expect(zoomValue(container).textContent).toBe('50%')
+
+    fireEvent.click(reset)
+    for (let index = 0; index < 10; index += 1) fireEvent.click(zoomIn)
+    expect(zoomValue(container).textContent).toBe('200%')
+    expect(zoomIn.disabled).toBe(true)
+    expect(zoomOut.disabled).toBe(false)
+    fireEvent.click(zoomIn)
+    expect(zoomValue(container).textContent).toBe('200%')
+  })
+
+  it('handles Ctrl/Cmd keyboard shortcuts only while the diagram is active and ignores editable targets', () => {
+    const view = renderView()
+    const { container } = view
+    let event = keyboardEvent({ key: '+', code: 'Equal', ctrlKey: true, shiftKey: true })
+    act(() => {
+      document.body.dispatchEvent(event)
+    })
+    expect(event.defaultPrevented).toBe(true)
+    expect(zoomValue(container).textContent).toBe('110%')
+
+    event = keyboardEvent({ key: '=', code: 'Equal', metaKey: true })
+    act(() => {
+      document.body.dispatchEvent(event)
+    })
+    expect(event.defaultPrevented).toBe(true)
+    expect(zoomValue(container).textContent).toBe('120%')
+
+    event = keyboardEvent({ key: '+', code: 'NumpadAdd', ctrlKey: true })
+    act(() => {
+      document.body.dispatchEvent(event)
+    })
+    expect(zoomValue(container).textContent).toBe('130%')
+
+    event = keyboardEvent({ key: '-', code: 'Minus', ctrlKey: true })
+    act(() => {
+      document.body.dispatchEvent(event)
+    })
+    expect(zoomValue(container).textContent).toBe('120%')
+
+    event = keyboardEvent({ key: '-', code: 'NumpadSubtract', metaKey: true })
+    act(() => {
+      document.body.dispatchEvent(event)
+    })
+    expect(zoomValue(container).textContent).toBe('110%')
+
+    event = keyboardEvent({ key: '+', code: 'Equal', ctrlKey: true, altKey: true })
+    act(() => {
+      document.body.dispatchEvent(event)
+    })
+    expect(event.defaultPrevented).toBe(false)
+    expect(zoomValue(container).textContent).toBe('110%')
+
+    const input = document.createElement('input')
+    container.appendChild(input)
+    event = keyboardEvent({ key: '+', code: 'Equal', ctrlKey: true })
+    act(() => {
+      input.dispatchEvent(event)
+    })
+    expect(event.defaultPrevented).toBe(false)
+    expect(zoomValue(container).textContent).toBe('110%')
+
+    event = keyboardEvent({ key: '0', code: 'Digit0', ctrlKey: true })
+    act(() => {
+      document.body.dispatchEvent(event)
+    })
+    expect(event.defaultPrevented).toBe(true)
+    expect(zoomValue(container).textContent).toBe('100%')
+
+    event = keyboardEvent({ key: '0', code: 'Numpad0', metaKey: true })
+    act(() => {
+      document.body.dispatchEvent(event)
+    })
+    expect(zoomValue(container).textContent).toBe('100%')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(zoomValue(container).textContent).toBe('110%')
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    expect(zoomValue(container).textContent).toBe('110%')
+    expect(buttonByName('Zoom in').disabled).toBe(true)
+    expect(buttonByName('Zoom out').disabled).toBe(true)
+    expect(buttonByName('Reset zoom to 100%').disabled).toBe(true)
+    event = keyboardEvent({ key: '+', code: 'Equal', ctrlKey: true })
+    act(() => {
+      document.body.dispatchEvent(event)
+    })
+    expect(event.defaultPrevented).toBe(false)
+    expect(zoomValue(container).textContent).toBe('110%')
+    fireEvent.click(screen.getByRole('button', { name: 'Diagram' }))
+    expect(zoomValue(container).textContent).toBe('110%')
+    expect(buttonByName('Zoom in').disabled).toBe(false)
+
+    view.unmount()
+    event = keyboardEvent({ key: '+', code: 'Equal', ctrlKey: true })
+    act(() => {
+      window.dispatchEvent(event)
+    })
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it('zooms with Ctrl/Cmd wheel on the diagram viewport, preserves zoom across collapse/expand, and ignores wheel in list mode', () => {
+    const { container } = renderView()
+    const viewport = container.querySelector<HTMLElement>('.dsh-flow__viewport')
+    const canvas = container.querySelector<HTMLElement>('.dsh-flow__canvas')
+    const frame = container.querySelector<HTMLElement>('.dsh-flow__canvas-frame')
+    expect(viewport).not.toBeNull()
+    expect(canvas).not.toBeNull()
+    expect(frame).not.toBeNull()
+    if (viewport === null || canvas === null || frame === null) return
+
+    let event = wheelEvent({ deltaY: -100 })
+    act(() => {
+      viewport.dispatchEvent(event)
+    })
+    expect(event.defaultPrevented).toBe(false)
+    expect(zoomValue(container).textContent).toBe('100%')
+
+    event = wheelEvent({ deltaY: -100, ctrlKey: true })
+    act(() => {
+      viewport.dispatchEvent(event)
+    })
+    expect(event.defaultPrevented).toBe(true)
+    expect(zoomValue(container).textContent).toBe('110%')
+
+    event = wheelEvent({ deltaY: 100, metaKey: true })
+    act(() => {
+      viewport.dispatchEvent(event)
+    })
+    expect(event.defaultPrevented).toBe(true)
+    expect(zoomValue(container).textContent).toBe('100%')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(zoomValue(container).textContent).toBe('120%')
+    const expandedWidth = Number.parseFloat(frame.style.width)
+    const expandedHeight = Number.parseFloat(frame.style.height)
+    fireEvent.click(groupToggle(container, 'workflow:wf-1'))
+    expect(zoomValue(container).textContent).toBe('120%')
+    expect(canvas.style.transform).toBe('scale(1.2)')
+    expect(Number.parseFloat(frame.style.width)).toBeLessThan(expandedWidth)
+    expect(Number.parseFloat(frame.style.height)).toBeLessThan(expandedHeight)
+    fireEvent.click(groupToggle(container, 'workflow:wf-1'))
+    expect(Number.parseFloat(frame.style.width)).toBeCloseTo(expandedWidth, 3)
+    expect(Number.parseFloat(frame.style.height)).toBeCloseTo(expandedHeight, 3)
+
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    event = wheelEvent({ deltaY: -100, ctrlKey: true })
+    act(() => {
+      viewport.dispatchEvent(event)
+    })
+    expect(event.defaultPrevented).toBe(false)
+    expect(zoomValue(container).textContent).toBe('120%')
   })
 
   it('renders empty and truncated states', () => {

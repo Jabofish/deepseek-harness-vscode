@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -26,17 +27,23 @@ import type { TimelineState } from '@dsh-vscode/timeline'
 import { useI18n, type Locale, type Translate } from '../../i18n.js'
 import { Icon, type IconName } from '../../ui/Icon.js'
 import {
-  FLOW_AXIS_HEIGHT_UNITS,
+  clampFlowZoom,
   FLOW_COLUMN_WIDTH_UNITS,
-  FLOW_LABEL_WIDTH_UNITS,
+  FLOW_GROUP_HEADER_HEIGHT_UNITS,
+  FLOW_GROUP_HEADER_INSET_UNITS,
+  FLOW_GROUP_HEADER_TOP_INSET_UNITS,
   FLOW_ROW_HEIGHT_UNITS,
+  FLOW_ZOOM_DEFAULT_PERCENT,
+  FLOW_ZOOM_MAX_PERCENT,
+  FLOW_ZOOM_MIN_PERCENT,
+  FLOW_ZOOM_STEP_PERCENT,
+  flowNodeTime,
+  hiddenFlowNodeIds,
   layoutFlowDiagram,
   layoutRem,
-  type FlowLane,
+  orderFlowNodes,
 } from './flow-layout.js'
 import './flow.css'
-
-const ROLE_ORDER: readonly AgentFlowRole[] = ['agent', 'model', 'tool', 'subagent', 'workflow', 'team']
 
 const ROLE_ICON: Record<AgentFlowRole, IconName> = {
   agent: 'person',
@@ -93,28 +100,19 @@ function nodeDisplayName(node: AgentFlowNode | undefined, t: Translate): string 
   return node.label ?? kindLabel(node.kind, t)
 }
 
-function nodeSortTime(node: AgentFlowNode): number | undefined {
-  return node.startedAt ?? node.firstTokenAt ?? node.updatedAt ?? node.endedAt
-}
-
-function orderFlowNodes(nodes: readonly AgentFlowNode[]): readonly AgentFlowNode[] {
-  const indexed = nodes.map((node, index) => ({ node, index, time: nodeSortTime(node) }))
-  indexed.sort((left, right) => {
-    if (left.time !== undefined && right.time !== undefined)
-      return left.time - right.time || left.index - right.index
-    if (left.time !== undefined) return -1
-    if (right.time !== undefined) return 1
-    return left.index - right.index
-  })
-  return indexed.map((entry) => entry.node)
-}
-
 function formatFlowTime(value: number | undefined, locale: Locale, t: Translate): string {
   if (value === undefined || !Number.isFinite(value)) return t('flow.unknown')
   return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', {
     dateStyle: 'medium',
     timeStyle: 'medium',
   }).format(new Date(value))
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable || target.closest('[role="textbox"]') !== null) return true
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
 }
 
 function usageText(usage: TokenUsage | undefined, locale: Locale, t: Translate): string {
@@ -195,27 +193,36 @@ function relationsForNode(
 }
 
 /**
- * Flow tab: deterministic role lanes ordered by structured time (or projection
- * sequence where time is unknown), an accessible list alternative, and a
- * details pane over the same safe projection. Deep bodies stay in the chat
- * transcript and are only reachable through "Show in conversation".
+ * Flow tab: deterministic top-to-bottom role columns ordered by structured
+ * time (or projection sequence where time is unknown) with collapsible
+ * sub-invocation groups, an accessible list alternative, and a details pane
+ * over the same safe projection. Deep bodies stay in the chat transcript and
+ * are only reachable through "Show in conversation".
  */
 export const FlowView = memo(function FlowView(props: FlowViewProps): ReactElement {
   const { t, locale } = useI18n()
   const [selectedId, setSelectedId] = useState<string | undefined>()
+  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set())
+  const [zoomPercent, setZoomPercent] = useState(FLOW_ZOOM_DEFAULT_PERCENT)
   const [mode, setMode] = useState<FlowViewMode>('diagram')
   const rawMarkerId = useId()
   const markerId = `dsh-flow-arrow-${rawMarkerId.replace(/[^A-Za-z0-9_-]/gu, '')}`
   const relatedMarkerId = `${markerId}-related`
   const previousSessionRef = useRef(props.sessionId)
   const selectedControlRef = useRef<HTMLButtonElement | null>(null)
+  const groupToggleRefs = useRef(new Map<string, HTMLButtonElement>())
+  const pendingGroupFocusRef = useRef<string | undefined>(undefined)
   const shellRef = useRef<HTMLDivElement>(null)
+  const viewportRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (previousSessionRef.current === props.sessionId) return
     previousSessionRef.current = props.sessionId
     setSelectedId(undefined)
+    setCollapsedGroups(new Set())
+    setZoomPercent(FLOW_ZOOM_DEFAULT_PERCENT)
     selectedControlRef.current = null
+    pendingGroupFocusRef.current = undefined
   }, [props.sessionId])
 
   // The projector is session-scoped; source fields are compared by reference so
@@ -246,23 +253,35 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
   )
   const projection: AgentFlowProjection = useMemo(() => project(source), [project, source])
   const orderedNodes = useMemo(() => orderFlowNodes(projection.nodes), [projection.nodes])
-  const lanes = useMemo<readonly FlowLane[]>(
-    () =>
-      ROLE_ORDER.map((role) => ({
-        role,
-        nodes: orderedNodes.filter((node) => node.role === role),
-      })).filter((lane) => lane.nodes.length > 0),
-    [orderedNodes],
+  const empty = orderedNodes.every((node) => node.kind === 'agent')
+  const diagram = useMemo(
+    () => layoutFlowDiagram(projection.nodes, projection.edges, collapsedGroups),
+    [collapsedGroups, projection.edges, projection.nodes],
   )
-  const diagram = useMemo(() => layoutFlowDiagram(lanes, projection.edges), [lanes, projection.edges])
-  const canvasStyle = useMemo<CSSProperties>(
+  const zoomScale = zoomPercent / 100
+  const diagramStyles = useMemo<{
+    readonly canvas: CSSProperties
+    readonly frame: CSSProperties
+    readonly headers: CSSProperties
+  }>(
     () => ({
-      gridTemplateColumns: `${layoutRem(FLOW_LABEL_WIDTH_UNITS)} repeat(${diagram.columns}, ${layoutRem(FLOW_COLUMN_WIDTH_UNITS)})`,
-      gridTemplateRows: `${layoutRem(FLOW_AXIS_HEIGHT_UNITS)} repeat(${diagram.rows}, ${layoutRem(FLOW_ROW_HEIGHT_UNITS)})`,
-      width: layoutRem(diagram.widthUnits),
-      height: layoutRem(diagram.heightUnits),
+      canvas: {
+        gridTemplateColumns: `repeat(${diagram.columns}, ${layoutRem(FLOW_COLUMN_WIDTH_UNITS)})`,
+        gridTemplateRows: `repeat(${diagram.rows}, ${layoutRem(FLOW_ROW_HEIGHT_UNITS)})`,
+        width: layoutRem(diagram.widthUnits),
+        height: layoutRem(diagram.heightUnits),
+        transform: `scale(${zoomScale})`,
+      },
+      frame: {
+        width: layoutRem(diagram.widthUnits * zoomScale),
+        height: layoutRem(diagram.heightUnits * zoomScale),
+      },
+      headers: {
+        width: layoutRem(diagram.widthUnits * zoomScale),
+        gridTemplateColumns: `repeat(${diagram.columns}, ${layoutRem(FLOW_COLUMN_WIDTH_UNITS * zoomScale)})`,
+      },
     }),
-    [diagram],
+    [diagram, zoomScale],
   )
   const nodeById = useMemo(() => new Map(projection.nodes.map((node) => [node.id, node])), [projection.nodes])
   const relationsByNode = useMemo(() => {
@@ -282,11 +301,86 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     [props.timeline.nodes],
   )
   const omittedSourceIds = useMemo(() => new Set(props.omittedNodeIds ?? []), [props.omittedNodeIds])
-  const selected = selectedId === undefined ? undefined : nodeById.get(selectedId)
+  const selectedCandidate = selectedId === undefined ? undefined : nodeById.get(selectedId)
+  const selected =
+    selectedCandidate !== undefined && (mode === 'list' || diagram.visibleNodeIds.has(selectedCandidate.id))
+      ? selectedCandidate
+      : undefined
   const selectedRelations = useMemo(
     () => (selected === undefined ? [] : relationsForNode(selected.id, relationsByNode, nodeById)),
     [nodeById, relationsByNode, selected],
   )
+  useLayoutEffect(() => {
+    const pending = pendingGroupFocusRef.current
+    if (pending === undefined) return
+    const button = groupToggleRefs.current.get(pending)
+    pendingGroupFocusRef.current = undefined
+    if (button !== undefined && button.isConnected) button.focus()
+  }, [collapsedGroups, diagram])
+  const toggleGroup = useCallback(
+    (groupId: string): void => {
+      pendingGroupFocusRef.current = groupId
+      const next = new Set(collapsedGroups)
+      if (next.has(groupId)) next.delete(groupId)
+      else next.add(groupId)
+      setCollapsedGroups(next)
+      if (
+        selectedId !== undefined &&
+        hiddenFlowNodeIds(projection.nodes, projection.edges, next).has(selectedId)
+      ) {
+        setSelectedId(undefined)
+        selectedControlRef.current = null
+      }
+    },
+    [collapsedGroups, projection.edges, projection.nodes, selectedId],
+  )
+  const adjustZoom = useCallback((delta: number): void => {
+    setZoomPercent((previous) => clampFlowZoom(previous + delta))
+  }, [])
+  const resetZoom = useCallback((): void => {
+    setZoomPercent(FLOW_ZOOM_DEFAULT_PERCENT)
+  }, [])
+
+  useEffect(() => {
+    if (mode !== 'diagram' || empty) return
+    const viewport = viewportRef.current
+    if (viewport === null) return
+    const handleWheel = (event: WheelEvent): void => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.deltaY === 0) return
+      adjustZoom(event.deltaY < 0 ? FLOW_ZOOM_STEP_PERCENT : -FLOW_ZOOM_STEP_PERCENT)
+    }
+    viewport.addEventListener('wheel', handleWheel, { passive: false })
+    return () => viewport.removeEventListener('wheel', handleWheel)
+  }, [adjustZoom, empty, mode])
+
+  useEffect(() => {
+    if (mode !== 'diagram' || empty) return
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return
+      if (isEditableTarget(event.target)) return
+      let delta: number | undefined
+      let reset = false
+      if (event.key === '+' || event.key === '=' || event.code === 'NumpadAdd') {
+        delta = FLOW_ZOOM_STEP_PERCENT
+      } else if (event.key === '-' || event.code === 'NumpadSubtract') {
+        delta = -FLOW_ZOOM_STEP_PERCENT
+      } else if (event.key === '0' || event.code === 'Numpad0') {
+        reset = true
+      } else {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
+      if (reset) resetZoom()
+      else if (delta !== undefined) adjustZoom(delta)
+    }
+    window.addEventListener('keydown', handleKeyDown, { capture: true })
+    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true })
+  }, [adjustZoom, empty, mode, resetZoom])
   const related = useMemo<{ edgeIds: Set<string>; nodeIds: Set<string> }>(() => {
     const edgeIds = new Set<string>()
     const nodeIds = new Set<string>()
@@ -357,7 +451,6 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
 
   // A session with no activity yet projects only the session's structural
   // agent root; treat that as the empty state rather than an agent-only lane.
-  const empty = orderedNodes.every((node) => node.kind === 'agent')
   const visibleNodeCount = empty ? 0 : orderedNodes.length
 
   return (
@@ -388,6 +481,47 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
             {t('flow.view.list')}
           </button>
         </div>
+        <div className="dsh-flow__zoom" role="group" aria-label={t('flow.zoom.controls')}>
+          <button
+            type="button"
+            className="dsh-flow__zoom-button"
+            aria-label={t('flow.zoom.out')}
+            title={t('flow.zoom.out')}
+            disabled={mode === 'list' || empty || zoomPercent <= FLOW_ZOOM_MIN_PERCENT}
+            onClick={() => adjustZoom(-FLOW_ZOOM_STEP_PERCENT)}
+          >
+            <Icon name="remove" />
+          </button>
+          <span
+            className="dsh-flow__zoom-value"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            aria-label={t('flow.zoom.value', { value: zoomPercent })}
+          >
+            {`${zoomPercent}%`}
+          </span>
+          <button
+            type="button"
+            className="dsh-flow__zoom-button"
+            aria-label={t('flow.zoom.in')}
+            title={t('flow.zoom.in')}
+            disabled={mode === 'list' || empty || zoomPercent >= FLOW_ZOOM_MAX_PERCENT}
+            onClick={() => adjustZoom(FLOW_ZOOM_STEP_PERCENT)}
+          >
+            <Icon name="add" />
+          </button>
+          <button
+            type="button"
+            className="dsh-flow__zoom-button"
+            aria-label={t('flow.zoom.reset')}
+            title={t('flow.zoom.reset')}
+            disabled={mode === 'list' || empty || zoomPercent === FLOW_ZOOM_DEFAULT_PERCENT}
+            onClick={resetZoom}
+          >
+            <Icon name="refresh" />
+          </button>
+        </div>
         <span className="dsh-flow__count">{nodeCountLabel(visibleNodeCount, t)}</span>
       </div>
       {projection.truncated ? (
@@ -396,104 +530,171 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
         </p>
       ) : null}
       <div className="dsh-flow__stage">
-        <div className="dsh-flow__viewport">
+        <div ref={viewportRef} className="dsh-flow__viewport">
           {empty ? (
             <p className="dsh-flow__empty">{t('flow.empty')}</p>
           ) : mode === 'diagram' ? (
             <div className="dsh-flow__diagram" role="group" aria-label={t('flow.diagramAria')}>
-              <div className="dsh-flow__canvas" style={canvasStyle}>
-                <p className="dsh-flow__axis-label" style={{ gridColumn: '1 / -1', gridRow: 1 }}>
-                  {t('flow.axis')}
-                </p>
-                <svg
-                  className="dsh-flow__edges"
-                  viewBox={`0 0 ${diagram.widthUnits} ${diagram.heightUnits}`}
-                  preserveAspectRatio="none"
-                  aria-hidden="true"
-                  focusable="false"
-                >
-                  <defs>
-                    <marker
-                      id={markerId}
-                      viewBox="0 0 8 8"
-                      refX="7"
-                      refY="4"
-                      markerWidth="8"
-                      markerHeight="8"
-                      markerUnits="userSpaceOnUse"
-                      orient="auto-start-reverse"
-                    >
-                      <path d="M 0 0 L 8 4 L 0 8 z" className="dsh-flow__edge-arrow" />
-                    </marker>
-                    <marker
-                      id={relatedMarkerId}
-                      viewBox="0 0 8 8"
-                      refX="7"
-                      refY="4"
-                      markerWidth="8"
-                      markerHeight="8"
-                      markerUnits="userSpaceOnUse"
-                      orient="auto-start-reverse"
-                    >
-                      <path
-                        d="M 0 0 L 8 4 L 0 8 z"
-                        className="dsh-flow__edge-arrow dsh-flow__edge-arrow--related"
-                      />
-                    </marker>
-                  </defs>
-                  {diagram.edges.map(({ edge, path }) => {
-                    const isRelated = related.edgeIds.has(edge.id)
-                    return (
-                      <g
-                        key={edge.id}
-                        className={`dsh-flow__edge${isRelated ? ' dsh-flow__edge--related' : ''}`}
-                        data-flow-edge={edge.id}
-                        data-flow-kind={edge.kind}
-                        data-flow-from={edge.from}
-                        data-flow-to={edge.to}
-                        {...(isRelated ? { 'data-related': 'true' } : {})}
-                      >
-                        <title>
-                          {t('flow.edgeLabel', {
-                            from: nodeDisplayName(nodeById.get(edge.from), t),
-                            to: nodeDisplayName(nodeById.get(edge.to), t),
-                            relation: relationLabel(edge, t),
-                          })}
-                        </title>
-                        <path
-                          className="dsh-flow__edge-path"
-                          d={path}
-                          markerEnd={`url(#${isRelated ? relatedMarkerId : markerId})`}
-                        />
-                      </g>
-                    )
-                  })}
-                </svg>
-                {lanes.map((lane, row) => (
+              <p className="dsh-flow__axis-label">
+                <Icon name="arrow-down" />
+                <span>{t('flow.axis')}</span>
+              </p>
+              <div className="dsh-flow__headers" style={diagramStyles.headers}>
+                {diagram.roles.map((role, column) => (
                   <h3
-                    key={lane.role}
+                    key={role}
                     className="dsh-flow__lane-head"
-                    data-flow-role={lane.role}
-                    style={{ gridColumn: 1, gridRow: row + 2 }}
+                    data-flow-role={role}
+                    style={{ gridColumn: column + 1 }}
                   >
-                    <Icon name={ROLE_ICON[lane.role]} />
-                    <span>{roleLabel(lane.role, t)}</span>
+                    <Icon name={ROLE_ICON[role]} />
+                    <span>{roleLabel(role, t)}</span>
                   </h3>
                 ))}
-                {diagram.placements.map((placement) => (
-                  <FlowNodeButton
-                    key={placement.node.id}
-                    node={placement.node}
-                    column={placement.column}
-                    row={placement.row}
-                    selected={selectedId === placement.node.id}
-                    related={related.nodeIds.has(placement.node.id)}
-                    locale={locale}
-                    t={t}
-                    onSelect={selectNode}
-                    onKeyDown={handleNodeKeyDown}
-                  />
-                ))}
+              </div>
+              <div className="dsh-flow__canvas-frame" style={diagramStyles.frame}>
+                <div className="dsh-flow__canvas" style={diagramStyles.canvas}>
+                  {diagram.groups.map((group) => (
+                    <div
+                      key={`group-background:${group.id}`}
+                      className="dsh-flow__group"
+                      aria-hidden="true"
+                      data-flow-group={group.id}
+                      data-flow-group-depth={group.depth}
+                      style={{
+                        left: layoutRem(group.x),
+                        top: layoutRem(group.y),
+                        width: layoutRem(group.width),
+                        height: layoutRem(group.height),
+                      }}
+                    />
+                  ))}
+                  <svg
+                    className="dsh-flow__edges"
+                    viewBox={`0 0 ${diagram.widthUnits} ${diagram.heightUnits}`}
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                    focusable="false"
+                  >
+                    <defs>
+                      <marker
+                        id={markerId}
+                        viewBox="0 0 8 8"
+                        refX="7"
+                        refY="4"
+                        markerWidth="8"
+                        markerHeight="8"
+                        markerUnits="userSpaceOnUse"
+                        orient="auto-start-reverse"
+                      >
+                        <path d="M 0 0 L 8 4 L 0 8 z" className="dsh-flow__edge-arrow" />
+                      </marker>
+                      <marker
+                        id={relatedMarkerId}
+                        viewBox="0 0 8 8"
+                        refX="7"
+                        refY="4"
+                        markerWidth="8"
+                        markerHeight="8"
+                        markerUnits="userSpaceOnUse"
+                        orient="auto-start-reverse"
+                      >
+                        <path
+                          d="M 0 0 L 8 4 L 0 8 z"
+                          className="dsh-flow__edge-arrow dsh-flow__edge-arrow--related"
+                        />
+                      </marker>
+                    </defs>
+                    {diagram.edges.map(({ edge, path }) => {
+                      const isRelated = related.edgeIds.has(edge.id)
+                      return (
+                        <g
+                          key={edge.id}
+                          className={`dsh-flow__edge${isRelated ? ' dsh-flow__edge--related' : ''}`}
+                          data-flow-edge={edge.id}
+                          data-flow-kind={edge.kind}
+                          data-flow-from={edge.from}
+                          data-flow-to={edge.to}
+                          {...(isRelated ? { 'data-related': 'true' } : {})}
+                        >
+                          <title>
+                            {t('flow.edgeLabel', {
+                              from: nodeDisplayName(nodeById.get(edge.from), t),
+                              to: nodeDisplayName(nodeById.get(edge.to), t),
+                              relation: relationLabel(edge, t),
+                            })}
+                          </title>
+                          <path
+                            className="dsh-flow__edge-path"
+                            d={path}
+                            markerEnd={`url(#${isRelated ? relatedMarkerId : markerId})`}
+                          />
+                        </g>
+                      )
+                    })}
+                  </svg>
+                  {diagram.groups.map((group) => {
+                    const root = group.root
+                    const expanded = !group.collapsed
+                    const groupName = nodeDisplayName(root, t)
+                    const label = t('flow.groupLabel', {
+                      kind: kindLabel(root.kind, t),
+                      name: groupName,
+                    })
+                    const toggleLabel = expanded
+                      ? t('flow.group.collapse', { group: label })
+                      : t('flow.group.expand', { group: label })
+                    return (
+                      <div
+                        key={`group-header:${group.id}`}
+                        className="dsh-flow__group-header"
+                        data-flow-group={group.id}
+                        data-flow-group-depth={group.depth}
+                        data-flow-role={root.role}
+                        style={{
+                          left: layoutRem(group.x + FLOW_GROUP_HEADER_INSET_UNITS),
+                          top: layoutRem(group.y + FLOW_GROUP_HEADER_TOP_INSET_UNITS),
+                          width: layoutRem(group.width - 2 * FLOW_GROUP_HEADER_INSET_UNITS),
+                          height: layoutRem(FLOW_GROUP_HEADER_HEIGHT_UNITS),
+                        }}
+                      >
+                        <span className="dsh-flow__group-label" title={label}>
+                          <Icon name={ROLE_ICON[root.role]} />
+                          <span>{label}</span>
+                        </span>
+                        <button
+                          type="button"
+                          className="dsh-flow__group-toggle"
+                          data-flow-group-toggle={group.id}
+                          aria-expanded={expanded}
+                          aria-label={toggleLabel}
+                          title={toggleLabel}
+                          ref={(element) => {
+                            if (element === null) groupToggleRefs.current.delete(group.id)
+                            else groupToggleRefs.current.set(group.id, element)
+                          }}
+                          onClick={() => toggleGroup(group.id)}
+                        >
+                          <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
+                        </button>
+                      </div>
+                    )
+                  })}
+                  {diagram.placements.map((placement) => (
+                    <FlowNodeButton
+                      key={placement.node.id}
+                      node={placement.node}
+                      column={placement.column}
+                      row={placement.row}
+                      selected={selectedId === placement.node.id}
+                      related={related.nodeIds.has(placement.node.id)}
+                      locale={locale}
+                      t={t}
+                      onSelect={selectNode}
+                      onKeyDown={handleNodeKeyDown}
+                    />
+                  ))}
+                </div>
               </div>
             </div>
           ) : (
@@ -546,7 +747,7 @@ const FlowNodeButton = memo(function FlowNodeButton(props: {
   readonly onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>, nodeId: string) => void
 }): ReactElement {
   const { node, t, locale } = props
-  const time = nodeSortTime(node)
+  const time = flowNodeTime(node)
   return (
     <button
       className="dsh-flow__node"
@@ -554,7 +755,7 @@ const FlowNodeButton = memo(function FlowNodeButton(props: {
       data-flow-role={node.role}
       data-flow-node-id={node.id}
       {...(props.related ? { 'data-related': 'true' } : {})}
-      style={{ gridColumn: props.column + 2, gridRow: props.row + 2 }}
+      style={{ gridColumn: props.column + 1, gridRow: props.row + 1 }}
       aria-pressed={props.selected}
       onClick={(event) => props.onSelect(node.id, event.currentTarget)}
       onKeyDown={(event) => props.onKeyDown(event, node.id)}

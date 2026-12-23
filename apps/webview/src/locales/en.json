@@ -2241,5 +2241,13 @@
   "flow.noSourceNode": "This item has no conversation row to show.",
   "flow.sourceUnavailable": "This item is not in the loaded conversation window.",
   "flow.sourceOmitted": "Its full content is omitted from the loaded transcript; the conversation row can still be shown.",
-  "flow.edgeLabel": "{from} → {to} ({relation})"
+  "flow.edgeLabel": "{from} → {to} ({relation})",
+  "flow.groupLabel": "{kind} · {name}",
+  "flow.group.expand": "Expand {group}",
+  "flow.group.collapse": "Collapse {group}",
+  "flow.zoom.controls": "Diagram zoom",
+  "flow.zoom.in": "Zoom in",
+  "flow.zoom.out": "Zoom out",
+  "flow.zoom.reset": "Reset zoom to 100%",
+  "flow.zoom.value": "Zoom {value}%"
 }

@@ -2241,5 +2241,13 @@
   "flow.noSourceNode": "该项没有可显示的对话记录。",
   "flow.sourceUnavailable": "该项不在已加载的对话窗口中。",
   "flow.sourceOmitted": "其完整内容已从加载的记录中省略；仍可显示对话行。",
-  "flow.edgeLabel": "{from} → {to}（{relation}）"
+  "flow.edgeLabel": "{from} → {to}（{relation}）",
+  "flow.groupLabel": "{kind} · {name}",
+  "flow.group.expand": "展开 {group}",
+  "flow.group.collapse": "收起 {group}",
+  "flow.zoom.controls": "图示缩放",
+  "flow.zoom.in": "放大",
+  "flow.zoom.out": "缩小",
+  "flow.zoom.reset": "重置缩放为 100%",
+  "flow.zoom.value": "缩放 {value}%"
 }

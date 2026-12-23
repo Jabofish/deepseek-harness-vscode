@@ -119,19 +119,19 @@ Existing component/protocol foundation: [features/models/ModelPicker.spec.tsx](.
 
 Existing component/protocol foundation: [features/chat/Timeline.spec.tsx](../apps/webview/src/features/chat/Timeline.spec.tsx).
 
-| ID      | Action or situation                                   | Observable outcome                                          | Browser |
-| ------- | ----------------------------------------------------- | ----------------------------------------------------------- | ------- |
-| READ-01 | Follow streamed output or a new turn                  | The actual latest text remains visible                      | B       |
-| READ-02 | Read earlier content while output continues           | Keep the selected source and observed reading position      | B       |
-| READ-03 | Resize the panel/composer or switch layout            | Keep reading content or following intent                    | B       |
-| READ-04 | Load older history while streaming or moving          | Preserve current intent and do not duplicate content        | B       |
-| READ-05 | Jump/reveal during layout or history correction       | The newest explicit navigation wins                         | B       |
-| READ-06 | Receive delayed images or earlier content growth      | Preserve reader position; follow the tail when requested    | B       |
-| READ-07 | Hide/reveal or switch sessions during output          | Recover the correct session and reading mode                | B       |
-| READ-08 | Render code, tables, math, frontmatter and long links | Keep content intact and overflow locally bounded            | G       |
-| READ-09 | Copy text/code and follow a link                      | Copy exact content; refuse/retry links visibly              | G       |
-| READ-10 | Finish, fail or interrupt a streamed answer           | Render truthful terminal state without losing accepted text | G       |
-| READ-11 | Open Flow, inspect a node and reveal it in chat       | Show lanes/links, Unknown gaps and reveal availability      | G       |
+| ID      | Action or situation                                               | Observable outcome                                                         | Browser |
+| ------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------- | ------- |
+| READ-01 | Follow streamed output or a new turn                              | The actual latest text remains visible                                     | B       |
+| READ-02 | Read earlier content while output continues                       | Keep the selected source and observed reading position                     | B       |
+| READ-03 | Resize the panel/composer or switch layout                        | Keep reading content or following intent                                   | B       |
+| READ-04 | Load older history while streaming or moving                      | Preserve current intent and do not duplicate content                       | B       |
+| READ-05 | Jump/reveal during layout or history correction                   | The newest explicit navigation wins                                        | B       |
+| READ-06 | Receive delayed images or earlier content growth                  | Preserve reader position; follow the tail when requested                   | B       |
+| READ-07 | Hide/reveal or switch sessions during output                      | Recover the correct session and reading mode                               | B       |
+| READ-08 | Render code, tables, math, frontmatter and long links             | Keep content intact and overflow locally bounded                           | G       |
+| READ-09 | Copy text/code and follow a link                                  | Copy exact content; refuse/retry links visibly                             | G       |
+| READ-10 | Finish, fail or interrupt a streamed answer                       | Render truthful terminal state without losing accepted text                | G       |
+| READ-11 | Open Flow, zoom the diagram, inspect a node and reveal it in chat | Show lanes/links, zoom bounds/scroll, Unknown gaps and reveal availability | G       |
 
 ## Tools, reasoning and process details
 

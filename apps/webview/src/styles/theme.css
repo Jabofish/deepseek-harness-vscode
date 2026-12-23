@@ -54,6 +54,8 @@ html[data-dsh-theme='system'] {
   --dsh-flow-subagent: var(--vscode-charts-green, var(--dsh-success));
   --dsh-flow-workflow: var(--vscode-charts-red, var(--dsh-danger));
   --dsh-flow-team: var(--vscode-charts-orange, var(--dsh-warning));
+  --dsh-flow-group-bg: color-mix(in srgb, var(--dsh-info) 8%, transparent);
+  --dsh-flow-group-border: var(--dsh-border-color);
 }
 
 :root[data-dsh-theme='light'],
@@ -225,6 +227,8 @@ html[data-dsh-theme='system'] {
   --dsh-flow-subagent: var(--dsh-theme-flow-subagent);
   --dsh-flow-workflow: var(--dsh-theme-flow-workflow);
   --dsh-flow-team: var(--dsh-theme-flow-team);
+  --dsh-flow-group-bg: color-mix(in srgb, var(--dsh-theme-info) 8%, transparent);
+  --dsh-flow-group-border: var(--dsh-theme-border);
   --dsh-scrollbar-thumb: var(--dsh-theme-scrollbar-thumb);
   --dsh-scrollbar-thumb-hover: var(--dsh-theme-scrollbar-thumb-hover);
   --dsh-scrollbar-thumb-active: var(--dsh-theme-scrollbar-thumb-active);
