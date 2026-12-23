@@ -544,7 +544,7 @@ describe('App connected rendering', () => {
     expect(screen.queryByRole('heading', { name: 'Opening session…' })).toBeNull()
   })
 
-  it('adds the Flow tab, supports tab keyboard navigation and reveals a source row in chat', () => {
+  it('adds the Flow tab, supports tab keyboard navigation and reveals a source row in chat', async () => {
     const initial = connectedState(true)
     currentStore = storeFor({
       ...initial,
@@ -555,7 +555,7 @@ describe('App connected rendering', () => {
     })
     const view = render(<App />)
     const chatTab = screen.getByRole('tab', { name: 'Chat' })
-    const flowTab = screen.getByRole('tab', { name: 'Flow' })
+    const flowTab = await screen.findByRole('tab', { name: 'Flow' })
     expect(chatTab.getAttribute('aria-selected')).toBe('true')
     expect(flowTab.getAttribute('aria-selected')).toBe('false')
 
@@ -603,7 +603,7 @@ describe('App connected rendering', () => {
     })
     const readAgentFlow = vi.spyOn(currentStore, 'readAgentFlow')
     const view = render(<App />)
-    fireEvent.click(screen.getByRole('tab', { name: 'Flow' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Flow' }))
     await waitFor(() => expect(readAgentFlow).toHaveBeenCalledWith('child-1', expect.any(AbortSignal)))
     expect(view.container.querySelector('[data-flow-node-id="subagent:child-1"]')).not.toBeNull()
   })
@@ -671,7 +671,7 @@ describe('App connected rendering', () => {
       truncated: false,
     })
     const view = render(<App />)
-    fireEvent.click(screen.getByRole('tab', { name: 'Flow' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Flow' }))
     await waitFor(() =>
       expect(view.container.querySelector('[data-flow-node-id="model:child-m1"]')).not.toBeNull(),
     )
@@ -683,6 +683,172 @@ describe('App connected rendering', () => {
     await waitFor(() =>
       expect(view.container.querySelector('.dsh-flow__payload-text')?.textContent).toBe('CHILD_PAYLOAD_BODY'),
     )
+  })
+
+  it('shows the Flow tab only when Developer Tools is enabled', async () => {
+    currentStore = {
+      ...storeFor(connectedState(true)),
+      readDshSettings: vi.fn().mockResolvedValue(dshUiSettingsSnapshot(true, undefined, 'compact')),
+    }
+    render(<App />)
+    expect(await screen.findByRole('tab', { name: 'Flow' })).toBeDefined()
+    expect(screen.getByRole('tab', { name: 'Trajectory' })).toBeDefined()
+  })
+
+  it('hides the Flow and Trajectory tabs when Developer Tools is disabled with compact usage', async () => {
+    currentStore = {
+      ...storeFor(connectedState(true)),
+      readDshSettings: vi.fn().mockResolvedValue(dshUiSettingsSnapshot(false, undefined, 'compact')),
+    }
+    render(<App />)
+    await waitFor(() =>
+      expect(screen.getByTestId('timeline').getAttribute('data-performance-usage')).toBe('compact'),
+    )
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    expect(screen.queryByRole('tab', { name: 'Flow' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: 'Trajectory' })).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Chat' }).getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('keeps the Flow tab hidden when detailed usage enables Trajectory without Developer Tools', async () => {
+    currentStore = {
+      ...storeFor(connectedState(true)),
+      readDshSettings: vi.fn().mockResolvedValue(dshUiSettingsSnapshot(false, undefined, 'detailed')),
+    }
+    render(<App />)
+    expect(await screen.findByRole('tab', { name: 'Trajectory' })).toBeDefined()
+    expect(screen.queryByRole('tab', { name: 'Flow' })).toBeNull()
+  })
+
+  it('keeps the Flow tab hidden while the settings snapshot is not accepted', async () => {
+    const readDshSettings = vi.fn(() => new Promise<DshSettingsSnapshot>(() => undefined))
+    currentStore = { ...storeFor(connectedState(true)), readDshSettings }
+    render(<App />)
+    await waitFor(() => expect(readDshSettings).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('tab', { name: 'Flow' })).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Chat' }).getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('keeps the Flow tab hidden after a failed settings read', async () => {
+    const readDshSettings = vi.fn().mockRejectedValue(new Error('offline'))
+    currentStore = { ...storeFor(connectedState(true)), readDshSettings }
+    render(<App />)
+    await waitFor(() => expect(readDshSettings).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByRole('tab', { name: 'Flow' })).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Chat' }).getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('excludes Flow from tab keyboard navigation when Developer Tools is disabled', async () => {
+    currentStore = {
+      ...storeFor(connectedState(true)),
+      readDshSettings: vi.fn().mockResolvedValue(dshUiSettingsSnapshot(false, undefined, 'detailed')),
+    }
+    render(<App />)
+    const chatTab = screen.getByRole('tab', { name: 'Chat' })
+    const trajectoryTab = await screen.findByRole('tab', { name: 'Trajectory' })
+    expect(screen.queryByRole('tab', { name: 'Flow' })).toBeNull()
+
+    chatTab.focus()
+    fireEvent.keyDown(chatTab, { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(trajectoryTab)
+    expect(trajectoryTab.getAttribute('aria-selected')).toBe('true')
+
+    fireEvent.keyDown(trajectoryTab, { key: 'End' })
+    expect(document.activeElement).toBe(trajectoryTab)
+    expect(trajectoryTab.getAttribute('aria-selected')).toBe('true')
+
+    fireEvent.keyDown(trajectoryTab, { key: 'Home' })
+    expect(document.activeElement).toBe(chatTab)
+    expect(chatTab.getAttribute('aria-selected')).toBe('true')
+
+    fireEvent.keyDown(chatTab, { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(trajectoryTab)
+    fireEvent.keyDown(trajectoryTab, { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(chatTab)
+
+    chatTab.focus()
+    fireEvent.keyDown(chatTab, { key: 'End' })
+    expect(document.activeElement).toBe(trajectoryTab)
+  })
+
+  it('keeps Chat as the only tab and keyboard target when no secondary view is available', async () => {
+    currentStore = {
+      ...storeFor(connectedState(true)),
+      readDshSettings: vi.fn().mockResolvedValue(dshUiSettingsSnapshot(false, undefined, 'compact')),
+    }
+    render(<App />)
+    await waitFor(() =>
+      expect(screen.getByTestId('timeline').getAttribute('data-performance-usage')).toBe('compact'),
+    )
+    const chatTab = screen.getByRole('tab', { name: 'Chat' })
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    chatTab.focus()
+    for (const key of ['ArrowRight', 'ArrowLeft', 'Home', 'End']) {
+      fireEvent.keyDown(chatTab, { key })
+      expect(document.activeElement).toBe(chatTab)
+      expect(chatTab.getAttribute('aria-selected')).toBe('true')
+    }
+  })
+
+  it('restores focus to Chat when Trajectory becomes unavailable', async () => {
+    let usage: 'compact' | 'detailed' = 'detailed'
+    let currentState = connectedState(true)
+    const readDshSettings = vi.fn(() => Promise.resolve(dshUiSettingsSnapshot(false, undefined, usage)))
+    const store: AppStore = {
+      ...storeFor(currentState),
+      getState: () => currentState,
+      readDshSettings,
+    }
+    currentStore = store
+    const view = render(<App />)
+    const trajectoryTab = await screen.findByRole('tab', { name: 'Trajectory' })
+    trajectoryTab.focus()
+    fireEvent.click(trajectoryTab)
+    expect(trajectoryTab.getAttribute('aria-selected')).toBe('true')
+
+    usage = 'compact'
+    currentState = { ...currentState, connectionEpoch: 2 }
+    view.rerender(<App />)
+
+    await waitFor(() => expect(readDshSettings).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Trajectory' })).toBeNull())
+    const chatTab = screen.getByRole('tab', { name: 'Chat' })
+    expect(chatTab.getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(chatTab)
+    expect(screen.getByTestId('timeline')).toBeDefined()
+  })
+
+  it('returns to Chat and restores focus when Developer Tools is disabled while Flow is active', async () => {
+    let enabled = true
+    let currentState = connectedState(true)
+    const readDshSettings = vi.fn(() => Promise.resolve(dshUiSettingsSnapshot(enabled, undefined, 'compact')))
+    const store: AppStore = {
+      ...storeFor(currentState),
+      getState: () => currentState,
+      readDshSettings,
+    }
+    currentStore = store
+    const view = render(<App />)
+    const flowTab = await screen.findByRole('tab', { name: 'Flow' })
+    flowTab.focus()
+    fireEvent.click(flowTab)
+    expect(flowTab.getAttribute('aria-selected')).toBe('true')
+    expect(document.getElementById('dsh-conversation-panel-flow')).not.toBeNull()
+
+    enabled = false
+    currentState = { ...currentState, connectionEpoch: 2 }
+    view.rerender(<App />)
+
+    await waitFor(() => expect(readDshSettings).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Flow' })).toBeNull())
+    const chatTab = screen.getByRole('tab', { name: 'Chat' })
+    expect(chatTab.getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(chatTab)
+    expect(screen.getByTestId('timeline')).toBeDefined()
+    expect(document.getElementById('dsh-conversation-panel-flow')).toBeNull()
   })
 
   it('keeps the sidebar empty-session behaviour unchanged', () => {

@@ -199,33 +199,50 @@ const useAppControllerImpl = () => {
     t,
   })
   const conversationView =
-    selectedConversationView === 'trajectory' && !trajectoryAvailable ? 'chat' : selectedConversationView
+    (selectedConversationView === 'trajectory' && !trajectoryAvailable) ||
+    (selectedConversationView === 'flow' && !codingToolsEnabled)
+      ? 'chat'
+      : selectedConversationView
   if (conversationView !== selectedConversationView) setConversationView(conversationView)
-  const trajectoryHadFocus = useRef(false)
+  const gatedViewHadFocus = useRef<'trajectory' | 'flow' | undefined>(undefined)
   useLayoutEffect(() => {
     const trackFocus = (event: FocusEvent): void => {
       const target = event.target
-      trajectoryHadFocus.current =
-        target instanceof Element &&
+      if (!(target instanceof Element)) {
+        gatedViewHadFocus.current = undefined
+        return
+      }
+      gatedViewHadFocus.current =
         target.closest(
           `#${CONVERSATION_VIEW_IDS.trajectory.tab}, #${CONVERSATION_VIEW_IDS.trajectory.panel}`,
         ) !== null
+          ? 'trajectory'
+          : target.closest(`#${CONVERSATION_VIEW_IDS.flow.tab}, #${CONVERSATION_VIEW_IDS.flow.panel}`) !==
+              null
+            ? 'flow'
+            : undefined
     }
     document.addEventListener('focusin', trackFocus)
     return () => document.removeEventListener('focusin', trackFocus)
   }, [])
   useLayoutEffect(() => {
-    if (trajectoryAvailable) return
-    if (trajectoryHadFocus.current && document.activeElement === document.body)
+    const focusedView = gatedViewHadFocus.current
+    const hidden =
+      (focusedView === 'trajectory' && !trajectoryAvailable) ||
+      (focusedView === 'flow' && !codingToolsEnabled)
+    if (!hidden) return
+    if (document.activeElement === document.body)
       document.getElementById(CONVERSATION_VIEW_IDS.chat.tab)?.focus()
-    trajectoryHadFocus.current = false
-  }, [trajectoryAvailable])
+    gatedViewHadFocus.current = undefined
+  }, [trajectoryAvailable, codingToolsEnabled])
   const onConversationTabKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLButtonElement>): void => {
       const current = event.currentTarget.dataset.conversationView
-      const views: readonly ('chat' | 'trajectory' | 'flow')[] = trajectoryAvailable
-        ? ['chat', 'trajectory', 'flow']
-        : ['chat', 'flow']
+      const views: readonly ('chat' | 'trajectory' | 'flow')[] = [
+        'chat',
+        ...(trajectoryAvailable ? (['trajectory'] as const) : []),
+        ...(codingToolsEnabled ? (['flow'] as const) : []),
+      ]
       if (current === undefined || !views.includes(current as 'chat' | 'trajectory' | 'flow')) return
       const currentIndex = views.indexOf(current as 'chat' | 'trajectory' | 'flow')
       let nextIndex: number | undefined
@@ -242,7 +259,7 @@ const useAppControllerImpl = () => {
       setConversationView(next)
       document.getElementById(CONVERSATION_VIEW_IDS[next].tab)?.focus()
     },
-    [trajectoryAvailable],
+    [trajectoryAvailable, codingToolsEnabled],
   )
 
   const setConversationFontSize = useCallback((next: ConversationFontSize): void => {
