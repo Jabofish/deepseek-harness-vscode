@@ -146,13 +146,27 @@ export class ProtocolClient {
   }
 
   /** Request the staged, strict feature surface without widening legacy schemas. */
-  public featureRequest<T>(request: FeatureRequest): Promise<T> {
+  public featureRequest<T>(request: FeatureRequest, signal?: AbortSignal): Promise<T> {
     if (this.disposed) return Promise.reject(new Error(translate('app.error.disposed')))
+    if (signal?.aborted === true) return Promise.reject(new DOMException('Cancelled', 'AbortError'))
     const parsed = featureWebviewEnvelopeSchema.parse({
       protocolVersion: PROTOCOL_VERSION,
       message: request,
     }).message
-    return this.sendRequest({ protocolVersion: PROTOCOL_VERSION, message: parsed }, 'feature.response')
+    const result = this.sendRequest<T>(
+      { protocolVersion: PROTOCOL_VERSION, message: parsed },
+      'feature.response',
+    )
+    if (signal === undefined) return result
+    const abort = (): void => {
+      const pending = this.takePending(request.requestId, 'feature.response')
+      if (pending === undefined) return
+      this.cancelTimedOutRequest(request.requestId)
+      pending.reject(new DOMException('Cancelled', 'AbortError'))
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+    return result.finally(() => signal.removeEventListener('abort', abort))
   }
 
   private sendRequest<T>(
@@ -175,7 +189,8 @@ export class ProtocolClient {
           parsed.type === 'session.sendPrompt' ||
           parsed.type === 'subagent.send' ||
           parsed.type === 'mods.band.read' ||
-          parsed.type === 'mods.band.press'
+          parsed.type === 'mods.band.press' ||
+          parsed.type === 'flow.read'
         )
           this.cancelTimedOutRequest(parsed.requestId)
       }, timeoutMs)

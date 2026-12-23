@@ -829,3 +829,143 @@ describe('editor surface request protocol', () => {
       expect(webviewRequestSchema.safeParse(rejected).success).toBe(false)
   })
 })
+
+describe('agent flow read feature protocol', () => {
+  const projection = {
+    nodes: [
+      {
+        id: 'model:1',
+        agentId: 'agent:child-1',
+        kind: 'model',
+        role: 'model',
+        status: 'completed',
+        label: 'deepseek-chat',
+        sourceId: 'model:1',
+        turn: 1,
+        step: 1,
+        modelLabel: 'deepseek-chat',
+        stepModel: 'deepseek-chat',
+        usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
+        startedAt: 10,
+        endedAt: 20,
+        firstTokenAt: 12,
+        updatedAt: 20,
+      },
+    ],
+    edges: [
+      {
+        id: 'model:1->tool:1:model-tool',
+        from: 'model:1',
+        to: 'tool:1',
+        kind: 'model-tool',
+      },
+    ],
+    agents: [
+      {
+        id: 'agent:child-1',
+        parentId: 'agent:session-1',
+        name: 'Worker',
+        label: 'Task label',
+        status: 'inactive',
+        depth: 1,
+        sourceId: 'child-1',
+      },
+    ],
+    truncated: false,
+  }
+
+  it('accepts the strict flow.read request and bounded sanitised projection', () => {
+    expect(
+      featureRequestSchema.safeParse({
+        type: 'flow.read',
+        requestId: 'flow-1',
+        payload: { sessionId: 'child-1' },
+      }).success,
+    ).toBe(true)
+    expect(
+      featureResponseSchema.safeParse({
+        type: 'feature.response',
+        requestId: 'flow-1',
+        ok: true,
+        payload: { kind: 'agent.flow', projection },
+      }).success,
+    ).toBe(true)
+  })
+
+  it('rejects raw content, missing ownership, unbounded arrays and malformed payloads', () => {
+    expect(
+      featureRequestSchema.safeParse({
+        type: 'flow.read',
+        requestId: 'flow-1',
+        payload: { sessionId: 'child-1', includeMarkdown: true },
+      }).success,
+    ).toBe(false)
+    expect(
+      featureRequestSchema.safeParse({
+        type: 'flow.read',
+        requestId: 'flow-1',
+        payload: { sessionId: '' },
+      }).success,
+    ).toBe(false)
+    const response = {
+      type: 'feature.response',
+      requestId: 'flow-1',
+      ok: true,
+      payload: { kind: 'agent.flow', projection },
+    }
+    expect(
+      featureResponseSchema.safeParse({
+        ...response,
+        payload: {
+          ...response.payload,
+          projection: { ...projection, markdown: 'must not cross the wire' },
+        },
+      }).success,
+    ).toBe(false)
+    expect(
+      featureResponseSchema.safeParse({
+        ...response,
+        payload: {
+          ...response.payload,
+          projection: { ...projection, nodes: [{ ...projection.nodes[0], agentId: undefined }] },
+        },
+      }).success,
+    ).toBe(false)
+    expect(
+      featureResponseSchema.safeParse({
+        ...response,
+        payload: {
+          ...response.payload,
+          projection: {
+            ...projection,
+            nodes: Array.from({ length: 513 }, () => projection.nodes[0]),
+          },
+        },
+      }).success,
+    ).toBe(false)
+    expect(
+      featureResponseSchema.safeParse({
+        ...response,
+        payload: {
+          ...response.payload,
+          projection: {
+            ...projection,
+            nodes: [{ ...projection.nodes[0], usage: { inputTokens: -1, outputTokens: 2 } }],
+          },
+        },
+      }).success,
+    ).toBe(false)
+    expect(
+      featureResponseSchema.safeParse({
+        ...response,
+        payload: {
+          ...response.payload,
+          projection: {
+            ...projection,
+            agents: [{ ...projection.agents[0], sourceId: '/home/private/path' }],
+          },
+        },
+      }).success,
+    ).toBe(false)
+  })
+})

@@ -4,6 +4,8 @@ import { normalizeEnvelope } from '../src/stream-envelopes.js'
 import { rc6Mapper } from '../src/versions/rc6/mapper.js'
 import {
   AGENT_FLOW_HISTORY_FIXTURE,
+  AGENT_FLOW_PTC_TOOL_TIMELESS_EVENTS,
+  AGENT_FLOW_PTC_TOOL_TIMESTAMP_EVENTS,
   AGENT_FLOW_TIMELESS_EVENTS,
   AGENT_FLOW_TIMESTAMP_EVENTS,
 } from './fixtures/agent-flow-timestamps.js'
@@ -23,6 +25,24 @@ describe('agent flow event timestamp mapping', () => {
       const mapped = rc6Mapper.event(fixture.name, fixture.value)
       expect(mapped.type, fixture.name).not.toBe('unknown')
       expect(Object.hasOwn(mapped, 'time'), fixture.name).toBe(false)
+    }
+  })
+
+  it('maps PTC and legacy code dispatch event time onto tool start and completion times', () => {
+    for (const fixture of AGENT_FLOW_PTC_TOOL_TIMESTAMP_EVENTS) {
+      const mapped = rc6Mapper.event(fixture.name, fixture.value)
+      expect(mapped.type, fixture.name).toBe('tool.updated')
+      const tool = (mapped as { readonly tool?: Record<string, unknown> }).tool
+      expect(tool?.[fixture.field], fixture.name).toBe(new Date(fixture.time).toISOString())
+    }
+  })
+
+  it('never fabricates a PTC or code dispatch tool time when it is missing or malformed', () => {
+    for (const fixture of AGENT_FLOW_PTC_TOOL_TIMELESS_EVENTS) {
+      const mapped = rc6Mapper.event(fixture.name, fixture.value)
+      expect(mapped.type, fixture.name).toBe('tool.updated')
+      const tool = (mapped as { readonly tool?: Record<string, unknown> }).tool
+      expect(Object.hasOwn(tool ?? {}, fixture.field), fixture.name).toBe(false)
     }
   })
 

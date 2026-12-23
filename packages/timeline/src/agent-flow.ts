@@ -24,78 +24,109 @@ import { projectToolCallTree, type ToolCallTreeNode, type ToolTimelineNode } fro
 export const AGENT_FLOW_MAX_NODES = 512
 export const AGENT_FLOW_MAX_EDGES = 512
 export const AGENT_FLOW_MAX_LABEL_LENGTH = 120
+export const AGENT_FLOW_MAX_AGENTS = 512
 const AGENT_FLOW_MAX_IDENTIFIER_LENGTH = 200
 const AGENT_FLOW_MAX_INPUT_LABEL_LENGTH = 4096
 
-export type AgentFlowRole = 'agent' | 'model' | 'tool' | 'subagent' | 'workflow' | 'team'
+export const AGENT_FLOW_ROLES = ['agent', 'model', 'tool', 'subagent', 'workflow', 'team'] as const
+export type AgentFlowRole = (typeof AGENT_FLOW_ROLES)[number]
 
-export type AgentFlowNodeKind =
-  | 'agent'
-  | 'turn'
-  | 'user'
-  | 'model'
-  | 'tool'
-  | 'subagent'
-  | 'workflow'
-  | 'workflow-member'
-  | 'team'
-  | 'team-member'
-  | 'team-task'
-  | 'team-message'
+export const AGENT_FLOW_NODE_KINDS = [
+  'agent',
+  'turn',
+  'user',
+  'model',
+  'tool',
+  'subagent',
+  'workflow',
+  'workflow-member',
+  'team',
+  'team-member',
+  'team-task',
+  'team-message',
+] as const
+export type AgentFlowNodeKind = (typeof AGENT_FLOW_NODE_KINDS)[number]
 
 /** Source status names are preserved; `unknown` marks a fact the timeline cannot establish. */
-export type AgentFlowStatus =
-  | 'unknown'
-  | 'running'
-  | 'inactive'
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
-  | 'interrupted'
-  | 'blocked'
-  | 'aborted'
-  | 'error'
-  | 'max-tokens'
-  | 'queued'
-  | 'pending'
-  | 'in_progress'
-  | 'provisioning'
-  | 'active'
-  | 'deleted'
-  | 'delivered'
-  | 'unavailable'
+export const AGENT_FLOW_STATUSES = [
+  'unknown',
+  'running',
+  'inactive',
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted',
+  'blocked',
+  'aborted',
+  'error',
+  'max-tokens',
+  'queued',
+  'pending',
+  'in_progress',
+  'provisioning',
+  'active',
+  'deleted',
+  'delivered',
+  'unavailable',
+] as const
+export type AgentFlowStatus = (typeof AGENT_FLOW_STATUSES)[number]
 
-export type AgentFlowEdgeKind =
-  | 'agent-turn'
-  | 'agent-user'
-  | 'agent-workflow'
-  | 'agent-team'
-  | 'agent-subagent'
-  | 'parent-session'
-  | 'turn-model'
-  | 'turn-tool'
-  | 'model-tool'
-  | 'tool-subcall'
-  | 'workflow-member'
-  | 'member-child'
-  | 'team-member'
-  | 'team-task'
-  | 'team-message'
-  | 'task-owner'
-  | 'message-target'
+export const AGENT_FLOW_EDGE_KINDS = [
+  'agent-turn',
+  'agent-user',
+  'agent-workflow',
+  'agent-team',
+  'agent-subagent',
+  'parent-session',
+  'turn-model',
+  'turn-tool',
+  'model-tool',
+  'tool-subcall',
+  'workflow-member',
+  'member-child',
+  'team-member',
+  'team-task',
+  'team-message',
+  'task-owner',
+  'message-target',
+] as const
+export type AgentFlowEdgeKind = (typeof AGENT_FLOW_EDGE_KINDS)[number]
+
+/** One agent instance lane identity and structured lineage metadata. */
+export interface AgentFlowAgent {
+  readonly id: string
+  readonly parentId?: string
+  readonly name?: string
+  readonly label?: string
+  readonly status?: AgentFlowStatus
+  readonly depth?: number
+  /** Safe bounded session/catalogue source id when the agent has one. */
+  readonly sourceId?: string
+}
+
+/** Stable safe agent-lane id for a session/catalogue agent identity. */
+export function agentFlowId(rawId: string): string | undefined {
+  return prefixedId('agent', rawId)
+}
 
 export interface AgentFlowNode {
   readonly id: string
+  /** Owning agent instance id; every node belongs to one agent lane. */
+  readonly agentId: string
   readonly kind: AgentFlowNodeKind
   readonly role: AgentFlowRole
   readonly status: AgentFlowStatus
   /** Bounded single-line structured label with paths/credential text redacted. */
   readonly label?: string
+  /** Safe short tool-call identity used to disambiguate same-named calls. */
+  readonly shortId?: string
   /** Safe identity of the timeline node this flow node links back to, when it has one. */
   readonly sourceId?: string
   readonly turn?: number
   readonly step?: number
   readonly modelLabel?: string
+  /** Model name inherited from the owning step for a tool invocation, when unambiguous. */
+  readonly stepModel?: string
   readonly usage?: TokenUsage
   readonly startedAt?: number
   readonly endedAt?: number
@@ -115,6 +146,7 @@ export interface AgentFlowEdge {
 export interface AgentFlowProjection {
   readonly nodes: readonly AgentFlowNode[]
   readonly edges: readonly AgentFlowEdge[]
+  readonly agents: readonly AgentFlowAgent[]
   readonly truncated: boolean
 }
 
@@ -131,6 +163,11 @@ export interface AgentFlowSource {
   readonly turnTimings?: Readonly<Record<string, TurnTiming>> | undefined
   readonly subagents?: readonly (SubagentView | SubagentDiagnosticView)[] | undefined
   readonly parentSessionId?: string | undefined
+  /** Structured session title or preset display name used for the root agent label. */
+  readonly sessionTitle?: string | undefined
+  readonly sessionPresetName?: string | undefined
+  /** Raw owner session/agent id; child reads pass their own session id. */
+  readonly ownerAgentId?: string | undefined
 }
 
 interface Candidate {
@@ -155,6 +192,7 @@ interface SelectedSubagent {
   readonly entry: SubagentView | SubagentDiagnosticView
   readonly rawId: string
   readonly flowId: string
+  readonly agentId: string
   readonly rawParentSessionId: string
 }
 
@@ -176,6 +214,9 @@ export function createAgentFlowProjector(): (source: AgentFlowSource) => AgentFl
         readonly turnTimings: AgentFlowSource['turnTimings']
         readonly subagents: AgentFlowSource['subagents']
         readonly parentSessionId: string | undefined
+        readonly sessionTitle: string | undefined
+        readonly sessionPresetName: string | undefined
+        readonly ownerAgentId: string | undefined
         readonly projection: AgentFlowProjection
       }
     | undefined
@@ -190,7 +231,10 @@ export function createAgentFlowProjector(): (source: AgentFlowSource) => AgentFl
           previous.closedTurns === source.closedTurns &&
           previous.turnTimings === source.turnTimings &&
           previous.subagents === source.subagents &&
-          previous.parentSessionId === source.parentSessionId))
+          previous.parentSessionId === source.parentSessionId &&
+          previous.sessionTitle === source.sessionTitle &&
+          previous.sessionPresetName === source.sessionPresetName &&
+          previous.ownerAgentId === source.ownerAgentId))
     )
       return previous.projection
     const projection = buildAgentFlow(source)
@@ -203,6 +247,9 @@ export function createAgentFlowProjector(): (source: AgentFlowSource) => AgentFl
       turnTimings: source.turnTimings,
       subagents: source.subagents,
       parentSessionId: source.parentSessionId,
+      sessionTitle: source.sessionTitle,
+      sessionPresetName: source.sessionPresetName,
+      ownerAgentId: source.ownerAgentId,
       projection,
     }
     return projection
@@ -226,6 +273,67 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
 
   let truncated = false
   const seenNodeIds = new Set<string>()
+  interface MutableAgent {
+    readonly id: string
+    parentId?: string
+    name?: string
+    label?: string
+    status?: AgentFlowStatus
+    sourceId?: string
+  }
+  const agentById = new Map<string, MutableAgent>()
+  const agentOrder: string[] = []
+  const registerAgent = (input: {
+    readonly id: string
+    readonly parentId?: string | undefined
+    readonly name?: string | undefined
+    readonly label?: string | undefined
+    readonly status?: AgentFlowStatus | undefined
+    readonly sourceId?: string | undefined
+  }): void => {
+    const existing = agentById.get(input.id)
+    if (existing !== undefined) {
+      if (existing.parentId === undefined && input.parentId !== undefined) existing.parentId = input.parentId
+      if (existing.name === undefined && input.name !== undefined) existing.name = input.name
+      if (existing.label === undefined && input.label !== undefined) existing.label = input.label
+      if (existing.status === undefined && input.status !== undefined) existing.status = input.status
+      if (existing.sourceId === undefined && input.sourceId !== undefined) existing.sourceId = input.sourceId
+      return
+    }
+    if (agentById.size >= AGENT_FLOW_MAX_AGENTS) {
+      truncated = true
+      return
+    }
+    const agent: MutableAgent = {
+      id: input.id,
+      ...(input.parentId === undefined ? {} : { parentId: input.parentId }),
+      ...(input.name === undefined ? {} : { name: input.name }),
+      ...(input.label === undefined ? {} : { label: input.label }),
+      ...(input.status === undefined ? {} : { status: input.status }),
+      ...(input.sourceId === undefined ? {} : { sourceId: input.sourceId }),
+    }
+    agentById.set(agent.id, agent)
+    agentOrder.push(agent.id)
+  }
+  const parentSessionId = safeIdentifier(input.parentSessionId)
+  const currentSessionId = safeIdentifier(input.sessionId)
+  const ownerRawId = safeIdentifier(input.ownerAgentId)
+  const rootOwnerRawId = ownerRawId ?? currentSessionId
+  const rootAgentId =
+    rootOwnerRawId === undefined
+      ? 'agent:unscoped'
+      : (prefixedId('agent', rootOwnerRawId) ?? 'agent:unscoped')
+  const parentAgentFlowId = parentSessionId === undefined ? undefined : prefixedId('agent', parentSessionId)
+  const sessionTitleLabel = sanitizeLabel(input.sessionTitle)
+  const sessionPresetLabel = sanitizeLabel(input.sessionPresetName)
+  const rootAgentLabel = sessionTitleLabel ?? sessionPresetLabel
+  registerAgent({
+    id: rootAgentId,
+    ...(parentAgentFlowId === undefined ? {} : { parentId: parentAgentFlowId }),
+    ...(sessionPresetLabel === undefined ? {} : { name: sessionPresetLabel }),
+    ...(sessionTitleLabel === undefined ? {} : { label: sessionTitleLabel }),
+    sourceId: rootOwnerRawId,
+  })
   const contextCandidates: Candidate[] = []
   const contextById = new Map<string, Candidate>()
 
@@ -244,21 +352,33 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     return candidate
   }
 
-  const ensureContextAgent = (rawSessionId: unknown): Candidate | undefined => {
+  const ensureContextAgent = (rawSessionId: unknown, label?: string): Candidate | undefined => {
     const id = prefixedId('agent', rawSessionId)
     if (id === undefined) return undefined
     const existing = contextById.get(id)
-    if (existing !== undefined) return existing
-    return addContext({ node: { id, kind: 'agent', role: 'agent', status: 'unknown' } })
+    if (existing !== undefined) {
+      if (label !== undefined && existing.node.label === undefined)
+        existing.node = { ...existing.node, label }
+      return existing
+    }
+    return addContext({
+      node: {
+        id,
+        agentId: rootAgentId,
+        kind: 'agent',
+        role: 'agent',
+        status: 'unknown',
+        ...(label === undefined ? {} : { label }),
+      },
+    })
   }
 
-  const parentSessionId = safeIdentifier(input.parentSessionId)
-  const currentSessionId = safeIdentifier(input.sessionId)
   const parentAgent =
     parentSessionId !== undefined && parentSessionId !== currentSessionId
       ? ensureContextAgent(input.parentSessionId)
       : undefined
-  const currentAgent = currentSessionId === undefined ? undefined : ensureContextAgent(input.sessionId)
+  const currentAgent =
+    currentSessionId === undefined ? undefined : ensureContextAgent(input.sessionId, rootAgentLabel)
   const currentAgentId = currentAgent?.node.id
   if (currentAgent !== undefined && parentAgent !== undefined)
     currentAgent.parentAgentFlowId = parentAgent.node.id
@@ -270,9 +390,11 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     if (raw.kind !== 'child' && raw.kind !== 'diagnostic') continue
     const rawId = typeof raw.id === 'string' ? raw.id : undefined
     const flowId = prefixedId('subagent', rawId)
+    const agentId = prefixedId('agent', rawId)
     const rawParentSessionId = typeof raw.parentSessionId === 'string' ? raw.parentSessionId : ''
     const parentSafe = safeIdentifier(rawParentSessionId)
-    if (rawId === undefined || flowId === undefined || parentSafe === undefined) continue
+    if (rawId === undefined || flowId === undefined || agentId === undefined || parentSafe === undefined)
+      continue
     if (selectedSubagents.some((entry) => entry.flowId === flowId)) continue
     if (selectedSubagents.length >= AGENT_FLOW_MAX_NODES) {
       truncated = true
@@ -282,6 +404,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
       entry: raw as unknown as SubagentView | SubagentDiagnosticView,
       rawId,
       flowId,
+      agentId,
       rawParentSessionId,
     })
     selectedSubagentFlowIds.set(safeIdentifier(rawId) ?? rawId, flowId)
@@ -299,10 +422,38 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
         : child?.activity === 'running' || child?.activity === 'inactive'
           ? child.activity
           : 'unknown'
-    const label = child === undefined ? undefined : (sanitizeLabel(child.label) ?? sanitizeLabel(child.name))
+    const childLabels =
+      child === undefined
+        ? []
+        : [sanitizeLabel(child.name), sanitizeLabel(child.label)].filter(
+            (value): value is string => value !== undefined,
+          )
+    const label =
+      child === undefined
+        ? undefined
+        : childLabels.length > 0
+          ? childLabels.join(' · ')
+          : sanitizeLabel(child.id)
+    const name = child === undefined ? undefined : sanitizeLabel(child.name)
+    const taskLabel = child === undefined ? undefined : sanitizeLabel(child.label)
+    const parentAgentId =
+      parentSafe === rootOwnerRawId
+        ? rootAgentId
+        : parentSafe === undefined
+          ? undefined
+          : prefixedId('agent', parentSafe)
+    registerAgent({
+      id: selected.agentId,
+      ...(parentAgentId === undefined ? {} : { parentId: parentAgentId }),
+      ...(name === undefined ? {} : { name }),
+      ...(taskLabel === undefined ? {} : { label: taskLabel }),
+      ...(status === 'unknown' ? {} : { status }),
+      ...(safeIdentifier(selected.rawId) === undefined ? {} : { sourceId: safeIdentifier(selected.rawId) }),
+    })
     const candidate: Candidate = {
       node: {
         id: selected.flowId,
+        agentId: selected.agentId,
         kind: 'subagent',
         role: 'subagent',
         status,
@@ -365,6 +516,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     const status = turnStatus(turn, timing, activeTurn, closedTurns)
     const node: AgentFlowNode = {
       id,
+      agentId: rootAgentId,
       kind: 'turn',
       role: 'agent',
       status,
@@ -414,6 +566,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     addTimeline({
       node: {
         id: flowId,
+        agentId: rootAgentId,
         kind: 'user',
         role: 'agent',
         status: 'unknown',
@@ -449,9 +602,11 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     const candidate: Candidate = {
       node: {
         id: flowId,
+        agentId: rootAgentId,
         kind: 'model',
         role: 'model',
         status,
+        ...(modelLabel === undefined ? {} : { label: modelLabel }),
         ...(turn === undefined ? {} : { turn }),
         ...(step === undefined ? {} : { step }),
         ...(modelLabel === undefined ? {} : { modelLabel }),
@@ -483,14 +638,17 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     const terminal = status === 'completed' || status === 'failed' || status === 'cancelled'
     const endedAt = terminal ? isoTime(tool.completedAt) : undefined
     const label = sanitizeLabel(tool.name)
+    const shortId = safeIdentifier(rawId, AGENT_FLOW_MAX_LABEL_LENGTH)
     const sourceId = rawIdentifier(rawId)
     addTimeline({
       node: {
         id: flowId,
+        agentId: rootAgentId,
         kind: 'tool',
         role: 'tool',
         status,
         ...(label === undefined ? {} : { label }),
+        ...(shortId === undefined ? {} : { shortId }),
         ...(turn === undefined ? {} : { turn }),
         ...(step === undefined ? {} : { step }),
         ...(startedAt === undefined ? {} : { startedAt }),
@@ -509,13 +667,14 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     const workflowId = workflow === undefined ? undefined : prefixedId('workflow', workflow.id)
     if (rawId === undefined || workflow === undefined || workflowId === undefined) return
     const status = workflowStatus(workflow.status)
-    const label = sanitizeLabel(workflow.name)
+    const label = sanitizeLabel(workflow.name) ?? sanitizeLabel(workflow.id)
     const startedAt = epochMs(raw.startedAt)
     const endedAt = epochMs(raw.endedAt)
     const sourceId = rawIdentifier(rawId)
     addTimeline({
       node: {
         id: workflowId,
+        agentId: rootAgentId,
         kind: 'workflow',
         role: 'workflow',
         status,
@@ -540,9 +699,20 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
       const memberStartedAt = memberTiming?.startedAt
       const memberEndedAt = memberTerminal ? memberTiming?.endedAt : undefined
       const childFlowId = prefixedId('subagent', member.childId)
+      const childRawId = safeIdentifier(member.childId)
+      const memberAgentId =
+        prefixedId('agent', member.childId) ?? prefixedId('agent', memberId) ?? rootAgentId
+      registerAgent({
+        id: memberAgentId,
+        parentId: rootAgentId,
+        ...(memberLabel === undefined ? {} : { label: memberLabel }),
+        ...(memberStatus === 'unknown' ? {} : { status: memberStatus }),
+        ...(childRawId === undefined ? {} : { sourceId: childRawId }),
+      })
       addTimeline({
         node: {
           id: memberId,
+          agentId: memberAgentId,
           kind: 'workflow-member',
           role: 'workflow',
           status: memberStatus,
@@ -557,6 +727,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
         addTimeline({
           node: {
             id: childFlowId,
+            agentId: memberAgentId,
             kind: 'subagent',
             role: 'subagent',
             status: 'unknown',
@@ -574,8 +745,16 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     const teamRootId = teamIdSafe === undefined ? undefined : `team:${teamIdSafe}`
     if (teamIdSafe === undefined || teamRootId === undefined) return
     const ensureTeamRoot = (): void => {
+      const label = sanitizeLabel(teamIdSafe)
       addTimeline({
-        node: { id: teamRootId, kind: 'team', role: 'team', status: 'unknown' },
+        node: {
+          id: teamRootId,
+          agentId: rootAgentId,
+          kind: 'team',
+          role: 'team',
+          status: 'unknown',
+          ...(label === undefined ? {} : { label }),
+        },
       })
     }
     const startedAt = epochMs(raw.startedAt)
@@ -591,6 +770,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
       addTimeline({
         node: {
           id: `team-member:${teamIdSafe}:${memberIdSafe}`,
+          agentId: rootAgentId,
           kind: 'team-member',
           role: 'team',
           status: phase,
@@ -617,6 +797,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
       addTimeline({
         node: {
           id: `team-task:${teamIdSafe}:${taskIdSafe}`,
+          agentId: rootAgentId,
           kind: 'team-task',
           role: 'team',
           status,
@@ -641,6 +822,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
       addTimeline({
         node: {
           id: `team-message:${teamIdSafe}:${messageIdSafe}`,
+          agentId: rootAgentId,
           kind: 'team-message',
           role: 'team',
           status: delivered ? 'delivered' : 'queued',
@@ -730,12 +912,30 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     return true
   }
 
-  const modelByTurnStep = new Map<string, string>()
+  const modelsByTurnStep = new Map<string, AgentFlowNode[]>()
   for (const candidate of orderedCandidates) {
     if (candidate.node.kind !== 'model' || candidate.turn === undefined || candidate.step === undefined)
       continue
     const key = `${candidate.turn}:${candidate.step}`
-    if (!modelByTurnStep.has(key)) modelByTurnStep.set(key, candidate.node.id)
+    const models = modelsByTurnStep.get(key) ?? []
+    models.push(candidate.node)
+    modelsByTurnStep.set(key, models)
+  }
+  const modelByTurnStep = new Map<string, string>()
+  for (const [key, models] of modelsByTurnStep) {
+    const only = models.length === 1 ? models[0] : undefined
+    if (only !== undefined) modelByTurnStep.set(key, only.id)
+  }
+
+  const toolNodes: ToolTimelineNode[] = []
+  const toolFlowIdByRawId = new Map<string, string>()
+  const ptcChildFlowIds = new Set<string>()
+  for (const candidate of orderedCandidates) {
+    if (candidate.node.kind !== 'tool' || candidate.toolNode === undefined) continue
+    toolNodes.push(candidate.toolNode)
+    if (!toolFlowIdByRawId.has(candidate.toolNode.id))
+      toolFlowIdByRawId.set(candidate.toolNode.id, candidate.node.id)
+    if (candidate.toolNode.tool.parentCallId !== undefined) ptcChildFlowIds.add(candidate.node.id)
   }
 
   const subagentParentByNode = new Map<string, string>()
@@ -766,7 +966,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
         }
         break
       case 'tool':
-        if (candidate.turn !== undefined) {
+        if (!ptcChildFlowIds.has(node.id) && candidate.turn !== undefined) {
           const turnId = `turn:${candidate.turn}`
           const modelId =
             candidate.step === undefined
@@ -829,14 +1029,6 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     }
   }
 
-  const toolNodes: ToolTimelineNode[] = []
-  const toolFlowIdByRawId = new Map<string, string>()
-  for (const candidate of orderedCandidates) {
-    if (candidate.node.kind !== 'tool' || candidate.toolNode === undefined) continue
-    toolNodes.push(candidate.toolNode)
-    if (!toolFlowIdByRawId.has(candidate.toolNode.id))
-      toolFlowIdByRawId.set(candidate.toolNode.id, candidate.node.id)
-  }
   if (toolNodes.length > 0) {
     const treeRoots = projectToolCallTree(toolNodes)
     const stack: ToolCallTreeNode[] = [...treeRoots].reverse()
@@ -855,11 +1047,87 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     }
   }
 
+  const toolParentByChild = new Map<string, string>()
+  for (const edge of edges) {
+    if (edge.kind === 'tool-subcall') toolParentByChild.set(edge.to, edge.from)
+  }
+  const candidateById = new Map(orderedCandidates.map((candidate) => [candidate.node.id, candidate]))
+  for (const candidate of orderedCandidates) {
+    if (candidate.node.kind !== 'tool') continue
+    const stepModel = toolStepModel(candidate.node, toolParentByChild, candidateById, modelsByTurnStep)
+    if (stepModel !== undefined) updateTimelineNode(candidate.node.id, (node) => ({ ...node, stepModel }))
+  }
+
+  const agents: AgentFlowAgent[] = agentOrder.flatMap((id) => {
+    const agent = agentById.get(id)
+    if (agent === undefined) return []
+    const depth = agentDepth(agent.id, rootAgentId, agentById)
+    return [
+      {
+        id: agent.id,
+        ...(agent.parentId === undefined ? {} : { parentId: agent.parentId }),
+        ...(agent.name === undefined ? {} : { name: agent.name }),
+        ...(agent.label === undefined ? {} : { label: agent.label }),
+        ...(agent.status === undefined ? {} : { status: agent.status }),
+        depth,
+        ...(agent.sourceId === undefined ? {} : { sourceId: agent.sourceId }),
+      },
+    ]
+  })
+
   return {
     nodes: orderedCandidates.map((candidate) => candidate.node),
     edges,
+    agents,
     truncated,
   }
+}
+
+function agentDepth(
+  id: string,
+  rootId: string,
+  agents: ReadonlyMap<string, { readonly id: string; readonly parentId?: string }>,
+): number {
+  if (id === rootId) return 0
+  const visited = new Set<string>()
+  let depth = 0
+  let current = id
+  while (current !== rootId) {
+    if (visited.has(current)) return depth
+    visited.add(current)
+    const parentId = agents.get(current)?.parentId
+    if (parentId === undefined) return depth + 1
+    depth += 1
+    if (!agents.has(parentId)) return depth
+    current = parentId
+  }
+  return depth
+}
+
+function toolStepModel(
+  toolNode: AgentFlowNode,
+  toolParentByChild: ReadonlyMap<string, string>,
+  candidateById: ReadonlyMap<string, Candidate>,
+  modelsByTurnStep: ReadonlyMap<string, readonly AgentFlowNode[]>,
+): string | undefined {
+  let turn = toolNode.turn
+  let step = toolNode.step
+  let currentId = toolNode.id
+  const visited = new Set<string>()
+  while (turn === undefined || step === undefined) {
+    if (visited.has(currentId)) return undefined
+    visited.add(currentId)
+    const parentId = toolParentByChild.get(currentId)
+    if (parentId === undefined) return undefined
+    const parent = candidateById.get(parentId)?.node
+    if (parent === undefined || parent.kind !== 'tool') return undefined
+    turn = parent.turn
+    step = parent.step
+    currentId = parentId
+  }
+  const models = modelsByTurnStep.get(`${turn}:${step}`) ?? []
+  if (models.length !== 1) return undefined
+  return models[0]?.modelLabel
 }
 
 function readTurnTimings(value: unknown): Map<number, TurnTiming> {

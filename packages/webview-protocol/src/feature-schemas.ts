@@ -16,6 +16,20 @@ export {
   checkpointPreviewSchema,
   promptTemplateSummarySchema,
 } from './feature-schemas/feature-checkpoints.js'
+export {
+  agentFlowAgentSchema,
+  agentFlowEdgeSchema,
+  agentFlowNodeSchema,
+  agentFlowProjectionSchema,
+  agentFlowResponsePayloadSchema,
+  flowReadPayloadSchema,
+  type AgentFlowAgentDto,
+  type AgentFlowEdgeDto,
+  type AgentFlowNodeDto,
+  type AgentFlowProjectionDto,
+  type AgentFlowResponsePayload,
+  type FlowReadPayload,
+} from './feature-schemas/feature-flow.js'
 export { featureRequestSchema, featureWebviewEnvelopeSchema } from './feature-schemas/feature-requests.js'
 export {
   protocolAppErrorCodeSchema,

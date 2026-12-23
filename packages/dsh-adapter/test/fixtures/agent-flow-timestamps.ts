@@ -12,6 +12,9 @@
  * - Agent Team records: `0.1.0-rc.8` Agent Teams event family
  *   (`team/member`, `team/task`, `team/message/queued`,
  *   `team/message/delivered`, envelope versions 1 and 2).
+ * - PTC dispatch records: sanitized `tool/ptc-dispatch-start` /
+ *   `tool/ptc-dispatch` and legacy `tool/code-dispatch*` shapes carrying
+ *   `subCallId`, `parentCallId` and `name` with optional envelope `time`.
  *
  * Every id, label, time and message body below is invented and safe to share.
  */
@@ -207,3 +210,110 @@ export const AGENT_FLOW_HISTORY_FIXTURE = {
   ],
   hasMore: false,
 } as const
+
+export interface PtcToolTimestampFixtureCase {
+  readonly name: string
+  readonly value: Record<string, unknown>
+  readonly time: number
+  readonly field: 'startedAt' | 'completedAt'
+}
+
+export const AGENT_FLOW_PTC_TOOL_TIMESTAMP_EVENTS: readonly PtcToolTimestampFixtureCase[] = [
+  {
+    name: 'tool/ptc-dispatch-start',
+    value: {
+      sessionId: 'session-1',
+      time: 5_000,
+      data: {
+        subCallId: 'call-parent:ptc:1',
+        parentCallId: 'call-parent',
+        name: 'bash',
+      },
+    },
+    time: 5_000,
+    field: 'startedAt',
+  },
+  {
+    name: 'tool/ptc-dispatch',
+    value: {
+      sessionId: 'session-1',
+      time: 5_200,
+      data: {
+        subCallId: 'call-parent:ptc:1',
+        parentCallId: 'call-parent',
+        name: 'bash',
+      },
+    },
+    time: 5_200,
+    field: 'completedAt',
+  },
+  {
+    name: 'tool/code-dispatch-start',
+    value: {
+      sessionId: 'session-1',
+      time: 5_400,
+      data: {
+        subCallId: 'call-parent:ptc:2',
+        parentCallId: 'call-parent',
+        name: 'grep',
+      },
+    },
+    time: 5_400,
+    field: 'startedAt',
+  },
+  {
+    name: 'tool/code-dispatch',
+    value: {
+      sessionId: 'session-1',
+      time: 5_600,
+      data: {
+        subCallId: 'call-parent:ptc:2',
+        parentCallId: 'call-parent',
+        name: 'grep',
+      },
+    },
+    time: 5_600,
+    field: 'completedAt',
+  },
+]
+
+export const AGENT_FLOW_PTC_TOOL_TIMELESS_EVENTS: readonly {
+  readonly name: string
+  readonly value: Record<string, unknown>
+  readonly field: 'startedAt' | 'completedAt'
+}[] = [
+  {
+    name: 'tool/ptc-dispatch-start',
+    value: {
+      sessionId: 'session-1',
+      data: { subCallId: 'call-parent:ptc:1', parentCallId: 'call-parent', name: 'bash' },
+    },
+    field: 'startedAt',
+  },
+  {
+    name: 'tool/ptc-dispatch',
+    value: {
+      sessionId: 'session-1',
+      time: 'not-a-time',
+      data: { subCallId: 'call-parent:ptc:1', parentCallId: 'call-parent', name: 'bash' },
+    },
+    field: 'completedAt',
+  },
+  {
+    name: 'tool/code-dispatch-start',
+    value: {
+      sessionId: 'session-1',
+      time: 1.5,
+      data: { subCallId: 'call-parent:ptc:2', parentCallId: 'call-parent', name: 'grep' },
+    },
+    field: 'startedAt',
+  },
+  {
+    name: 'tool/code-dispatch',
+    value: {
+      sessionId: 'session-1',
+      data: { subCallId: 'call-parent:ptc:2', parentCallId: 'call-parent', name: 'grep' },
+    },
+    field: 'completedAt',
+  },
+]

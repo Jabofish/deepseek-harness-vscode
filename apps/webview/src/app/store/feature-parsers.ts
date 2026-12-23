@@ -13,6 +13,7 @@ import type {
   TaskSummary,
 } from '@dsh-vscode/domain'
 import { featureResponseSchema, type FeatureResponse } from '@dsh-vscode/webview-protocol'
+import type { AgentFlowProjection } from '@dsh-vscode/timeline'
 import { object } from './unknown-record.js'
 
 type FeatureSuccessResponse = Extract<FeatureResponse, { readonly ok: true }>
@@ -39,6 +40,72 @@ type FeaturePromptTemplateInsertion = Extract<
   { readonly kind: 'prompt.template.inserted' }
 >
 type FeatureOperationPayload = Extract<FeatureResponsePayload, { readonly kind: 'operation' }>
+
+export function parseFeatureAgentFlowResult(value: unknown): AgentFlowProjection | undefined {
+  const parsed = featureResponseSchema.safeParse({
+    type: 'feature.response',
+    requestId: 'store-parse',
+    ok: true,
+    payload: value,
+  })
+  if (!parsed.success || parsed.data.ok !== true || parsed.data.payload.kind !== 'agent.flow')
+    return undefined
+  const projection = parsed.data.payload.projection
+  return {
+    nodes: projection.nodes.map((node) => ({
+      id: node.id,
+      agentId: node.agentId,
+      kind: node.kind,
+      role: node.role,
+      status: node.status,
+      ...(node.label === undefined ? {} : { label: node.label }),
+      ...(node.shortId === undefined ? {} : { shortId: node.shortId }),
+      ...(node.sourceId === undefined ? {} : { sourceId: node.sourceId }),
+      ...(node.turn === undefined ? {} : { turn: node.turn }),
+      ...(node.step === undefined ? {} : { step: node.step }),
+      ...(node.modelLabel === undefined ? {} : { modelLabel: node.modelLabel }),
+      ...(node.stepModel === undefined ? {} : { stepModel: node.stepModel }),
+      ...(node.usage === undefined
+        ? {}
+        : {
+            usage: {
+              inputTokens: node.usage.inputTokens,
+              outputTokens: node.usage.outputTokens,
+              ...(node.usage.totalTokens === undefined ? {} : { totalTokens: node.usage.totalTokens }),
+              ...(node.usage.cacheReadTokens === undefined
+                ? {}
+                : { cacheReadTokens: node.usage.cacheReadTokens }),
+              ...(node.usage.cacheWriteTokens === undefined
+                ? {}
+                : { cacheWriteTokens: node.usage.cacheWriteTokens }),
+              ...(node.usage.reasoningTokens === undefined
+                ? {}
+                : { reasoningTokens: node.usage.reasoningTokens }),
+            },
+          }),
+      ...(node.startedAt === undefined ? {} : { startedAt: node.startedAt }),
+      ...(node.endedAt === undefined ? {} : { endedAt: node.endedAt }),
+      ...(node.firstTokenAt === undefined ? {} : { firstTokenAt: node.firstTokenAt }),
+      ...(node.updatedAt === undefined ? {} : { updatedAt: node.updatedAt }),
+    })),
+    edges: projection.edges.map((edge) => ({
+      id: edge.id,
+      from: edge.from,
+      to: edge.to,
+      kind: edge.kind,
+    })),
+    agents: projection.agents.map((agent) => ({
+      id: agent.id,
+      ...(agent.parentId === undefined ? {} : { parentId: agent.parentId }),
+      ...(agent.name === undefined ? {} : { name: agent.name }),
+      ...(agent.label === undefined ? {} : { label: agent.label }),
+      ...(agent.status === undefined ? {} : { status: agent.status }),
+      ...(agent.depth === undefined ? {} : { depth: agent.depth }),
+      ...(agent.sourceId === undefined ? {} : { sourceId: agent.sourceId }),
+    })),
+    truncated: projection.truncated,
+  }
+}
 
 export function parseFeatureTasksResult(value: unknown):
   | {

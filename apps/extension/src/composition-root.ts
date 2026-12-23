@@ -431,6 +431,7 @@ export function createCompositionRoot(context: vscode.ExtensionContext): Composi
     taskFocus,
     promptTemplateUseCases,
     currentWorkspaceFolders,
+    advancedUseCases,
   })
   const gateway = createRequestGateway({
     responseRendered: (sessionId, turn, chatFocused) => completionCue.rendered(sessionId, turn, chatFocused),

@@ -395,14 +395,20 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
         : current,
     )
   }
-  const loadSubagentCatalog = async (sessionId: string): Promise<SubagentCatalog | undefined> => {
+  const loadSubagentCatalog = async (
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<SubagentCatalog | undefined> => {
     try {
       return parseSubagentCatalog(
-        await client.request<unknown>({
-          type: 'subagent.list',
-          requestId: requestId(),
-          payload: { sessionId },
-        }),
+        await client.request<unknown>(
+          {
+            type: 'subagent.list',
+            requestId: requestId(),
+            payload: { sessionId },
+          },
+          signal,
+        ),
       )
     } catch {
       // Catalog discovery is an optional header surface. Keep the conversation
@@ -1159,8 +1165,8 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
         },
       })
     },
-    loadSubagentChildren: async (sessionId) => {
-      const catalog = await loadSubagentCatalog(sessionId)
+    loadSubagentChildren: async (sessionId, signal) => {
+      const catalog = await loadSubagentCatalog(sessionId, signal)
       if (catalog !== undefined)
         setState((current) =>
           current.activeSessionId === sessionId ? { ...current, subagents: catalog } : current,

@@ -242,6 +242,7 @@ describe('buildAgentFlow', () => {
       kind: 'model',
       role: 'model',
       status: 'completed',
+      label: 'deepseek-chat',
       turn: 1,
       step: 1,
       modelLabel: 'deepseek-chat',
@@ -257,10 +258,19 @@ describe('buildAgentFlow', () => {
       role: 'tool',
       status: 'completed',
       label: 'read',
+      shortId: 'call-parent',
+      stepModel: 'deepseek-chat',
       turn: 1,
       step: 1,
       startedAt: TOOL_STARTED_MS,
       endedAt: TOOL_COMPLETED_MS,
+    })
+    expect(nodeById(flow.nodes, 'tool:call-child')).toMatchObject({
+      kind: 'tool',
+      role: 'tool',
+      label: 'grep',
+      shortId: 'call-child',
+      stepModel: 'deepseek-chat',
     })
     expect(nodeById(flow.nodes, 'subagent:child-1')).toMatchObject({
       kind: 'subagent',
@@ -306,6 +316,7 @@ describe('buildAgentFlow', () => {
       startedAt: 4_200,
       updatedAt: 4_300,
     })
+    expect(nodeById(flow.nodes, 'team:team-1')).toMatchObject({ kind: 'team', label: 'team-1' })
     expect(nodeById(flow.nodes, 'team-message:team-1:message-1')).toMatchObject({
       kind: 'team-message',
       role: 'team',
@@ -322,6 +333,8 @@ describe('buildAgentFlow', () => {
     expect(edge(edges, 'turn:1', 'model:assistant:1:1', 'turn-model')).toBeDefined()
     expect(edge(edges, 'model:assistant:1:1', 'tool:call-parent', 'model-tool')).toBeDefined()
     expect(edge(edges, 'tool:call-parent', 'tool:call-child', 'tool-subcall')).toBeDefined()
+    expect(edge(edges, 'model:assistant:1:1', 'tool:call-child', 'model-tool')).toBeUndefined()
+    expect(edge(edges, 'turn:1', 'tool:call-child', 'turn-tool')).toBeUndefined()
     expect(edge(edges, 'agent:session-root', 'workflow:run-1', 'agent-workflow')).toBeDefined()
     expect(edge(edges, 'workflow:run-1', 'workflow:run-1:member:1', 'workflow-member')).toBeDefined()
     expect(edge(edges, 'workflow:run-1:member:1', 'subagent:child-1', 'member-child')).toBeDefined()
@@ -410,6 +423,7 @@ describe('buildAgentFlow', () => {
       ],
     })
     const model = nodeById(flow.nodes, 'model:assistant:1:1')
+    expect(Object.hasOwn(model, 'label')).toBe(false)
     expect(model.firstTokenAt).toBeUndefined()
     expect(Object.hasOwn(model, 'firstTokenAt')).toBe(false)
     expect(model.startedAt).toBe(1_000)
@@ -731,6 +745,346 @@ describe('buildAgentFlow', () => {
     const next = project({ ...source, activeTurn: 2 })
     expect(next).not.toBe(first)
     expect(buildAgentFlow({ ...source, activeTurn: 2 })).toEqual(next)
+  })
+
+  it('uses structured identity labels, stable tool suffixes and unambiguous step models', () => {
+    const flow = buildAgentFlow({
+      sessionId: 'session-root',
+      sessionTitle: '  Investigate parser  ',
+      sessionPresetName: 'Standard mode',
+      subagents: [
+        {
+          kind: 'child',
+          id: 'child-1',
+          name: 'Worker',
+          label: 'Task label',
+          activity: 'inactive',
+          parentSessionId: 'session-root',
+          mode: 'one-shot',
+          hasChildren: false,
+        },
+      ],
+      nodes: [
+        {
+          kind: 'assistant-message',
+          id: 'assistant:1:1',
+          markdown: 'RESPONSE_BODY_SECRET',
+          streaming: false,
+          turn: 1,
+          step: 1,
+          modelLabel: 'deepseek-chat',
+          timing: { stepStartTime: 100, firstTokenTime: 120, completedTime: 200 },
+        },
+        {
+          kind: 'tool',
+          id: 'call-parent',
+          tool: {
+            id: 'call-parent',
+            name: 'bash',
+            category: 'execution',
+            title: 'bash',
+            status: 'completed',
+            turn: 1,
+            step: 1,
+            metadata: {},
+          },
+        },
+        {
+          kind: 'tool',
+          id: 'call-parent:ptc:1',
+          tool: {
+            id: 'call-parent:ptc:1',
+            parentCallId: 'call-parent',
+            name: 'bash',
+            category: 'execution',
+            title: 'bash',
+            status: 'completed',
+            metadata: {},
+          },
+        },
+        {
+          kind: 'workflow',
+          id: 'workflow:run-2',
+          workflow: {
+            id: 'run-2',
+            sessionId: 'session-root',
+            name: '',
+            status: 'running',
+            stages: [],
+          },
+        },
+        {
+          kind: 'team',
+          id: 'team:member:team-1:member-1',
+          activity: {
+            kind: 'member',
+            id: 'team:member:team-1:member-1',
+            teamId: 'team-1',
+            memberId: 'member-1',
+            name: 'Planner',
+            phase: 'active',
+          },
+        },
+      ],
+    })
+    expect(nodeById(flow.nodes, 'agent:session-root')).toMatchObject({ label: 'Investigate parser' })
+    expect(nodeById(flow.nodes, 'model:assistant:1:1')).toMatchObject({
+      label: 'deepseek-chat',
+      modelLabel: 'deepseek-chat',
+    })
+    expect(nodeById(flow.nodes, 'tool:call-parent')).toMatchObject({
+      label: 'bash',
+      shortId: 'call-parent',
+      stepModel: 'deepseek-chat',
+    })
+    expect(nodeById(flow.nodes, 'tool:call-parent:ptc:1')).toMatchObject({
+      label: 'bash',
+      shortId: 'call-parent:ptc:1',
+      stepModel: 'deepseek-chat',
+    })
+    expect(nodeById(flow.nodes, 'subagent:child-1')).toMatchObject({ label: 'Worker · Task label' })
+    expect(nodeById(flow.nodes, 'workflow:run-2')).toMatchObject({ label: 'run-2' })
+    expect(nodeById(flow.nodes, 'team:team-1')).toMatchObject({ label: 'team-1' })
+    expect(JSON.stringify(flow)).not.toContain('RESPONSE_BODY_SECRET')
+
+    const presetFlow = buildAgentFlow({
+      sessionId: 'session-root',
+      sessionTitle: '   ',
+      sessionPresetName: 'Standard mode',
+      nodes: [],
+    })
+    expect(nodeById(presetFlow.nodes, 'agent:session-root').label).toBe('Standard mode')
+    const fallbackFlow = buildAgentFlow({ sessionId: 'session-root', nodes: [] })
+    expect(nodeById(fallbackFlow.nodes, 'agent:session-root').label).toBeUndefined()
+  })
+
+  it('emits one invocation edge per tool and falls back from model-tool to turn-tool', () => {
+    const flow = buildAgentFlow({
+      sessionId: 'session-root',
+      nodes: [
+        {
+          kind: 'assistant-message',
+          id: 'assistant:1:1',
+          markdown: 'answer',
+          streaming: false,
+          turn: 1,
+          step: 1,
+          modelLabel: 'deepseek-chat',
+          timing: { stepStartTime: 100, firstTokenTime: 120, completedTime: 200 },
+        },
+        {
+          kind: 'tool',
+          id: 'call-parent',
+          tool: {
+            id: 'call-parent',
+            name: 'bash',
+            category: 'execution',
+            title: 'bash',
+            status: 'completed',
+            turn: 1,
+            step: 1,
+            metadata: {},
+          },
+        },
+        {
+          kind: 'tool',
+          id: 'call-parent:ptc:1',
+          tool: {
+            id: 'call-parent:ptc:1',
+            parentCallId: 'call-parent',
+            name: 'bash',
+            category: 'execution',
+            title: 'bash',
+            status: 'completed',
+            metadata: {},
+          },
+        },
+        {
+          kind: 'tool',
+          id: 'call-other',
+          tool: {
+            id: 'call-other',
+            name: 'cat',
+            category: 'filesystem',
+            title: 'cat',
+            status: 'completed',
+            turn: 2,
+            step: 1,
+            metadata: {},
+          },
+        },
+      ],
+    })
+    const incoming = (to: string): readonly AgentFlowEdge[] =>
+      flow.edges.filter(
+        (entry) =>
+          entry.to === to &&
+          (entry.kind === 'model-tool' || entry.kind === 'turn-tool' || entry.kind === 'tool-subcall'),
+      )
+    expect(incoming('tool:call-parent').map((entry) => entry.kind)).toEqual(['model-tool'])
+    expect(incoming('tool:call-parent:ptc:1').map((entry) => entry.kind)).toEqual(['tool-subcall'])
+    expect(incoming('tool:call-other').map((entry) => entry.kind)).toEqual(['turn-tool'])
+    expect(flow.edges.every((entry) => entry.from !== entry.to)).toBe(true)
+    expect(edge(flow.edges, 'tool:call-parent', 'tool:call-parent:ptc:1', 'tool-subcall')).toBeDefined()
+  })
+
+  it('emits agent lane descriptors with recursive lineage and per-node ownership', () => {
+    const flow = buildAgentFlow({
+      sessionId: 'session-root',
+      parentSessionId: 'parent-session',
+      sessionTitle: 'Lead work',
+      sessionPresetName: 'Deep mode',
+      subagents: [
+        {
+          kind: 'child',
+          id: 'superadmin0',
+          name: 'superadmin0',
+          label: 'Prepare',
+          activity: 'running',
+          parentSessionId: 'session-root',
+          mode: 'one-shot',
+          hasChildren: true,
+        },
+        {
+          kind: 'child',
+          id: 'superadmin1',
+          name: 'superadmin1',
+          label: 'Check',
+          activity: 'inactive',
+          parentSessionId: 'session-root',
+          mode: 'one-shot',
+          hasChildren: true,
+        },
+        {
+          kind: 'child',
+          id: 'admin',
+          name: 'admin',
+          label: 'Review',
+          activity: 'inactive',
+          parentSessionId: 'superadmin0',
+          mode: 'one-shot',
+          hasChildren: false,
+        },
+      ],
+      nodes: [
+        {
+          kind: 'assistant-message',
+          id: 'assistant:1:1',
+          markdown: 'SECRET_LEAD_RESPONSE',
+          streaming: false,
+          turn: 1,
+          step: 1,
+          modelLabel: 'deepseek-chat',
+          timing: { stepStartTime: 100, firstTokenTime: 110, completedTime: 200 },
+        },
+        {
+          kind: 'workflow',
+          id: 'workflow:run-1',
+          workflow: {
+            id: 'run-1',
+            sessionId: 'session-root',
+            name: 'audit',
+            status: 'running',
+            stages: [
+              {
+                id: 'value:1:scan',
+                phase: 'scan',
+                members: [{ seq: 1, label: 'member task', childId: 'member-child', status: 'running' }],
+              },
+            ],
+          },
+        },
+      ],
+    })
+    expect(flow.agents).toEqual([
+      {
+        id: 'agent:session-root',
+        parentId: 'agent:parent-session',
+        name: 'Deep mode',
+        label: 'Lead work',
+        depth: 0,
+        sourceId: 'session-root',
+      },
+      {
+        id: 'agent:superadmin0',
+        parentId: 'agent:session-root',
+        name: 'superadmin0',
+        label: 'Prepare',
+        status: 'running',
+        depth: 1,
+        sourceId: 'superadmin0',
+      },
+      {
+        id: 'agent:superadmin1',
+        parentId: 'agent:session-root',
+        name: 'superadmin1',
+        label: 'Check',
+        status: 'inactive',
+        depth: 1,
+        sourceId: 'superadmin1',
+      },
+      {
+        id: 'agent:admin',
+        parentId: 'agent:superadmin0',
+        name: 'admin',
+        label: 'Review',
+        status: 'inactive',
+        depth: 2,
+        sourceId: 'admin',
+      },
+      {
+        id: 'agent:member-child',
+        parentId: 'agent:session-root',
+        label: 'member task',
+        status: 'running',
+        depth: 1,
+        sourceId: 'member-child',
+      },
+    ])
+    expect(nodeById(flow.nodes, 'agent:session-root')).toMatchObject({ agentId: 'agent:session-root' })
+    expect(nodeById(flow.nodes, 'subagent:superadmin0')).toMatchObject({ agentId: 'agent:superadmin0' })
+    expect(nodeById(flow.nodes, 'subagent:admin')).toMatchObject({ agentId: 'agent:admin' })
+    expect(nodeById(flow.nodes, 'workflow:run-1:member:1')).toMatchObject({
+      agentId: 'agent:member-child',
+    })
+    expect(nodeById(flow.nodes, 'subagent:member-child')).toMatchObject({
+      agentId: 'agent:member-child',
+    })
+    expect(nodeById(flow.nodes, 'model:assistant:1:1')).toMatchObject({
+      agentId: 'agent:session-root',
+    })
+    const serialized = JSON.stringify(flow)
+    expect(serialized).not.toContain('SECRET_LEAD_RESPONSE')
+  })
+
+  it('lets a child session projection emit its own root agent lane', () => {
+    const flow = buildAgentFlow({
+      sessionId: 'superadmin0',
+      ownerAgentId: 'superadmin0',
+      sessionTitle: 'Child session title',
+      nodes: [
+        {
+          kind: 'assistant-message',
+          id: 'assistant:1:1',
+          markdown: 'SECRET_CHILD_RESPONSE',
+          streaming: false,
+          turn: 1,
+          step: 1,
+          modelLabel: 'deepseek-chat',
+          timing: { stepStartTime: 100, firstTokenTime: 110, completedTime: 200 },
+        },
+      ],
+    })
+    expect(flow.agents).toEqual([
+      {
+        id: 'agent:superadmin0',
+        label: 'Child session title',
+        depth: 0,
+        sourceId: 'superadmin0',
+      },
+    ])
+    expect(flow.nodes.every((node) => node.agentId === 'agent:superadmin0')).toBe(true)
+    expect(JSON.stringify(flow)).not.toContain('SECRET_CHILD_RESPONSE')
   })
 })
 

@@ -44,6 +44,7 @@ import {
 } from './feature-checkpoints.js'
 import { contextKind, promptTemplateVariable } from './feature-requests.js'
 import { modsBandSnapshotSchema } from './feature-mods-band.js'
+import { agentFlowResponsePayloadSchema } from './feature-flow.js'
 
 export const featureResponsePayloadSchema = z.discriminatedUnion('kind', [
   billingEstimateResponseSchema,
@@ -265,6 +266,7 @@ export const featureResponsePayloadSchema = z.discriminatedUnion('kind', [
       unresolvedVariables: z.array(promptTemplateVariable).max(64),
     })
     .strict(),
+  agentFlowResponsePayloadSchema,
   z
     .object({
       kind: z.literal('operation'),

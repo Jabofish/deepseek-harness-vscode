@@ -659,10 +659,23 @@ export const rc6Mapper = {
       }
       case 'tool/code-dispatch-start':
       case 'tool/ptc-dispatch-start':
-        return { type: 'tool.updated', sessionId, tool: tool({ ...data, status: 'running' }, 'call') }
       case 'tool/code-dispatch':
-      case 'tool/ptc-dispatch':
-        return { type: 'tool.updated', sessionId, tool: tool({ ...data, status: 'completed' }, 'result') }
+      case 'tool/ptc-dispatch': {
+        const start = name === 'tool/code-dispatch-start' || name === 'tool/ptc-dispatch-start'
+        const time = eventTimestamp(envelope.time ?? data.time)
+        return {
+          type: 'tool.updated',
+          sessionId,
+          tool: tool(
+            {
+              ...data,
+              status: start ? 'running' : 'completed',
+              ...(time === undefined ? {} : start ? { startedAt: time } : { completedAt: time }),
+            },
+            start ? 'call' : 'result',
+          ),
+        }
+      }
       case 'tool-workflow/run-start': {
         const time = eventTimestamp(envelope.time ?? data.time)
         return {

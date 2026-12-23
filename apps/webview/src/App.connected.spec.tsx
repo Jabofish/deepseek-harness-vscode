@@ -418,6 +418,7 @@ function storeFor(state: AppState): AppStore {
     cancelPluginInstall: vi.fn().mockResolvedValue(undefined),
     recoverPluginInstall: vi.fn().mockResolvedValue(undefined),
     loadSubagentChildren: vi.fn().mockResolvedValue(undefined),
+    readAgentFlow: vi.fn().mockResolvedValue(undefined),
     updateGoal: vi.fn().mockResolvedValue(undefined),
     clearGoal: vi.fn().mockResolvedValue(undefined),
     exportSession: vi.fn().mockResolvedValue(undefined),
@@ -565,10 +566,44 @@ describe('App connected rendering', () => {
     expect(panel).not.toBeNull()
     const node = view.container.querySelector<HTMLButtonElement>('[data-flow-node-id="user:u1"]')
     expect(node).not.toBeNull()
+    expect(
+      view.container.querySelector<HTMLElement>('[data-flow-lane-head="agent:s1"]')?.textContent,
+    ).toContain('Session')
+    expect(view.container.querySelector('[data-flow-node-id="agent:s1"]')).toBeNull()
+    expect(
+      view.container.querySelector<HTMLButtonElement>('[data-flow-node-id="user:u1"]')?.textContent,
+    ).toContain('User message')
     fireEvent.click(node!)
     fireEvent.click(screen.getByRole('button', { name: 'Show in conversation' }))
     expect(chatTab.getAttribute('aria-selected')).toBe('true')
     expect(screen.getByTestId('timeline').getAttribute('data-reveal-node')).toBe('u1')
+  })
+
+  it('passes the store Flow loaders to the Flow tab and requests a direct child projection', async () => {
+    const initial = connectedState(true)
+    currentStore = storeFor({
+      ...initial,
+      subagents: {
+        entries: [
+          {
+            kind: 'child',
+            id: 'child-1',
+            name: 'child',
+            label: 'Child one',
+            activity: 'inactive',
+            parentSessionId: 's1',
+            mode: 'one-shot',
+            hasChildren: false,
+          },
+        ],
+        parentAvailable: true,
+      },
+    })
+    const readAgentFlow = vi.spyOn(currentStore, 'readAgentFlow')
+    const view = render(<App />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Flow' }))
+    await waitFor(() => expect(readAgentFlow).toHaveBeenCalledWith('child-1', expect.any(AbortSignal)))
+    expect(view.container.querySelector('[data-flow-lane-head="agent:child-1"]')).not.toBeNull()
   })
 
   it('keeps the sidebar empty-session behaviour unchanged', () => {

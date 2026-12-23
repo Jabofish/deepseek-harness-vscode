@@ -12,6 +12,7 @@ import {
 } from './feature-shared.js'
 import { pluginRegistrySchema } from './feature-plugin.js'
 import { modsBandActionId } from './feature-mods-band.js'
+import { flowReadPayloadSchema } from './feature-flow.js'
 import {
   scheduleAtInputSchema,
   schedulePrompt,
@@ -160,6 +161,13 @@ export const featureRequestSchema = z.discriminatedUnion('type', [
       type: z.literal('feature.request.cancel'),
       ...featureRequestBase,
       payload: z.object({ targetRequestId: id }).strict(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('flow.read'),
+      ...featureRequestBase,
+      payload: flowReadPayloadSchema,
     })
     .strict(),
   z
