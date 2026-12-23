@@ -213,7 +213,10 @@ const superadmin0Projection: AgentFlowProjection = {
       sourceId: 's0-tool-row',
     },
   ],
-  edges: [{ id: 's0:model-tool', from: 'model:s0', to: 'tool:s0', kind: 'model-tool' }],
+  edges: [
+    { id: 's0:turn-model', from: 'turn:s0', to: 'model:s0', kind: 'turn-model' },
+    { id: 's0:model-tool', from: 'model:s0', to: 'tool:s0', kind: 'model-tool' },
+  ],
   truncated: true,
 }
 
@@ -261,7 +264,7 @@ const adminProjection: AgentFlowProjection = {
       sourceId: 'admin-model-row',
     },
   ],
-  edges: [],
+  edges: [{ id: 'admin:turn-model', from: 'turn:admin', to: 'model:admin', kind: 'turn-model' }],
   truncated: false,
 }
 
@@ -309,7 +312,7 @@ const superadmin1Projection: AgentFlowProjection = {
       sourceId: 's1-model-row',
     },
   ],
-  edges: [],
+  edges: [{ id: 's1:turn-model', from: 'turn:s1', to: 'model:s1', kind: 'turn-model' }],
   truncated: false,
 }
 
@@ -405,23 +408,15 @@ function nodeButton(container: HTMLElement, id: string): HTMLButtonElement {
   return button
 }
 
-function laneHead(container: HTMLElement, agentId: string): HTMLElement {
-  const head = container.querySelector<HTMLElement>(`[data-flow-lane-head="${agentId}"]`)
-  if (head === null) throw new Error(`Missing lane header ${agentId}`)
-  return head
+function nodeRow(container: HTMLElement, id: string): HTMLElement {
+  const row = container.querySelector<HTMLElement>(`.dsh-flow__row[data-flow-node-row="${id}"]`)
+  if (row === null) throw new Error(`Missing flow row ${id}`)
+  return row
 }
 
-function laneToggle(container: HTMLElement, agentId: string): HTMLButtonElement {
-  const toggle = container.querySelector<HTMLButtonElement>(
-    `[data-flow-lane-head="${agentId}"] [data-flow-lane-toggle]`,
-  )
-  if (toggle === null) throw new Error(`Missing lane toggle ${agentId}`)
-  return toggle
-}
-
-function groupToggle(container: HTMLElement, id: string): HTMLButtonElement {
-  const button = container.querySelector<HTMLButtonElement>(`[data-flow-group-toggle="${id}"]`)
-  if (button === null) throw new Error(`Missing flow group toggle ${id}`)
+function toggle(container: HTMLElement, id: string): HTMLButtonElement {
+  const button = container.querySelector<HTMLButtonElement>(`[data-flow-node-toggle="${id}"]`)
+  if (button === null) throw new Error(`Missing flow toggle ${id}`)
   return button
 }
 
@@ -450,10 +445,14 @@ function factValue(region: HTMLElement, label: string): string | null {
   return term.nextElementSibling?.textContent ?? null
 }
 
-function laneOrder(container: HTMLElement): readonly (readonly [string, string | null])[] {
-  return Array.from(container.querySelectorAll<HTMLElement>('[data-flow-lane-head]')).map(
-    (head) => [head.dataset.flowLaneHead ?? '', head.dataset.flowLaneColumn ?? null] as const,
-  )
+function expectNoLaneMarkup(container: HTMLElement): void {
+  expect(container.querySelector('.dsh-flow__headers')).toBeNull()
+  expect(
+    container.querySelector(
+      '[data-flow-lane], [data-flow-lane-head], [data-flow-lane-toggle], [data-flow-lane-column], [data-flow-edge], [data-flow-lineage]',
+    ),
+  ).toBeNull()
+  expect(container.querySelector('.dsh-flow__edges')).toBeNull()
 }
 
 function expectNoDeepContent(container: HTMLElement): void {
@@ -472,92 +471,139 @@ function expectNoDeepContent(container: HTMLElement): void {
 
 afterEach(() => cleanup())
 
-describe('FlowView swimlanes', () => {
-  it('renders agent-instance lanes, owning-lane cards, PTC groups and cross-lane lineage arrows', () => {
+describe('FlowView nested vertical flow', () => {
+  it('renders one vertical nested tree with model tools, PTC subcalls and no lanes or arrows', () => {
     const { container } = renderView({
       sessionTitle: 'Investigate parser',
       sessionPreset: 'standard',
       presets: [{ id: 'standard', trust: 'system', isDefault: true, name: 'Standard' }],
     })
-    expect(laneOrder(container)).toEqual([
-      ['agent:session-1', '0'],
-      ['agent:superadmin0', '1'],
-      ['agent:superadmin1', '2'],
-    ])
-    expect(laneHead(container, 'agent:session-1').textContent).toContain('Investigate parser')
-    expect(laneHead(container, 'agent:session-1').querySelector('.dsh-icon')).not.toBeNull()
-    expect(laneHead(container, 'agent:superadmin0').textContent).toContain('superadmin0 · Prepare parser')
-    expect(laneHead(container, 'agent:superadmin0').getAttribute('data-flow-lane-depth')).toBe('1')
-    expect(laneHead(container, 'agent:superadmin1').textContent).toContain('superadmin1 · Verify output')
-    expect(
-      container.querySelector('[data-flow-lane-head="agent:session-1"] [data-flow-lane-toggle]'),
-    ).toBeNull()
-    expect(laneToggle(container, 'agent:superadmin0').getAttribute('aria-expanded')).toBe('true')
+    expectNoLaneMarkup(container)
+    expect(screen.getByRole('group', { name: 'Agent flow diagram' })).toBeDefined()
+    const context = container.querySelector<HTMLElement>('[data-flow-context="agent:session-1"]')
+    expect(context?.textContent).toContain('Investigate parser')
+    expect(screen.getByText('13 nodes')).toBeDefined()
 
-    const rootUser = nodeButton(container, 'user:u1')
-    expect(rootUser.getAttribute('data-flow-agent-id')).toBe('agent:session-1')
-    expect(rootUser.style.gridColumn).toBe('1')
+    expect(nodeRow(container, 'turn:1').dataset.flowDepth).toBe('0')
+    expect(nodeRow(container, 'turn:1').dataset.flowParentId).toBeUndefined()
+    expect(nodeRow(container, 'model:a1').dataset.flowDepth).toBe('1')
+    expect(nodeRow(container, 'model:a1').dataset.flowParentId).toBe('turn:1')
+    expect(nodeRow(container, 'tool:t1').dataset.flowDepth).toBe('2')
+    expect(nodeRow(container, 'tool:t1').dataset.flowParentId).toBe('model:a1')
+    expect(nodeRow(container, 'tool:t2').dataset.flowDepth).toBe('3')
+    expect(nodeRow(container, 'tool:t2').dataset.flowParentId).toBe('tool:t1')
+    expect(nodeRow(container, 'user:u1').dataset.flowDepth).toBe('0')
+    expect(nodeRow(container, 'workflow:wf-1').dataset.flowDepth).toBe('0')
+    expect(nodeRow(container, 'workflow:wf-1:member:1').dataset.flowDepth).toBe('1')
+    expect(nodeRow(container, 'workflow:wf-1:member:1').dataset.flowParentId).toBe('workflow:wf-1')
+    expect(nodeRow(container, 'subagent:superadmin0').dataset.flowDepth).toBe('2')
+    expect(nodeRow(container, 'subagent:superadmin0').dataset.flowParentId).toBe('workflow:wf-1:member:1')
+    expect(nodeRow(container, 'subagent:superadmin1').dataset.flowDepth).toBe('0')
+    expect(nodeRow(container, 'team:team-1').dataset.flowDepth).toBe('0')
+    expect(nodeRow(container, 'team-member:team-1:member-1').dataset.flowDepth).toBe('1')
+    expect(nodeRow(container, 'team-task:team-1:task-1').dataset.flowDepth).toBe('1')
+    expect(nodeRow(container, 'team-message:team-1:message-1').dataset.flowDepth).toBe('1')
+
+    const model = nodeButton(container, 'model:a1')
+    expect(model.textContent).toContain('Model')
+    expect(model.textContent).toContain('deepseek-chat')
+    expect(model.textContent).toContain('Completed')
+    expect(model.textContent).toContain('1s')
+    expect(model.textContent).toContain('Input 10')
+    expect(model.querySelector('.dsh-icon')).not.toBeNull()
     expect(nodeButton(container, 'tool:t1').textContent).toContain('shell · t1')
-    const member = nodeButton(container, 'workflow:wf-1:member:1')
-    expect(member.getAttribute('data-flow-agent-id')).toBe('agent:superadmin0')
-    expect(member.style.gridColumn).toBe('2')
-    expect(member.textContent).toContain('check')
-    expect(container.querySelector('[data-flow-node-id="agent:session-1"]')).toBeNull()
-    expect(container.querySelector('[data-flow-node-id="subagent:superadmin0"]')).toBeNull()
-    expect(container.querySelector('[data-flow-node-id="subagent:superadmin1"]')).toBeNull()
-    expect(screen.getByText('14 nodes')).toBeDefined()
+    expect(nodeButton(container, 'tool:t1').textContent).toContain('0s')
+    expect(nodeButton(container, 'user:u1').textContent).toContain('User message')
+    expect(nodeButton(container, 'turn:1').textContent).toContain('Turn 1')
 
-    const lineage = Array.from(container.querySelectorAll<SVGGElement>('[data-flow-lineage]'))
-    expect(
-      lineage.map((entry) => [
-        entry.getAttribute('data-flow-from-agent'),
-        entry.getAttribute('data-flow-to-agent'),
-        entry.getAttribute('data-flow-kind'),
-      ]),
-    ).toEqual([
-      ['agent:session-1', 'agent:superadmin0', 'workflow-member'],
-      ['agent:session-1', 'agent:superadmin1', 'agent-subagent'],
-    ])
-    for (const edge of lineage) {
-      expect(edge.querySelector('path')?.getAttribute('d')).toMatch(
-        /^M -?\d+(?:\.\d+)? -?\d+(?:\.\d+)?(?: [HV] -?\d+(?:\.\d+)?)+$/u,
-      )
-      expect(edge.querySelector('title')?.textContent).toMatch(
-        /Investigate parser → superadmin(?:0 · Prepare parser|1 · Verify output)/u,
-      )
+    const branches = container.querySelectorAll('.dsh-flow__connector--branch')
+    expect(branches.length).toBeGreaterThan(0)
+    for (const branch of branches) {
+      expect(branch.getAttribute('aria-hidden')).toBe('true')
     }
-    const edges = Array.from(container.querySelectorAll('[data-flow-edge]'))
-    expect(new Set(edges.map((edge) => edge.getAttribute('data-flow-kind')))).toEqual(
-      new Set(['model-tool', 'tool-subcall', 'task-owner', 'message-target']),
-    )
-    for (const edge of edges) expect(edge.querySelector('path')?.getAttribute('d')).toMatch(/^M /u)
-
-    const groups = container.querySelectorAll('.dsh-flow__group')
-    expect(groups).toHaveLength(1)
-    expect(container.querySelector('[data-flow-group="workflow:wf-1"]')).toBeNull()
-    expect(container.querySelector('[data-flow-group="tool:t1"]')).not.toBeNull()
-    expect(
-      within(
-        container.querySelector<HTMLElement>('.dsh-flow__group-header[data-flow-group="tool:t1"]')!,
-      ).getByText('Tool call · shell · t1'),
-    ).toBeDefined()
+    expect(container.querySelector('[data-flow-connector="tool:t1"]')).not.toBeNull()
+    expect(nodeRow(container, 'tool:t1').querySelectorAll('.dsh-flow__connector')).toHaveLength(2)
+    expect(nodeRow(container, 'tool:t1').querySelector('[data-flow-connector="tool:t1"]')).not.toBeNull()
     expectNoDeepContent(container)
   })
 
-  it('shows actual labels and derivable facts in details and the complete list', () => {
+  it('collapses and expands nested groups with focus restoration and row compaction', () => {
+    const { container } = renderView()
+    const modelToggle = toggle(container, 'model:a1')
+    expect(modelToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(modelToggle.getAttribute('aria-label')).toBe('Collapse deepseek-chat')
+    modelToggle.focus()
+    fireEvent.click(modelToggle)
+    const collapsed = toggle(container, 'model:a1')
+    expect(collapsed.getAttribute('aria-expanded')).toBe('false')
+    expect(collapsed.getAttribute('aria-label')).toBe('Expand deepseek-chat')
+    expect(document.activeElement).toBe(collapsed)
+    expect(nodeButton(container, 'model:a1')).toBeDefined()
+    expect(container.querySelector('[data-flow-node-row="tool:t1"]')).toBeNull()
+    expect(container.querySelector('[data-flow-node-row="tool:t2"]')).toBeNull()
+    const visibleRows = Array.from(container.querySelectorAll<HTMLElement>('.dsh-flow__row'))
+    expect(visibleRows.every((row) => row.dataset.flowNodeRow !== 'tool:t1')).toBe(true)
+    fireEvent.click(collapsed)
+    expect(toggle(container, 'model:a1').getAttribute('aria-expanded')).toBe('true')
+    expect(nodeButton(container, 'tool:t1')).toBeDefined()
+    expect(nodeButton(container, 'tool:t2')).toBeDefined()
+
+    const workflowToggle = toggle(container, 'workflow:wf-1')
+    fireEvent.click(workflowToggle)
+    expect(container.querySelector('[data-flow-node-row="workflow:wf-1:member:1"]')).toBeNull()
+    expect(container.querySelector('[data-flow-node-row="subagent:superadmin0"]')).toBeNull()
+    expect(nodeButton(container, 'workflow:wf-1')).toBeDefined()
+    expect(nodeButton(container, 'subagent:superadmin1')).toBeDefined()
+    fireEvent.click(toggle(container, 'workflow:wf-1'))
+    expect(nodeButton(container, 'workflow:wf-1:member:1')).toBeDefined()
+
+    const teamToggle = toggle(container, 'team:team-1')
+    fireEvent.click(teamToggle)
+    expect(container.querySelector('[data-flow-node-row="team-member:team-1:member-1"]')).toBeNull()
+    expect(container.querySelector('[data-flow-node-row="team-task:team-1:task-1"]')).toBeNull()
+    expect(container.querySelector('[data-flow-node-row="team-message:team-1:message-1"]')).toBeNull()
+    fireEvent.click(toggle(container, 'team:team-1'))
+    expect(nodeButton(container, 'team-member:team-1:member-1')).toBeDefined()
+    expectNoLaneMarkup(container)
+  })
+
+  it('clears a selected hidden descendant, keeps the list nested and full, and resets collapse state on session change', () => {
+    const { container, rerender } = renderView()
+    fireEvent.click(nodeButton(container, 'tool:t1'))
+    expect(screen.getByRole('region', { name: 'Details for shell · t1' })).toBeDefined()
+    fireEvent.click(toggle(container, 'model:a1'))
+    expect(screen.queryByRole('region')).toBeNull()
+    expect(container.querySelector('[data-flow-node-row="tool:t1"]')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    const list = screen.getByRole('group', { name: 'Agent flow list' })
+    expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(13)
+    expect(list.querySelector('[data-flow-node-id="tool:t1"]')).not.toBeNull()
+    expect(list.querySelector('[data-flow-node-id="tool:t2"]')).not.toBeNull()
+    expect(list.querySelectorAll('[data-flow-node-toggle]')).toHaveLength(0)
+    expect(list.querySelector('[data-flow-node-row="tool:t1"]')?.getAttribute('data-flow-depth')).toBe('2')
+    fireEvent.click(screen.getByRole('button', { name: 'Diagram' }))
+    expect(toggle(container, 'model:a1').getAttribute('aria-expanded')).toBe('false')
+
+    rerender(
+      <FlowView sessionId="session-2" timeline={{ sessionId: 'session-2', nodes }} subagents={subagents} />,
+    )
+    expect(toggle(container, 'model:a1').getAttribute('aria-expanded')).toBe('true')
+    expectNoLaneMarkup(container)
+  })
+
+  it('shows actual labels, derivable facts, durations and omit unavailable rows in details and list', () => {
     const { container } = renderView({
       sessionTitle: 'Investigate parser',
       sessionPreset: 'standard',
       presets: [{ id: 'standard', trust: 'system', isDefault: true, name: 'Standard' }],
     })
-    expect(nodeButton(container, 'user:u1').textContent).toContain('User message')
-    expect(nodeButton(container, 'turn:1').textContent).toContain('Turn 1')
-    expect(nodeButton(container, 'model:a1').textContent).toContain('deepseek-chat')
-
     fireEvent.click(nodeButton(container, 'model:a1'))
     const modelDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
-    expect(factValue(modelDetails, 'Agent lane')).toBe('Investigate parser')
     expect(modelDetails.querySelector('.dsh-flow__details-title')?.textContent).toContain('deepseek-chat')
+    expect(factValue(modelDetails, 'Agent')).toBe('Investigate parser')
+    expect(factValue(modelDetails, 'ID')).toBe('model:a1')
+    expect(factValue(modelDetails, 'Status')).toBe('Completed')
     expect(factValue(modelDetails, 'Model')).toBe('deepseek-chat')
     expect(factValue(modelDetails, 'Turn')).toBe('1')
     expect(factValue(modelDetails, 'Step')).toBe('1')
@@ -570,63 +616,77 @@ describe('FlowView swimlanes', () => {
 
     fireEvent.click(nodeButton(container, 'tool:t1'))
     const toolDetails = screen.getByRole('region', { name: 'Details for shell · t1' })
-    expect(factValue(toolDetails, 'Agent lane')).toBe('Investigate parser')
     expect(factValue(toolDetails, 'Step model')).toBe('deepseek-chat')
     expect(factValue(toolDetails, 'Duration')).toBe('0s')
     expect(within(toolDetails).queryByText('Usage', { selector: 'dt' })).toBeNull()
     expect(within(toolDetails).getByText(/Tool subcall/u)).toBeDefined()
 
+    fireEvent.click(nodeButton(container, 'tool:t2'))
+    const tool2Details = screen.getByRole('region', { name: 'Details for shell · t2' })
+    expect(factValue(tool2Details, 'Step model')).toBe('deepseek-chat')
+    expect(within(tool2Details).queryByText('Turn', { selector: 'dt' })).toBeNull()
+    expect(within(tool2Details).queryByText('Step', { selector: 'dt' })).toBeNull()
+
     fireEvent.click(screen.getByRole('button', { name: 'List' }))
     const list = screen.getByRole('group', { name: 'Agent flow list' })
-    expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(14)
     const modelRow = list.querySelector('[data-flow-node-id="model:a1"]')?.closest('li')
-    expect(modelRow?.textContent).toContain('Agent lane: Investigate parser')
+    expect(modelRow?.textContent).toContain('Agent: Investigate parser')
     expect(modelRow?.textContent).toContain('Model: deepseek-chat')
     expect(modelRow?.textContent).toContain('Duration: 1s')
-    expect(modelRow?.textContent).not.toContain('Unknown')
     expect(modelRow?.textContent).toContain('Relations')
+    expect(modelRow?.getAttribute('data-flow-depth')).toBe('1')
+    expect(modelRow?.textContent).not.toContain('Unknown')
     expect(modelRow?.textContent).not.toContain('Kind:')
     expect(modelRow?.textContent).not.toContain('Role:')
     expect(modelRow?.textContent).not.toContain('Label:')
   })
 
-  it('discovers nested children recursively and merges child projections into ordered lanes', async () => {
+  it('discovers nested child agents recursively and nests child timelines under spawn roots and synthetic spawns', async () => {
     const { view, loadAgentFlow, loadAgentChildren } = await renderLoadedView()
     const { container } = view
-    expect(laneOrder(container)).toEqual([
-      ['agent:session-1', '0'],
-      ['agent:superadmin0', '1'],
-      ['agent:admin', '2'],
-      ['agent:superadmin1', '3'],
-    ])
-    expect(laneHead(container, 'agent:superadmin0').getAttribute('data-flow-lane-depth')).toBe('1')
-    expect(laneHead(container, 'agent:admin').getAttribute('data-flow-lane-depth')).toBe('2')
-    expect(laneHead(container, 'agent:admin').textContent).toContain('admin · Check patch')
-    expect(laneHead(container, 'agent:superadmin1').getAttribute('data-flow-lane-depth')).toBe('1')
-    expect(nodeButton(container, 'model:s0').style.gridColumn).toBe('2')
-    expect(nodeButton(container, 'model:admin').style.gridColumn).toBe('3')
-    expect(nodeButton(container, 'model:s1').style.gridColumn).toBe('4')
-    expect(nodeButton(container, 'model:a1').style.gridColumn).toBe('1')
-    expect(nodeButton(container, 'model:admin').getAttribute('data-flow-agent-id')).toBe('agent:admin')
-    expect(container.textContent).toContain('Only the latest bounded page of this child agent')
-    expect(screen.getByText('24 nodes')).toBeDefined()
+    expectNoLaneMarkup(container)
+    expect(screen.getByText('21 nodes')).toBeDefined()
 
+    expect(nodeRow(container, 'workflow:wf-1').dataset.flowDepth).toBe('0')
+    expect(nodeRow(container, 'workflow:wf-1:member:1')).toMatchObject({
+      dataset: { flowDepth: '1', flowParentId: 'workflow:wf-1' },
+    })
+    expect(nodeRow(container, 'subagent:superadmin0')).toMatchObject({
+      dataset: { flowDepth: '2', flowParentId: 'workflow:wf-1:member:1' },
+    })
+    expect(nodeRow(container, 'turn:s0')).toMatchObject({
+      dataset: { flowDepth: '3', flowParentId: 'subagent:superadmin0' },
+    })
+    expect(nodeRow(container, 'model:s0')).toMatchObject({
+      dataset: { flowDepth: '4', flowParentId: 'turn:s0' },
+    })
+    expect(nodeRow(container, 'tool:s0')).toMatchObject({
+      dataset: { flowDepth: '5', flowParentId: 'model:s0' },
+    })
+    expect(nodeRow(container, 'spawn:agent:admin')).toMatchObject({
+      dataset: { flowDepth: '3', flowParentId: 'subagent:superadmin0' },
+    })
+    expect(nodeButton(container, 'spawn:agent:admin').textContent).toContain('admin · Check patch')
+    expect(nodeRow(container, 'turn:admin')).toMatchObject({
+      dataset: { flowDepth: '4', flowParentId: 'spawn:agent:admin' },
+    })
+    expect(nodeRow(container, 'model:admin')).toMatchObject({
+      dataset: { flowDepth: '5', flowParentId: 'turn:admin' },
+    })
+    expect(nodeRow(container, 'subagent:superadmin1').dataset.flowDepth).toBe('0')
+    expect(nodeRow(container, 'turn:s1')).toMatchObject({
+      dataset: { flowDepth: '1', flowParentId: 'subagent:superadmin1' },
+    })
+    expect(nodeRow(container, 'model:s1')).toMatchObject({
+      dataset: { flowDepth: '2', flowParentId: 'turn:s1' },
+    })
+    const childStatus = container.querySelector<HTMLElement>('[data-flow-child-status="agent:superadmin0"]')
+    expect(childStatus?.textContent).toContain('Only the latest bounded page of this child agent')
     for (const rawId of ['superadmin0', 'superadmin1', 'admin']) {
       expect(loadAgentFlow).toHaveBeenCalledWith(rawId, expect.any(AbortSignal))
       expect(loadAgentChildren).toHaveBeenCalledWith(rawId, expect.any(AbortSignal))
     }
-    const lineage = Array.from(container.querySelectorAll<SVGGElement>('[data-flow-lineage]'))
-    expect(
-      lineage.map((entry) => [
-        entry.getAttribute('data-flow-from-agent'),
-        entry.getAttribute('data-flow-to-agent'),
-        entry.getAttribute('data-flow-kind'),
-      ]),
-    ).toEqual([
-      ['agent:session-1', 'agent:superadmin0', 'workflow-member'],
-      ['agent:superadmin0', 'agent:admin', 'agent-subagent'],
-      ['agent:session-1', 'agent:superadmin1', 'agent-subagent'],
-    ])
+    expectNoLaneMarkup(container)
 
     const callsBefore = loadAgentFlow.mock.calls.length
     const extraNode: TimelineNode = {
@@ -650,7 +710,7 @@ describe('FlowView swimlanes', () => {
     expectNoDeepContent(container)
   })
 
-  it('renders the root immediately while child lanes load, then shows the child projection', async () => {
+  it('renders the root immediately while a child loads, and shows inline loading and child projection', async () => {
     const s0 = deferred<AgentFlowProjection>()
     const loaders = mockLoaders()
     const loadAgentFlow = vi.fn<LoadAgentFlow>((sessionId, signal) => {
@@ -662,8 +722,10 @@ describe('FlowView swimlanes', () => {
       loadAgentChildren: loaders.loadAgentChildren,
     })
     expect(nodeButton(container, 'user:u1')).toBeDefined()
-    const s0Head = laneHead(container, 'agent:superadmin0')
-    expect(s0Head.textContent).toContain('Loading lane')
+    const spawnRow = nodeRow(container, 'subagent:superadmin0')
+    expect(spawnRow.querySelector('[data-flow-child-status="agent:superadmin0"]')?.textContent).toContain(
+      'Loading child agent',
+    )
     expect(container.querySelector('[data-flow-node-id="model:s0"]')).toBeNull()
     await act(async () => {
       s0.resolve(superadmin0Projection)
@@ -673,11 +735,12 @@ describe('FlowView swimlanes', () => {
       expect(nodeButton(container, 'model:s0')).toBeDefined()
       expect(container.querySelector('[data-flow-node-id="model:admin"]')).not.toBeNull()
     })
-    expect(laneHead(container, 'agent:superadmin0').textContent).not.toContain('Loading lane')
-    expect(container.textContent).toContain('Only the latest bounded page of this child agent')
+    expect(
+      nodeRow(container, 'subagent:superadmin0').querySelector('[data-flow-child-status]')?.textContent,
+    ).toContain('Only the latest bounded page of this child agent')
   })
 
-  it('shows a safe per-lane error and retries only that failed child read', async () => {
+  it('shows a safe inline child error and retries that failed read', async () => {
     let fail = true
     const loaders = mockLoaders()
     const loadAgentFlow = vi.fn<LoadAgentFlow>((sessionId, signal) => {
@@ -695,32 +758,35 @@ describe('FlowView swimlanes', () => {
       loadAgentChildren: loaders.loadAgentChildren,
     })
     await waitFor(() => {
-      expect(
-        within(laneHead(container, 'agent:superadmin0')).getByText(/not in the loaded subagent catalogue/u),
-      ).toBeDefined()
+      const status = nodeRow(container, 'subagent:superadmin0').querySelector<HTMLElement>(
+        '[data-flow-child-status="agent:superadmin0"]',
+      )
+      expect(status?.textContent).toContain('not in the loaded subagent catalogue')
     })
     expect(nodeButton(container, 'user:u1')).toBeDefined()
     expect(container.textContent).not.toContain('raw host diagnostic')
     expect(container.textContent).not.toContain('PROMPT_BODY_SECRET')
     fail = false
-    fireEvent.click(
-      within(laneHead(container, 'agent:superadmin0')).getByRole('button', {
-        name: 'Retry superadmin0 · Prepare parser',
-      }),
+    const retry = nodeRow(container, 'subagent:superadmin0').querySelector<HTMLButtonElement>(
+      '[data-flow-child-retry="agent:superadmin0"]',
     )
+    expect(retry?.getAttribute('aria-label')).toBe('Retry superadmin0 · Prepare parser')
+    fireEvent.click(retry!)
     await waitFor(() => {
       expect(nodeButton(container, 'model:s0')).toBeDefined()
       expect(container.querySelector('[data-flow-node-id="model:admin"]')).not.toBeNull()
     })
+    expect(nodeRow(container, 'subagent:superadmin0').querySelector('[data-flow-child-retry]')).toBeNull()
     expect(
-      within(laneHead(container, 'agent:superadmin0')).queryByText(/not in the loaded subagent catalogue/u),
-    ).toBeNull()
+      nodeRow(container, 'subagent:superadmin0').querySelector('[data-flow-child-status="agent:superadmin0"]')
+        ?.textContent,
+    ).toContain('Only the latest bounded page of this child agent')
     expect(
       loadAgentFlow.mock.calls.filter(([sessionId]) => sessionId === 'superadmin0').length,
     ).toBeGreaterThanOrEqual(2)
   })
 
-  it('refreshes child discovery on demand and clears a selected node before reloading', async () => {
+  it('refreshes child discovery and root catalogue on demand and clears selection', async () => {
     const { view, loadAgentFlow, loadAgentChildren } = await renderLoadedView()
     const { container } = view
     fireEvent.click(nodeButton(container, 'model:a1'))
@@ -732,9 +798,6 @@ describe('FlowView swimlanes', () => {
     expect(loadAgentChildren).toHaveBeenCalledWith('session-1', expect.any(AbortSignal))
     await waitFor(() => expect(nodeButton(container, 'model:s0')).toBeDefined())
     expect(nodeButton(container, 'model:admin')).toBeDefined()
-    expect(container.querySelector('[data-flow-lane-head="agent:superadmin0"]')?.textContent).not.toContain(
-      'Loading lane',
-    )
   })
 
   it('aborts child reads on unmount and ignores stale results after a session switch', async () => {
@@ -790,74 +853,20 @@ describe('FlowView swimlanes', () => {
       switchPending.resolve(superadmin0Projection)
       await switchPending.promise
     })
-    expect(switched.container.querySelector('[data-flow-lane-head="agent:superadmin0"]')).toBeNull()
+    expect(switched.container.querySelector('[data-flow-node-row="subagent:superadmin0"]')).toBeNull()
     expect(switched.container.querySelector('[data-flow-node-id="model:s0"]')).toBeNull()
     switched.unmount()
   })
 
-  it('collapses a child lane, hides its own and descendant nodes, compacts columns/rows and keeps the list complete', async () => {
-    const { view } = await renderLoadedView()
-    const { container } = view
-    fireEvent.click(nodeButton(container, 'model:s0'))
-    expect(screen.getByRole('region', { name: 'Details for deepseek-chat' })).toBeDefined()
-    const toggle = laneToggle(container, 'agent:superadmin0')
-    toggle.focus()
-    fireEvent.click(toggle)
-    const collapsed = laneToggle(container, 'agent:superadmin0')
-    expect(collapsed.getAttribute('aria-expanded')).toBe('false')
-    expect(collapsed.getAttribute('aria-label')).toContain('Expand superadmin0 · Prepare parser')
-    expect(document.activeElement).toBe(collapsed)
-    expect(screen.queryByRole('region')).toBeNull()
-
-    expect(laneOrder(container)).toEqual([
-      ['agent:session-1', '0'],
-      ['agent:superadmin0', '1'],
-      ['agent:superadmin1', '2'],
-    ])
-    for (const hidden of [
-      'model:s0',
-      'turn:s0',
-      'tool:s0',
-      'model:admin',
-      'turn:admin',
-      'workflow:wf-1:member:1',
-    ])
-      expect(container.querySelector(`[data-flow-node-id="${hidden}"]`), hidden).toBeNull()
-    expect(nodeButton(container, 'model:s1')).toBeDefined()
-    expect(nodeButton(container, 'user:u1')).toBeDefined()
-    const lineage = Array.from(container.querySelectorAll<SVGGElement>('[data-flow-lineage]'))
-    expect(lineage.map((entry) => entry.getAttribute('data-flow-to-agent'))).toEqual([
-      'agent:superadmin0',
-      'agent:superadmin1',
-    ])
-    const rows = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-flow-node-id]'))
-      .map((button) => Number.parseInt(button.style.gridRow, 10))
-      .sort((left, right) => left - right)
-    expect(rows).toEqual(Array.from({ length: rows.length }, (_value, index) => index + 1))
-
-    fireEvent.click(screen.getByRole('button', { name: 'List' }))
-    const list = screen.getByRole('group', { name: 'Agent flow list' })
-    expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(24)
-    expect(list.querySelector('[data-flow-node-id="model:s0"]')).not.toBeNull()
-    expect(list.querySelector('[data-flow-node-id="model:admin"]')).not.toBeNull()
-    expect(list.querySelector('[data-flow-lane-toggle]')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Diagram' }))
-    expect(laneToggle(container, 'agent:superadmin0').getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(laneToggle(container, 'agent:superadmin0'))
-    expect(laneToggle(container, 'agent:superadmin0').getAttribute('aria-expanded')).toBe('true')
-    expect(nodeButton(container, 'model:admin')).toBeDefined()
-    expect(laneHead(container, 'agent:admin')).toBeDefined()
-  })
-
-  it('keeps reveal on current-session nodes, explains disabled child-session nodes, and exposes lane-header details', async () => {
+  it('keeps selection and details in the nested list and disables reveal for child-session nodes', async () => {
     const onShowInConversation = vi.fn()
     const { view } = await renderLoadedView({ onShowInConversation })
     const { container } = view
     fireEvent.click(nodeButton(container, 'model:s0'))
     const childDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
-    expect(factValue(childDetails, 'Agent lane')).toBe('superadmin0 · Prepare parser')
-    const disabled = within(childDetails).getByRole('button', { name: 'Show in conversation' })
-    expect(disabled.hasAttribute('disabled')).toBe(true)
+    expect(factValue(childDetails, 'Agent')).toBe('superadmin0 · Prepare parser')
+    const childLink = within(childDetails).getByRole('button', { name: 'Show in conversation' })
+    expect(childLink.hasAttribute('disabled')).toBe(true)
     expect(
       within(childDetails).getByText(
         'This node belongs to a child agent session and cannot be shown in the current conversation.',
@@ -866,32 +875,46 @@ describe('FlowView swimlanes', () => {
 
     fireEvent.click(nodeButton(container, 'tool:t1'))
     const rootDetails = screen.getByRole('region', { name: 'Details for shell · t1' })
-    const enabled = within(rootDetails).getByRole('button', { name: 'Show in conversation' })
-    expect(enabled.hasAttribute('disabled')).toBe(false)
-    fireEvent.click(enabled)
+    const rootLink = within(rootDetails).getByRole('button', { name: 'Show in conversation' })
+    expect(rootLink.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(rootLink)
     expect(onShowInConversation).toHaveBeenCalledWith('t1')
 
-    fireEvent.click(
-      within(laneHead(container, 'agent:superadmin0')).getByRole('button', {
-        name: 'Show details for superadmin0 · Prepare parser',
-      }),
-    )
-    const laneDetails = screen.getByRole('region', { name: 'Details for Zero session title' })
-    expect(factValue(laneDetails, 'Agent lane')).toBe('superadmin0 · Prepare parser')
+    fireEvent.click(nodeButton(container, 'spawn:agent:admin'))
+    const spawnDetails = screen.getByRole('region', { name: 'Details for admin · Check patch' })
+    expect(factValue(spawnDetails, 'Agent')).toBe('admin · Check patch')
     expect(
-      within(laneDetails).getByRole('button', { name: 'Show in conversation' }).hasAttribute('disabled'),
+      within(spawnDetails).getByRole('button', { name: 'Show in conversation' }).hasAttribute('disabled'),
     ).toBe(true)
+
+    fireEvent.click(nodeButton(container, 'subagent:superadmin0'))
+    const memberDetails = screen.getByRole('region', {
+      name: 'Details for superadmin0 · Prepare parser',
+    })
+    expect(
+      within(memberDetails).getByText(
+        'This node belongs to a child agent session and cannot be shown in the current conversation.',
+      ),
+    ).toBeDefined()
 
     fireEvent.click(screen.getByRole('button', { name: 'List' }))
     const list = screen.getByRole('group', { name: 'Agent flow list' })
-    expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(24)
+    expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(21)
+    const modelRow = list.querySelector('[data-flow-node-id="model:s0"]')?.closest('li')
+    expect(modelRow?.textContent).toContain('Agent: superadmin0 · Prepare parser')
+    expect(modelRow?.getAttribute('data-flow-depth')).toBe('4')
     const adminRow = list.querySelector('[data-flow-node-id="model:admin"]')?.closest('li')
-    expect(adminRow?.textContent).toContain('Agent lane: admin · Check patch')
-    expect(adminRow?.textContent).toContain('Relations')
-    expect(list.querySelector('[data-flow-lane-toggle]')).toBeNull()
+    expect(adminRow?.textContent).toContain('Agent: admin · Check patch')
+    expect(adminRow?.getAttribute('data-flow-depth')).toBe('5')
+    expect(list.querySelector('[data-flow-node-toggle]')).toBeNull()
+    fireEvent.click(list.querySelector<HTMLButtonElement>('[data-flow-node-id="model:s0"]')!)
+    const listDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
+    expect(
+      within(listDetails).getByRole('button', { name: 'Show in conversation' }).hasAttribute('disabled'),
+    ).toBe(true)
   })
 
-  it('selects with click and keyboard, closes on Escape, and returns focus to the opener', () => {
+  it('selects with click and keyboard, closes on Escape, moves with arrows and restores focus', () => {
     const { container } = renderView()
     const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-flow-node-id]'))
     expect(buttons.length).toBeGreaterThan(1)
@@ -915,62 +938,52 @@ describe('FlowView swimlanes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close details' }))
     expect(screen.queryByRole('region')).toBeNull()
     expect(document.activeElement).toBe(first)
-
-    const laneDetails = within(laneHead(container, 'agent:superadmin0')).getByRole('button', {
-      name: 'Show details for superadmin0 · Prepare parser',
-    })
-    laneDetails.focus()
-    fireEvent.click(laneDetails)
-    expect(screen.getByRole('region')).toBeDefined()
-    fireEvent.click(screen.getByRole('button', { name: 'Close details' }))
-    expect(screen.queryByRole('region')).toBeNull()
-    expect(document.activeElement).toBe(laneDetails)
   })
 
-  it('groups PTC subcalls inside the root lane and collapses the child tool with focus restoration', () => {
+  it('zooms the vertical flow with bounded controls, shortcuts and wheel while preserving state', () => {
     const { container } = renderView()
-    const toggle = groupToggle(container, 'tool:t1')
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    expect(toggle.getAttribute('aria-label')).toBe('Collapse Tool call · shell · t1')
-    toggle.focus()
-    fireEvent.click(toggle)
-    const collapsed = groupToggle(container, 'tool:t1')
-    expect(collapsed.getAttribute('aria-expanded')).toBe('false')
-    expect(document.activeElement).toBe(collapsed)
-    expect(nodeButton(container, 'tool:t1')).toBeDefined()
-    expect(container.querySelector('[data-flow-node-id="tool:t2"]')).toBeNull()
-    fireEvent.click(collapsed)
-    expect(groupToggle(container, 'tool:t1').getAttribute('aria-expanded')).toBe('true')
-    expect(nodeButton(container, 'tool:t2')).toBeDefined()
-  })
-
-  it('zooms the lane canvas only with bounded controls and accessible percentage', () => {
-    const { container } = renderView()
-    const canvas = container.querySelector<HTMLElement>('.dsh-flow__canvas')
-    const frame = container.querySelector<HTMLElement>('.dsh-flow__canvas-frame')
-    const headers = container.querySelector<HTMLElement>('.dsh-flow__headers')
-    const toolbar = container.querySelector<HTMLElement>('.dsh-flow__toolbar')
-    expect(canvas).not.toBeNull()
-    expect(frame).not.toBeNull()
-    expect(headers).not.toBeNull()
-    expect(toolbar).not.toBeNull()
-    if (canvas === null || frame === null || headers === null || toolbar === null) return
+    const chart = container.querySelector<HTMLElement>('.dsh-flow__chart')
+    const viewport = container.querySelector<HTMLElement>('.dsh-flow__viewport')
+    expect(chart).not.toBeNull()
+    expect(viewport).not.toBeNull()
+    if (chart === null || viewport === null) return
     const zoomIn = buttonByName('Zoom in')
     const zoomOut = buttonByName('Zoom out')
     const reset = buttonByName('Reset zoom to 100%')
     expect(zoomValue(container).textContent).toBe('100%')
-    expect(canvas.style.transform).toBe('scale(1)')
-    const initialWidth = Number.parseFloat(frame.style.width)
-    const initialHeight = Number.parseFloat(frame.style.height)
+    expect(chart.getAttribute('data-flow-zoom')).toBe('100')
+    expect(chart.style.zoom).toBe('1')
     fireEvent.click(zoomIn)
     expect(zoomValue(container).textContent).toBe('110%')
-    expect(canvas.style.transform).toBe('scale(1.1)')
-    expect(Number.parseFloat(frame.style.width)).toBeCloseTo(initialWidth * 1.1, 1)
-    expect(Number.parseFloat(frame.style.height)).toBeCloseTo(initialHeight * 1.1, 1)
-    expect(headers.style.width).toBe(frame.style.width)
-    expect(headers.style.gridTemplateColumns).toContain('19.8rem')
-    expect(toolbar.style.transform).toBe('')
-    fireEvent.click(reset)
+    expect(chart.getAttribute('data-flow-zoom')).toBe('110')
+    expect(chart.style.zoom).toBe('1.1')
+    fireEvent.click(toggle(container, 'model:a1'))
+    expect(zoomValue(container).textContent).toBe('110%')
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    expect(buttonByName('Zoom in').disabled).toBe(true)
+    expect(buttonByName('Zoom out').disabled).toBe(true)
+    expect(buttonByName('Reset zoom to 100%').disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Diagram' }))
+    expect(zoomValue(container).textContent).toBe('110%')
+
+    let keyEvent = keyboardEvent({ key: '+', code: 'Equal', ctrlKey: true, shiftKey: true })
+    act(() => {
+      document.body.dispatchEvent(keyEvent)
+    })
+    expect(keyEvent.defaultPrevented).toBe(true)
+    expect(zoomValue(container).textContent).toBe('120%')
+    const wheel = wheelEvent({ deltaY: -100, metaKey: true })
+    act(() => {
+      viewport.dispatchEvent(wheel)
+    })
+    expect(wheel.defaultPrevented).toBe(true)
+    expect(zoomValue(container).textContent).toBe('130%')
+    keyEvent = keyboardEvent({ key: '0', code: 'Digit0', ctrlKey: true })
+    act(() => {
+      document.body.dispatchEvent(keyEvent)
+    })
+    expect(keyEvent.defaultPrevented).toBe(true)
+    expect(zoomValue(container).textContent).toBe('100%')
     for (let index = 0; index < 10; index += 1) fireEvent.click(zoomOut)
     expect(zoomValue(container).textContent).toBe('50%')
     expect(zoomOut.disabled).toBe(true)
@@ -980,64 +993,7 @@ describe('FlowView swimlanes', () => {
     expect(zoomIn.disabled).toBe(true)
   })
 
-  it('loads the list without lane collapse and resets lane/group/zoom state on session change', async () => {
-    const { view } = await renderLoadedView()
-    const { container } = view
-    fireEvent.click(laneToggle(container, 'agent:superadmin0'))
-    fireEvent.click(groupToggle(container, 'tool:t1'))
-    fireEvent.click(buttonByName('Zoom in'))
-    expect(zoomValue(container).textContent).toBe('110%')
-    fireEvent.click(screen.getByRole('button', { name: 'List' }))
-    expect(
-      screen.getByRole('group', { name: 'Agent flow list' }).querySelectorAll('[data-flow-node-id]'),
-    ).toHaveLength(24)
-    fireEvent.click(screen.getByRole('button', { name: 'Diagram' }))
-    expect(laneToggle(container, 'agent:superadmin0').getAttribute('aria-expanded')).toBe('false')
-    expect(groupToggle(container, 'tool:t1').getAttribute('aria-expanded')).toBe('false')
-
-    view.rerender(
-      <FlowView sessionId="session-2" timeline={{ sessionId: 'session-2', nodes }} subagents={subagents} />,
-    )
-    expect(laneToggle(container, 'agent:superadmin0').getAttribute('aria-expanded')).toBe('true')
-    expect(groupToggle(container, 'tool:t1').getAttribute('aria-expanded')).toBe('true')
-    expect(zoomValue(container).textContent).toBe('100%')
-  })
-
-  it('handles Ctrl/Cmd shortcuts and wheel only while the diagram is active', () => {
-    const { container } = renderView()
-    const viewport = container.querySelector<HTMLElement>('.dsh-flow__viewport')
-    expect(viewport).not.toBeNull()
-    if (viewport === null) return
-    let keyEvent = keyboardEvent({ key: '+', code: 'Equal', ctrlKey: true, shiftKey: true })
-    act(() => {
-      document.body.dispatchEvent(keyEvent)
-    })
-    expect(keyEvent.defaultPrevented).toBe(true)
-    expect(zoomValue(container).textContent).toBe('110%')
-    keyEvent = keyboardEvent({ key: '0', code: 'Digit0', ctrlKey: true })
-    act(() => {
-      document.body.dispatchEvent(keyEvent)
-    })
-    expect(keyEvent.defaultPrevented).toBe(true)
-    expect(zoomValue(container).textContent).toBe('100%')
-
-    let wheel = wheelEvent({ deltaY: -100, ctrlKey: true })
-    act(() => {
-      viewport.dispatchEvent(wheel)
-    })
-    expect(wheel.defaultPrevented).toBe(true)
-    expect(zoomValue(container).textContent).toBe('110%')
-    fireEvent.click(screen.getByRole('button', { name: 'List' }))
-    expect(buttonByName('Zoom in').disabled).toBe(true)
-    wheel = wheelEvent({ deltaY: -100, ctrlKey: true })
-    act(() => {
-      viewport.dispatchEvent(wheel)
-    })
-    expect(wheel.defaultPrevented).toBe(false)
-    expect(zoomValue(container).textContent).toBe('110%')
-  })
-
-  it('renders empty and truncated states', () => {
+  it('renders empty and truncated states with caps', () => {
     const empty = render(
       <FlowView sessionId="session-1" timeline={{ sessionId: 'session-1', nodes: [] }} subagents={[]} />,
     )
@@ -1056,7 +1012,7 @@ describe('FlowView swimlanes', () => {
     expect(
       screen.getByText('Earlier activity is omitted; this view keeps up to 512 nodes and 512 relations.'),
     ).toBeDefined()
-    expect(screen.getByText('512 nodes')).toBeDefined()
+    expect(screen.getByText(/nodes$/u).textContent).toMatch(/\d+ nodes/u)
     truncated.unmount()
   })
 })

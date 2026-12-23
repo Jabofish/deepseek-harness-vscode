@@ -3,7 +3,6 @@ import {
   memo,
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -39,22 +38,15 @@ import { presetDisplayName } from '../settings/preset-display.js'
 import { formatSubagentDuration } from '../subagents/subagent-display.js'
 import {
   clampFlowZoom,
-  FLOW_GROUP_HEADER_HEIGHT_UNITS,
-  FLOW_GROUP_HEADER_INSET_UNITS,
-  FLOW_GROUP_HEADER_TOP_INSET_UNITS,
-  FLOW_LANE_WIDTH_UNITS,
   FLOW_MAX_AGENT_DEPTH,
-  FLOW_MAX_AGENT_LANES,
-  FLOW_ROW_HEIGHT_UNITS,
+  FLOW_MAX_CHILD_AGENTS,
   FLOW_ZOOM_DEFAULT_PERCENT,
   FLOW_ZOOM_MAX_PERCENT,
   FLOW_ZOOM_MIN_PERCENT,
   FLOW_ZOOM_STEP_PERCENT,
   flowNodeTime,
-  layoutFlowDiagram,
-  layoutRem,
-  orderFlowNodes,
-  type FlowDiagramLane,
+  layoutFlowTree,
+  type FlowTreePlacement,
 } from './flow-layout.js'
 import './flow.css'
 
@@ -68,13 +60,13 @@ const ROLE_ICON: Record<AgentFlowRole, IconName> = {
 }
 
 const FLOW_AGENT_DISCOVERY_CONCURRENCY = 4
-const FLOW_CHILD_AGENT_LIMIT = FLOW_MAX_AGENT_LANES - 1
+const FLOW_CHILD_AGENT_LIMIT = FLOW_MAX_CHILD_AGENTS
 
 type FlowViewMode = 'diagram' | 'list'
-type LaneErrorKind = 'catalogue' | 'unavailable' | 'load'
+type ChildErrorKind = 'catalogue' | 'unavailable' | 'load'
 
-interface LaneError {
-  readonly kind: LaneErrorKind
+interface ChildError {
+  readonly kind: ChildErrorKind
 }
 
 interface ChildDiscoveryState {
@@ -82,7 +74,7 @@ interface ChildDiscoveryState {
   readonly agents: readonly AgentFlowAgent[]
   readonly projections: ReadonlyMap<string, AgentFlowProjection>
   readonly loading: ReadonlySet<string>
-  readonly errors: ReadonlyMap<string, LaneError>
+  readonly errors: ReadonlyMap<string, ChildError>
   readonly truncated: boolean
 }
 
@@ -97,6 +89,14 @@ interface DiscoveryRun {
   readonly generation: number
   readonly controller: AbortController
   retry(agentId: string): boolean
+}
+
+interface ChildRowStatus {
+  readonly agentId: string
+  readonly loading: boolean
+  readonly error?: ChildError
+  readonly truncated: boolean
+  readonly agentLabel: string
 }
 
 export interface FlowViewProps {
@@ -305,27 +305,13 @@ function relationsForNode(
   ]
 }
 
-function laneAgentLabel(agent: AgentFlowAgent, root: boolean, t: Translate): string {
+function agentDisplayLabel(agent: AgentFlowAgent, root: boolean, t: Translate): string {
   if (root) return agent.label ?? agent.name ?? t('flow.label.rootAgent')
   const parts = [agent.name, agent.label].filter(
     (value): value is string => value !== undefined && value.trim() !== '',
   )
   if (parts.length > 0) return parts.join(' · ')
   return agent.sourceId ?? t('flow.label.childAgent')
-}
-
-function laneAgentRole(lane: FlowDiagramLane, nodeById: ReadonlyMap<string, AgentFlowNode>): AgentFlowRole {
-  if (lane.root) return 'agent'
-  const representative =
-    lane.representativeNodeId === undefined ? undefined : nodeById.get(lane.representativeNodeId)
-  if (representative?.kind === 'workflow-member') return 'workflow'
-  return 'subagent'
-}
-
-function laneAgentIcon(role: AgentFlowRole): IconName {
-  if (role === 'workflow') return 'plan'
-  if (role === 'subagent') return 'branch'
-  return 'person'
 }
 
 function subagentAgentDescriptor(
@@ -388,7 +374,7 @@ function mergeAgentList(
   })
 }
 
-function laneErrorKind(error: unknown): LaneErrorKind {
+function childErrorKind(error: unknown): ChildErrorKind {
   if (typeof error === 'object' && error !== null && 'code' in error) {
     const code = (error as { readonly code?: unknown }).code
     if (code === 'PERMISSION_DENIED' || code === 'DSH_NOT_FOUND') return 'catalogue'
@@ -397,10 +383,10 @@ function laneErrorKind(error: unknown): LaneErrorKind {
   return 'load'
 }
 
-function laneErrorText(kind: LaneErrorKind, t: Translate): string {
-  if (kind === 'catalogue') return t('flow.lane.error.catalogue')
-  if (kind === 'unavailable') return t('flow.lane.error.unavailable')
-  return t('flow.lane.error.load')
+function childErrorText(kind: ChildErrorKind, t: Translate): string {
+  if (kind === 'catalogue') return t('flow.child.error.catalogue')
+  if (kind === 'unavailable') return t('flow.child.error.unavailable')
+  return t('flow.child.error.load')
 }
 
 function isAbortError(error: unknown): boolean {
@@ -424,17 +410,17 @@ function directAgentDescriptors(
 }
 
 /**
- * Flow tab: deterministic top-to-bottom agent swimlanes (columns are agent
- * instances ordered depth-first by lineage), collapsible child lanes and
- * PTC/workflow groups, zoom, an accessible complete list alternative, and a
- * details pane over the same safe projection. Deep bodies stay in the chat
- * transcript and are only reachable through "Show in conversation".
+ * Flow tab: a single deterministic vertical flow chart. Structured child edges
+ * become indentation (model -> tools, tool -> PTC, spawn -> child timeline,
+ * workflow/team -> members), with short CSS tree connectors, collapsible
+ * subtrees, zoom, an accessible indented list alternative and a details pane
+ * over the same safe projection. Deep bodies stay in the transcript and are
+ * only reachable through "Show in conversation".
  */
 export const FlowView = memo(function FlowView(props: FlowViewProps): ReactElement {
   const { t, locale } = useI18n()
   const [selectedId, setSelectedId] = useState<string | undefined>()
-  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set())
-  const [collapsedLanes, setCollapsedLanes] = useState<ReadonlySet<string>>(() => new Set())
+  const [collapsedNodes, setCollapsedNodes] = useState<ReadonlySet<string>>(() => new Set())
   const [zoomPercent, setZoomPercent] = useState(FLOW_ZOOM_DEFAULT_PERCENT)
   const [mode, setMode] = useState<FlowViewMode>('diagram')
   const [refreshVersion, setRefreshVersion] = useState(0)
@@ -446,16 +432,9 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     errors: new Map(),
     truncated: false,
   }))
-  const rawMarkerId = useId()
-  const markerId = `dsh-flow-arrow-${rawMarkerId.replace(/[^A-Za-z0-9_-]/gu, '')}`
-  const relatedMarkerId = `${markerId}-related`
   const previousSessionRef = useRef(props.sessionId)
   const selectedControlRef = useRef<HTMLButtonElement | null>(null)
-  const groupToggleRefs = useRef(new Map<string, HTMLButtonElement>())
-  const laneToggleRefs = useRef(new Map<string, HTMLButtonElement>())
-  const pendingFocusRef = useRef<{ readonly kind: 'group' | 'lane'; readonly id: string } | undefined>(
-    undefined,
-  )
+  const pendingFocusRef = useRef<string | undefined>(undefined)
   const shellRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
   const directEntriesRef = useRef(props.subagents)
@@ -471,8 +450,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     if (previousSessionRef.current === props.sessionId) return
     previousSessionRef.current = props.sessionId
     setSelectedId(undefined)
-    setCollapsedGroups(new Set())
-    setCollapsedLanes(new Set())
+    setCollapsedNodes(new Set())
     setZoomPercent(FLOW_ZOOM_DEFAULT_PERCENT)
     selectedControlRef.current = null
     pendingFocusRef.current = undefined
@@ -573,67 +551,22 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
   }, [activeChildState.projections, mergedAgents, projection.edges, projection.nodes])
   const mergedNodes = mergedEdgesAndNodes.nodes
   const mergedEdges = mergedEdgesAndNodes.edges
-  const orderedNodes = useMemo(() => {
-    const result: AgentFlowNode[] = []
-    const seen = new Set<string>()
-    for (const agent of mergedAgents) {
-      for (const node of orderFlowNodes(mergedNodes.filter((entry) => entry.agentId === agent.id))) {
-        if (seen.has(node.id)) continue
-        seen.add(node.id)
-        result.push(node)
-      }
-    }
-    for (const node of orderFlowNodes(mergedNodes)) {
-      if (seen.has(node.id)) continue
-      seen.add(node.id)
-      result.push(node)
-    }
-    return result
-  }, [mergedAgents, mergedNodes])
-  const rootOrderedNodes = useMemo(() => orderFlowNodes(projection.nodes), [projection.nodes])
-  const rootEmpty = rootOrderedNodes.every((node) => node.kind === 'agent')
-  const hasChildActivity = mergedNodes.some(
-    (node) => node.agentId !== rootAgentId && node.kind !== 'agent' && node.kind !== 'subagent',
-  )
-  const empty = rootEmpty && !hasChildActivity && mergedAgents.length <= 1
-  const diagram = useMemo(
+  const treeLayout = useMemo(
     () =>
-      layoutFlowDiagram(mergedNodes, mergedEdges, {
+      layoutFlowTree(mergedNodes, mergedEdges, {
         agents: mergedAgents,
         rootAgentId,
-        collapsedGroups,
-        collapsedLanes,
+        collapsedIds: collapsedNodes,
       }),
-    [collapsedGroups, collapsedLanes, mergedAgents, mergedEdges, mergedNodes, rootAgentId],
+    [collapsedNodes, mergedAgents, mergedEdges, mergedNodes, rootAgentId],
   )
-  const zoomScale = zoomPercent / 100
-  const diagramStyles = useMemo<{
-    readonly canvas: CSSProperties
-    readonly frame: CSSProperties
-    readonly headers: CSSProperties
-  }>(
-    () => ({
-      canvas: {
-        gridTemplateColumns: `repeat(${diagram.columns}, ${layoutRem(FLOW_LANE_WIDTH_UNITS)})`,
-        ...(diagram.rows === 0
-          ? {}
-          : { gridTemplateRows: `repeat(${diagram.rows}, ${layoutRem(FLOW_ROW_HEIGHT_UNITS)})` }),
-        width: layoutRem(diagram.widthUnits),
-        height: layoutRem(diagram.heightUnits),
-        transform: `scale(${zoomScale})`,
-      },
-      frame: {
-        width: layoutRem(diagram.widthUnits * zoomScale),
-        height: layoutRem(diagram.heightUnits * zoomScale),
-      },
-      headers: {
-        width: layoutRem(diagram.widthUnits * zoomScale),
-        gridTemplateColumns: `repeat(${diagram.columns}, ${layoutRem(FLOW_LANE_WIDTH_UNITS * zoomScale)})`,
-      },
-    }),
-    [diagram, zoomScale],
-  )
-  const nodeById = useMemo(() => new Map(mergedNodes.map((node) => [node.id, node])), [mergedNodes])
+  const empty = treeLayout.displayNodes.length === 0
+  const nodeById = useMemo(() => {
+    const nodes = new Map<string, AgentFlowNode>()
+    for (const node of mergedNodes) nodes.set(node.id, node)
+    for (const node of treeLayout.displayNodes) nodes.set(node.id, node)
+    return nodes
+  }, [mergedNodes, treeLayout.displayNodes])
   const agentById = useMemo(() => new Map(mergedAgents.map((agent) => [agent.id, agent])), [mergedAgents])
   const relationsByNode = useMemo(() => {
     const relations = new Map<string, { incoming: AgentFlowEdge[]; outgoing: AgentFlowEdge[] }>()
@@ -661,69 +594,72 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
   const selectedCandidate = selectedId === undefined ? undefined : nodeById.get(selectedId)
   const selected =
     selectedCandidate !== undefined &&
-    (mode === 'list' ||
-      diagram.visibleNodeIds.has(selectedCandidate.id) ||
-      diagram.representativeNodeIds.has(selectedCandidate.id))
+    (mode === 'list' || treeLayout.visibleNodeIds.has(selectedCandidate.id))
       ? selectedCandidate
       : undefined
   const selectedRelations = useMemo(
     () => (selected === undefined ? [] : relationsForNode(selected.id, relationsByNode, nodeById)),
     [nodeById, relationsByNode, selected],
   )
+  const childStatusByNodeId = useMemo(() => {
+    const statuses = new Map<string, ChildRowStatus>()
+    for (const [agentId, nodeId] of treeLayout.spawnNodeIdByAgent) {
+      if (agentId === rootAgentId) continue
+      const loading = activeChildState.loading.has(agentId)
+      const error = activeChildState.errors.get(agentId)
+      const truncated = activeChildState.projections.get(agentId)?.truncated === true
+      if (!loading && error === undefined && !truncated) continue
+      const agent = agentById.get(agentId)
+      statuses.set(nodeId, {
+        agentId,
+        loading,
+        ...(error === undefined ? {} : { error }),
+        truncated,
+        agentLabel: agent === undefined ? agentId : agentDisplayLabel(agent, false, t),
+      })
+    }
+    return statuses
+  }, [activeChildState, agentById, rootAgentId, t, treeLayout.spawnNodeIdByAgent])
+  const rootAgent = agentById.get(rootAgentId)
+  const rootAgentLabel =
+    rootAgent === undefined ? t('flow.label.rootAgent') : agentDisplayLabel(rootAgent, true, t)
+  const zoomScale = zoomPercent / 100
+  const chartStyle = useMemo<CSSProperties>(() => ({ zoom: zoomScale }), [zoomScale])
   useLayoutEffect(() => {
     const pending = pendingFocusRef.current
     if (pending === undefined) return
-    const button =
-      pending.kind === 'group'
-        ? groupToggleRefs.current.get(pending.id)
-        : laneToggleRefs.current.get(pending.id)
     pendingFocusRef.current = undefined
+    const button = Array.from(
+      shellRef.current?.querySelectorAll<HTMLButtonElement>('[data-flow-node-toggle]') ?? [],
+    ).find((entry) => entry.dataset.flowNodeToggle === pending)
     if (button !== undefined && button.isConnected) button.focus()
-  }, [collapsedGroups, collapsedLanes, diagram])
+  }, [collapsedNodes, treeLayout])
   const clearSelectionIfHidden = useCallback(
-    (nextGroups: ReadonlySet<string>, nextLanes: ReadonlySet<string>): void => {
-      if (selectedId === undefined) return
-      const nextLayout = layoutFlowDiagram(mergedNodes, mergedEdges, {
+    (nextCollapsed: ReadonlySet<string>): void => {
+      if (selectedId === undefined || mode === 'list') return
+      const nextLayout = layoutFlowTree(mergedNodes, mergedEdges, {
         agents: mergedAgents,
         rootAgentId,
-        collapsedGroups: nextGroups,
-        collapsedLanes: nextLanes,
+        collapsedIds: nextCollapsed,
       })
-      if (
-        nextLayout.visibleNodeIds.has(selectedId) ||
-        nextLayout.representativeNodeIds.has(selectedId) ||
-        mode === 'list'
-      )
-        return
+      if (nextLayout.visibleNodeIds.has(selectedId)) return
       setSelectedId(undefined)
       selectedControlRef.current = null
     },
     [mergedAgents, mergedEdges, mergedNodes, mode, rootAgentId, selectedId],
   )
-  const toggleGroup = useCallback(
-    (groupId: string): void => {
-      pendingFocusRef.current = { kind: 'group', id: groupId }
-      const next = new Set(collapsedGroups)
-      if (next.has(groupId)) next.delete(groupId)
-      else next.add(groupId)
-      setCollapsedGroups(next)
-      clearSelectionIfHidden(next, collapsedLanes)
+  const toggleNode = useCallback(
+    (nodeId: string): void => {
+      pendingFocusRef.current = nodeId
+      const next = new Set(collapsedNodes)
+      if (next.has(nodeId)) next.delete(nodeId)
+      else next.add(nodeId)
+      setCollapsedNodes(next)
+      clearSelectionIfHidden(next)
     },
-    [clearSelectionIfHidden, collapsedGroups, collapsedLanes],
+    [clearSelectionIfHidden, collapsedNodes],
   )
-  const toggleLane = useCallback(
-    (agentId: string): void => {
-      if (agentId === rootAgentId) return
-      pendingFocusRef.current = { kind: 'lane', id: agentId }
-      const next = new Set(collapsedLanes)
-      if (next.has(agentId)) next.delete(agentId)
-      else next.add(agentId)
-      setCollapsedLanes(next)
-      clearSelectionIfHidden(collapsedGroups, next)
-    },
-    [clearSelectionIfHidden, collapsedGroups, collapsedLanes, rootAgentId],
-  )
-  const retryLane = useCallback((agentId: string): void => {
+  const retryChild = useCallback((agentId: string): void => {
     const run = discoveryRunRef.current
     if (run === undefined || !run.retry(agentId)) setRefreshVersion((value) => value + 1)
   }, [])
@@ -799,7 +735,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
         update((previous) => ({
           ...previous,
           loading: removeValue(previous.loading, task.agentId),
-          errors: new Map(previous.errors).set(task.agentId, { kind: laneErrorKind(error) }),
+          errors: new Map(previous.errors).set(task.agentId, { kind: childErrorKind(error) }),
         }))
         return
       }
@@ -832,7 +768,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
           return
         update((previous) => ({
           ...previous,
-          errors: new Map(previous.errors).set(task.agentId, { kind: laneErrorKind(error) }),
+          errors: new Map(previous.errors).set(task.agentId, { kind: childErrorKind(error) }),
         }))
         return
       }
@@ -931,7 +867,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     discoveryRunRef.current = run
     // An explicit Refresh also refreshes the root catalogue so a child that was
     // previously rejected as not-yet-listed can be read after the catalogue
-    // update. The lane action still reports the rejection until this succeeds.
+    // update. The inline child error remains until the refresh succeeds.
     if (refreshVersion > 0 && loadChildren !== undefined) {
       void loadChildren(sessionKey, controller.signal).catch(() => undefined)
     }
@@ -1058,8 +994,18 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     [presentSourceIds, props],
   )
 
-  const visibleNodeCount = empty ? 0 : orderedNodes.length
-  const selectedAgentId = selected?.agentId
+  const visibleNodeCount = empty ? 0 : treeLayout.fullPlacements.length
+  const selectedAgentLabel =
+    selected === undefined
+      ? undefined
+      : (() => {
+          const agent = agentById.get(selected.agentId)
+          return agent === undefined
+            ? selected.agentId
+            : agentDisplayLabel(agent, selected.agentId === rootAgentId, t)
+        })()
+  const childSource =
+    selected !== undefined && (selected.agentId !== rootAgentId || childNodeIds.has(selected.id))
 
   return (
     <div
@@ -1147,9 +1093,9 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
           {t('flow.truncated', { nodes: AGENT_FLOW_MAX_NODES, edges: AGENT_FLOW_MAX_EDGES })}
         </p>
       ) : null}
-      {diagram.lanesTruncated || activeChildState.truncated ? (
+      {activeChildState.truncated ? (
         <p className="dsh-flow__truncated" role="status">
-          {t('flow.lane.truncatedLanes', { count: FLOW_MAX_AGENT_LANES })}
+          {t('flow.child.truncatedCount', { count: FLOW_CHILD_AGENT_LIMIT })}
         </p>
       ) : null}
       <div className="dsh-flow__stage">
@@ -1158,307 +1104,27 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
             <p className="dsh-flow__empty">{t('flow.empty')}</p>
           ) : mode === 'diagram' ? (
             <div className="dsh-flow__diagram" role="group" aria-label={t('flow.diagramAria')}>
-              <p className="dsh-flow__axis-label">
-                <Icon name="arrow-down" />
-                <span>{t('flow.axis')}</span>
-              </p>
-              <div className="dsh-flow__headers" style={diagramStyles.headers}>
-                {diagram.lanes.map((lane) => {
-                  const agentLabel = laneAgentLabel(lane.agent, lane.root, t)
-                  const laneNode =
-                    lane.representativeNodeId === undefined
-                      ? undefined
-                      : nodeById.get(lane.representativeNodeId)
-                  const laneRole = laneAgentRole(lane, nodeById)
-                  const error = activeChildState.errors.get(lane.agent.id)
-                  const loading = activeChildState.loading.has(lane.agent.id)
-                  const truncated =
-                    !lane.root && activeChildState.projections.get(lane.agent.id)?.truncated === true
-                  const indent = `calc(var(--dsh-space-2) + ${Math.min(lane.depth, 8)} * var(--dsh-space-2))`
-                  return (
-                    <div
-                      key={lane.agent.id}
-                      className="dsh-flow__lane-head"
-                      data-flow-lane={lane.agent.id}
-                      data-flow-lane-head={lane.agent.id}
-                      data-flow-lane-depth={lane.depth}
-                      data-flow-lane-column={lane.column}
-                      data-flow-role={laneRole}
-                      {...(selectedAgentId === lane.agent.id ? { 'data-related': 'true' } : {})}
-                      style={{ gridColumn: lane.column + 1 }}
-                    >
-                      <div className="dsh-flow__lane-head-top" style={{ paddingInlineStart: indent }}>
-                        {lane.representativeNodeId === undefined || laneNode === undefined ? (
-                          <span className="dsh-flow__lane-identity" title={agentLabel}>
-                            <Icon name={laneAgentIcon(laneRole)} />
-                            <span>{agentLabel}</span>
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            className="dsh-flow__lane-identity"
-                            data-flow-lane-details={lane.representativeNodeId}
-                            aria-pressed={selectedId === lane.representativeNodeId}
-                            aria-label={t('flow.lane.details', { agent: agentLabel })}
-                            title={agentLabel}
-                            onClick={(event) => selectNode(lane.representativeNodeId!, event.currentTarget)}
-                          >
-                            <Icon name={laneAgentIcon(laneRole)} />
-                            <span>{agentLabel}</span>
-                          </button>
-                        )}
-                        {lane.root ? null : (
-                          <button
-                            type="button"
-                            className="dsh-flow__lane-toggle"
-                            data-flow-lane-toggle={lane.agent.id}
-                            aria-expanded={!lane.collapsed}
-                            aria-label={
-                              lane.collapsed
-                                ? t('flow.lane.expand', { agent: agentLabel })
-                                : t('flow.lane.collapse', { agent: agentLabel })
-                            }
-                            title={
-                              lane.collapsed
-                                ? t('flow.lane.expand', { agent: agentLabel })
-                                : t('flow.lane.collapse', { agent: agentLabel })
-                            }
-                            ref={(element) => {
-                              if (element === null) laneToggleRefs.current.delete(lane.agent.id)
-                              else laneToggleRefs.current.set(lane.agent.id, element)
-                            }}
-                            onClick={() => toggleLane(lane.agent.id)}
-                          >
-                            <Icon name={lane.collapsed ? 'chevron-right' : 'chevron-down'} />
-                          </button>
-                        )}
-                      </div>
-                      <div className="dsh-flow__lane-meta" style={{ paddingInlineStart: indent }}>
-                        {lane.agent.status === undefined ? null : (
-                          <span className="dsh-flow__lane-status">{statusLabel(lane.agent.status, t)}</span>
-                        )}
-                        {loading ? (
-                          <span className="dsh-flow__lane-state" role="status">
-                            {t('flow.lane.loading')}
-                          </span>
-                        ) : null}
-                        {truncated ? (
-                          <span className="dsh-flow__lane-note">{t('flow.lane.truncated')}</span>
-                        ) : null}
-                        {error === undefined ? null : (
-                          <span className="dsh-flow__lane-error" role="alert">
-                            {laneErrorText(error.kind, t)}{' '}
-                            <button
-                              type="button"
-                              className="dsh-flow__lane-retry"
-                              aria-label={t('flow.lane.retryAgent', { agent: agentLabel })}
-                              title={t('flow.lane.retryAgent', { agent: agentLabel })}
-                              onClick={() => retryLane(lane.agent.id)}
-                            >
-                              {t('flow.lane.retry')}
-                            </button>
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  )
-                })}
+              <div className="dsh-flow__context" data-flow-context={rootAgentId}>
+                <span className="dsh-flow__context-icon">
+                  <Icon name="person" />
+                </span>
+                <span className="dsh-flow__context-label">{rootAgentLabel}</span>
               </div>
-              <div className="dsh-flow__canvas-frame" style={diagramStyles.frame}>
-                <div className="dsh-flow__canvas" style={diagramStyles.canvas}>
-                  {diagram.lanes.map((lane) => (
-                    <div
-                      key={`lane-background:${lane.agent.id}`}
-                      className={`dsh-flow__lane-bg${lane.root ? ' dsh-flow__lane-bg--root' : ''}${lane.collapsed ? ' dsh-flow__lane-bg--collapsed' : ''}`}
-                      aria-hidden="true"
-                      data-flow-lane={lane.agent.id}
-                      data-flow-lane-depth={lane.depth}
-                      data-flow-lane-column={lane.column}
-                      {...(selectedAgentId === lane.agent.id ? { 'data-related': 'true' } : {})}
-                      style={{
-                        left: layoutRem(lane.column * FLOW_LANE_WIDTH_UNITS),
-                        top: 0,
-                        width: layoutRem(FLOW_LANE_WIDTH_UNITS),
-                        height: layoutRem(diagram.heightUnits),
-                      }}
-                    />
-                  ))}
-                  {diagram.groups.map((group) => (
-                    <div
-                      key={`group-background:${group.id}`}
-                      className="dsh-flow__group"
-                      aria-hidden="true"
-                      data-flow-group={group.id}
-                      data-flow-group-depth={group.depth}
-                      style={{
-                        left: layoutRem(group.x),
-                        top: layoutRem(group.y),
-                        width: layoutRem(group.width),
-                        height: layoutRem(group.height),
-                      }}
-                    />
-                  ))}
-                  <svg
-                    className="dsh-flow__edges"
-                    viewBox={`0 0 ${diagram.widthUnits} ${diagram.heightUnits}`}
-                    preserveAspectRatio="none"
-                    aria-hidden="true"
-                    focusable="false"
-                  >
-                    <defs>
-                      <marker
-                        id={markerId}
-                        viewBox="0 0 8 8"
-                        refX="7"
-                        refY="4"
-                        markerWidth="8"
-                        markerHeight="8"
-                        markerUnits="userSpaceOnUse"
-                        orient="auto-start-reverse"
-                      >
-                        <path d="M 0 0 L 8 4 L 0 8 z" className="dsh-flow__edge-arrow" />
-                      </marker>
-                      <marker
-                        id={relatedMarkerId}
-                        viewBox="0 0 8 8"
-                        refX="7"
-                        refY="4"
-                        markerWidth="8"
-                        markerHeight="8"
-                        markerUnits="userSpaceOnUse"
-                        orient="auto-start-reverse"
-                      >
-                        <path
-                          d="M 0 0 L 8 4 L 0 8 z"
-                          className="dsh-flow__edge-arrow dsh-flow__edge-arrow--related"
-                        />
-                      </marker>
-                    </defs>
-                    {diagram.edges.map(({ edge, path }) => {
-                      const isRelated = related.edgeIds.has(edge.id)
-                      return (
-                        <g
-                          key={edge.id}
-                          className={`dsh-flow__edge${isRelated ? ' dsh-flow__edge--related' : ''}`}
-                          data-flow-edge={edge.id}
-                          data-flow-kind={edge.kind}
-                          data-flow-from={edge.from}
-                          data-flow-to={edge.to}
-                          {...(isRelated ? { 'data-related': 'true' } : {})}
-                        >
-                          <title>
-                            {t('flow.edgeLabel', {
-                              from: nodeDisplayName(nodeById.get(edge.from), t),
-                              to: nodeDisplayName(nodeById.get(edge.to), t),
-                              relation: relationLabel(edge.kind, t),
-                            })}
-                          </title>
-                          <path
-                            className="dsh-flow__edge-path"
-                            d={path}
-                            markerEnd={`url(#${isRelated ? relatedMarkerId : markerId})`}
-                          />
-                        </g>
-                      )
-                    })}
-                    {diagram.lineageEdges.map((lineage) => {
-                      const parent = agentById.get(lineage.parentId)
-                      const child = agentById.get(lineage.childId)
-                      const fromLabel =
-                        parent === undefined
-                          ? t('flow.unknown')
-                          : laneAgentLabel(parent, parent.id === rootAgentId, t)
-                      const toLabel =
-                        child === undefined
-                          ? t('flow.unknown')
-                          : laneAgentLabel(child, child.id === rootAgentId, t)
-                      const isRelated =
-                        selectedAgentId === lineage.parentId || selectedAgentId === lineage.childId
-                      return (
-                        <g
-                          key={lineage.id}
-                          className={`dsh-flow__edge dsh-flow__lineage${isRelated ? ' dsh-flow__edge--related' : ''}`}
-                          data-flow-lineage={lineage.id}
-                          data-flow-kind={lineage.kind}
-                          data-flow-from-agent={lineage.parentId}
-                          data-flow-to-agent={lineage.childId}
-                          {...(isRelated ? { 'data-related': 'true' } : {})}
-                        >
-                          <title>
-                            {t('flow.edgeLabel', {
-                              from: fromLabel,
-                              to: toLabel,
-                              relation: relationLabel(lineage.kind, t),
-                            })}
-                          </title>
-                          <path
-                            className="dsh-flow__edge-path"
-                            d={lineage.path}
-                            markerEnd={`url(#${isRelated ? relatedMarkerId : markerId})`}
-                          />
-                        </g>
-                      )
-                    })}
-                  </svg>
-                  {diagram.groups.map((group) => {
-                    const root = group.root
-                    const expanded = !group.collapsed
-                    const groupName = nodeDisplayName(root, t)
-                    const label = t('flow.groupLabel', {
-                      kind: kindLabel(root.kind, t),
-                      name: groupName,
-                    })
-                    const toggleLabel = expanded
-                      ? t('flow.group.collapse', { group: label })
-                      : t('flow.group.expand', { group: label })
-                    return (
-                      <div
-                        key={`group-header:${group.id}`}
-                        className="dsh-flow__group-header"
-                        data-flow-group={group.id}
-                        data-flow-group-depth={group.depth}
-                        data-flow-role={root.role}
-                        style={{
-                          left: layoutRem(group.x + FLOW_GROUP_HEADER_INSET_UNITS),
-                          top: layoutRem(group.y + FLOW_GROUP_HEADER_TOP_INSET_UNITS),
-                          width: layoutRem(group.width - 2 * FLOW_GROUP_HEADER_INSET_UNITS),
-                          height: layoutRem(FLOW_GROUP_HEADER_HEIGHT_UNITS),
-                        }}
-                      >
-                        <span className="dsh-flow__group-label" title={label}>
-                          <Icon name={ROLE_ICON[root.role]} />
-                          <span>{label}</span>
-                        </span>
-                        <button
-                          type="button"
-                          className="dsh-flow__group-toggle"
-                          data-flow-group-toggle={group.id}
-                          aria-expanded={expanded}
-                          aria-label={toggleLabel}
-                          title={toggleLabel}
-                          ref={(element) => {
-                            if (element === null) groupToggleRefs.current.delete(group.id)
-                            else groupToggleRefs.current.set(group.id, element)
-                          }}
-                          onClick={() => toggleGroup(group.id)}
-                        >
-                          <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
-                        </button>
-                      </div>
-                    )
-                  })}
-                  {diagram.placements.map((placement) => (
-                    <FlowNodeButton
+              <div className="dsh-flow__chart" data-flow-zoom={zoomPercent} style={chartStyle}>
+                <div className="dsh-flow__flow">
+                  {treeLayout.placements.map((placement) => (
+                    <FlowTreeRow
                       key={placement.node.id}
-                      node={placement.node}
-                      column={placement.column}
-                      row={placement.row}
+                      placement={placement}
                       selected={selectedId === placement.node.id}
                       related={related.nodeIds.has(placement.node.id)}
+                      childStatus={childStatusByNodeId.get(placement.node.id)}
                       locale={locale}
                       t={t}
                       onSelect={selectNode}
                       onKeyDown={handleNodeKeyDown}
+                      onToggle={toggleNode}
+                      onRetry={retryChild}
                     />
                   ))}
                 </div>
@@ -1467,20 +1133,24 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
           ) : (
             <div className="dsh-flow__list-wrap" role="group" aria-label={t('flow.listAria')}>
               <ol className="dsh-flow__list">
-                {orderedNodes.map((node) => {
-                  const agent = agentById.get(node.agentId)
+                {treeLayout.fullPlacements.map((placement) => {
+                  const agent = agentById.get(placement.node.agentId)
                   const agentLabel =
-                    agent === undefined ? node.agentId : laneAgentLabel(agent, agent.id === rootAgentId, t)
+                    agent === undefined
+                      ? placement.node.agentId
+                      : agentDisplayLabel(agent, agent.id === rootAgentId, t)
                   return (
                     <FlowListRow
-                      key={node.id}
-                      node={node}
+                      key={placement.node.id}
+                      node={placement.node}
                       agentLabel={agentLabel}
-                      selected={selectedId === node.id}
-                      related={related.nodeIds.has(node.id)}
+                      depth={placement.depth}
+                      {...(placement.parentId === undefined ? {} : { parentId: placement.parentId })}
+                      selected={selectedId === placement.node.id}
+                      related={related.nodeIds.has(placement.node.id)}
                       locale={locale}
                       t={t}
-                      relationLines={relationLines(node.id, relationsByNode, nodeById, t)}
+                      relationLines={relationLines(placement.node.id, relationsByNode, nodeById, t)}
                       onSelect={selectNode}
                       onKeyDown={handleNodeKeyDown}
                     />
@@ -1493,22 +1163,15 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
         {selected === undefined ? null : (
           <FlowDetails
             node={selected}
-            agentLabel={(() => {
-              const agent = agentById.get(selected.agentId)
-              return agent === undefined
-                ? selected.agentId
-                : laneAgentLabel(agent, agent.id === rootAgentId, t)
-            })()}
-            childSource={childNodeIds.has(selected.id)}
+            agentLabel={selectedAgentLabel ?? selected.agentId}
+            childSource={childSource}
             locale={locale}
             t={t}
             relations={selectedRelations}
             sourcePresent={selected.sourceId !== undefined && presentSourceIds.has(selected.sourceId)}
             sourceOmitted={selected.sourceId !== undefined && omittedSourceIds.has(selected.sourceId)}
             canShow={
-              selected.sourceId !== undefined &&
-              props.onShowInConversation !== undefined &&
-              !childNodeIds.has(selected.id)
+              selected.sourceId !== undefined && props.onShowInConversation !== undefined && !childSource
             }
             onShowInConversation={showInConversation}
             onClose={closeDetails}
@@ -1519,31 +1182,136 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
   )
 })
 
+const FlowTreeRow = memo(function FlowTreeRow(props: {
+  readonly placement: FlowTreePlacement
+  readonly selected: boolean
+  readonly related: boolean
+  readonly childStatus?: ChildRowStatus | undefined
+  readonly locale: Locale
+  readonly t: Translate
+  readonly onSelect: (nodeId: string, opener?: HTMLButtonElement) => void
+  readonly onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>, nodeId: string) => void
+  readonly onToggle: (nodeId: string) => void
+  readonly onRetry: (agentId: string) => void
+}): ReactElement {
+  const { placement, t } = props
+  const { node, depth, parentId } = placement
+  const childStatus = props.childStatus
+  const label = nodeDisplayName(node, t)
+  const toggleLabel = placement.collapsed
+    ? t('flow.node.expand', { node: label })
+    : t('flow.node.collapse', { node: label })
+  return (
+    <div
+      className="dsh-flow__row"
+      data-flow-node-row={node.id}
+      data-flow-depth={depth}
+      {...(parentId === undefined ? {} : { 'data-flow-parent-id': parentId })}
+    >
+      {depth > 0 ? (
+        <span className="dsh-flow__connectors" aria-hidden="true">
+          {Array.from({ length: depth }, (_value, index) => (
+            <span
+              key={index}
+              className={`dsh-flow__connector${index === depth - 1 ? ' dsh-flow__connector--branch' : ''}`}
+              aria-hidden="true"
+              {...(index === depth - 1
+                ? { 'data-flow-connector': node.id, 'data-flow-connector-depth': depth }
+                : {})}
+            />
+          ))}
+        </span>
+      ) : null}
+      <div className="dsh-flow__row-main">
+        <div className="dsh-flow__row-card">
+          {placement.hasChildren ? (
+            <button
+              type="button"
+              className="dsh-flow__node-toggle"
+              data-flow-node-toggle={node.id}
+              data-flow-toggle={node.id}
+              data-flow-group-toggle={node.id}
+              aria-expanded={!placement.collapsed}
+              aria-label={toggleLabel}
+              title={toggleLabel}
+              onClick={() => props.onToggle(node.id)}
+            >
+              <Icon name={placement.collapsed ? 'chevron-right' : 'chevron-down'} />
+            </button>
+          ) : null}
+          <FlowNodeButton
+            node={node}
+            selected={props.selected}
+            related={props.related}
+            locale={props.locale}
+            t={t}
+            depth={depth}
+            {...(parentId === undefined ? {} : { parentId })}
+            onSelect={props.onSelect}
+            onKeyDown={props.onKeyDown}
+          />
+        </div>
+        {childStatus === undefined ? null : (
+          <div className="dsh-flow__child" data-flow-child-status={childStatus.agentId}>
+            {childStatus.loading ? (
+              <p className="dsh-flow__child-state" role="status">
+                {t('flow.child.loading')}
+              </p>
+            ) : null}
+            {childStatus.error === undefined ? null : (
+              <p className="dsh-flow__child-error" role="alert">
+                {childErrorText(childStatus.error.kind, t)}{' '}
+                <button
+                  type="button"
+                  className="dsh-flow__child-retry"
+                  data-flow-child-retry={childStatus.agentId}
+                  aria-label={t('flow.child.retryAgent', { agent: childStatus.agentLabel })}
+                  title={t('flow.child.retryAgent', { agent: childStatus.agentLabel })}
+                  onClick={() => {
+                    props.onRetry(childStatus.agentId)
+                  }}
+                >
+                  {t('flow.child.retry')}
+                </button>
+              </p>
+            )}
+            {childStatus.truncated ? (
+              <p className="dsh-flow__child-note">{t('flow.child.truncated')}</p>
+            ) : null}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+})
+
 const FlowNodeButton = memo(function FlowNodeButton(props: {
   readonly node: AgentFlowNode
-  readonly column: number
-  readonly row: number
   readonly selected: boolean
   readonly related: boolean
   readonly locale: Locale
   readonly t: Translate
+  readonly depth: number
+  readonly parentId?: string | undefined
   readonly onSelect: (nodeId: string, opener?: HTMLButtonElement) => void
   readonly onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>, nodeId: string) => void
 }): ReactElement {
   const { node, t, locale } = props
   const time = flowNodeTime(node)
+  const duration = flowDurationMs(node)
   const label = baseNodeLabel(node, t)
   const displayLabel = nodeDisplayName(node, t)
   return (
     <button
-      className="dsh-flow__node"
+      className={`dsh-flow__node${node.kind === 'turn' ? ' dsh-flow__node--section' : ''}`}
       type="button"
       data-flow-role={node.role}
       data-flow-node-id={node.id}
       data-flow-agent-id={node.agentId}
+      data-flow-depth={props.depth}
+      {...(props.parentId === undefined ? {} : { 'data-flow-parent-id': props.parentId })}
       {...(node.shortId === undefined ? {} : { 'data-flow-short-id': node.shortId })}
       {...(props.related ? { 'data-related': 'true' } : {})}
-      style={{ gridColumn: props.column + 1, gridRow: props.row + 1 }}
       aria-pressed={props.selected}
       onClick={(event) => props.onSelect(node.id, event.currentTarget)}
       onKeyDown={(event) => props.onKeyDown(event, node.id)}
@@ -1557,11 +1325,16 @@ const FlowNodeButton = memo(function FlowNodeButton(props: {
         {node.shortId === undefined ? null : <span className="dsh-flow__node-id"> · {node.shortId}</span>}
       </span>
       <span className="dsh-flow__node-meta">
-        <span className="dsh-flow__node-kind">{kindLabel(node.kind, t)}</span>
         <span className="dsh-flow__node-status">{statusLabel(node.status, t)}</span>
-        <span className="dsh-flow__node-time">
-          {time === undefined ? t('flow.unknown') : formatFlowTime(time, locale, t)}
-        </span>
+        {time === undefined ? null : (
+          <span className="dsh-flow__node-time">{formatFlowTime(time, locale, t)}</span>
+        )}
+        {duration === undefined ? null : (
+          <span className="dsh-flow__node-duration">{formatSubagentDuration(duration, t)}</span>
+        )}
+        {node.usage === undefined || node.kind === 'tool' ? null : (
+          <span className="dsh-flow__node-usage">{usageText(node.usage, locale, t)}</span>
+        )}
       </span>
     </button>
   )
@@ -1570,6 +1343,8 @@ const FlowNodeButton = memo(function FlowNodeButton(props: {
 const FlowListRow = memo(function FlowListRow(props: {
   readonly node: AgentFlowNode
   readonly agentLabel: string
+  readonly depth: number
+  readonly parentId?: string | undefined
   readonly selected: boolean
   readonly related: boolean
   readonly locale: Locale
@@ -1584,13 +1359,20 @@ const FlowListRow = memo(function FlowListRow(props: {
     <li
       className="dsh-flow__list-item"
       data-flow-role={node.role}
+      data-flow-depth={props.depth}
+      data-flow-node-row={node.id}
+      {...(props.parentId === undefined ? {} : { 'data-flow-parent-id': props.parentId })}
       data-selected={props.selected}
       {...(props.related ? { 'data-related': 'true' } : {})}
+      style={{
+        paddingInlineStart: `calc(var(--dsh-space-2) + ${props.depth} * var(--dsh-space-3))`,
+      }}
     >
       <button
         className="dsh-flow__list-row"
         type="button"
         data-flow-node-id={node.id}
+        data-flow-depth={props.depth}
         aria-pressed={props.selected}
         onClick={(event) => props.onSelect(node.id, event.currentTarget)}
         onKeyDown={(event) => props.onKeyDown(event, node.id)}

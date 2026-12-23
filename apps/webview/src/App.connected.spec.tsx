@@ -567,7 +567,7 @@ describe('App connected rendering', () => {
     const node = view.container.querySelector<HTMLButtonElement>('[data-flow-node-id="user:u1"]')
     expect(node).not.toBeNull()
     expect(
-      view.container.querySelector<HTMLElement>('[data-flow-lane-head="agent:s1"]')?.textContent,
+      view.container.querySelector<HTMLElement>('[data-flow-context="agent:s1"]')?.textContent,
     ).toContain('Session')
     expect(view.container.querySelector('[data-flow-node-id="agent:s1"]')).toBeNull()
     expect(
@@ -603,7 +603,7 @@ describe('App connected rendering', () => {
     const view = render(<App />)
     fireEvent.click(screen.getByRole('tab', { name: 'Flow' }))
     await waitFor(() => expect(readAgentFlow).toHaveBeenCalledWith('child-1', expect.any(AbortSignal)))
-    expect(view.container.querySelector('[data-flow-lane-head="agent:child-1"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-flow-node-id="subagent:child-1"]')).not.toBeNull()
   })
 
   it('keeps the sidebar empty-session behaviour unchanged', () => {
