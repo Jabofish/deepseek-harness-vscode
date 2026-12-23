@@ -23,8 +23,16 @@ export async function listScopedSessions(
   deps: DirectoryDependencies,
   query: SessionListQuery,
   signal: AbortSignal,
-  currentWorkspaces?: readonly WorkspaceSummary[],
 ): Promise<SessionPage> {
+  return (await readScopedDirectory(deps, query, signal)).page
+}
+
+// Capture the scope before either workspaces or sessions start loading.
+export async function readScopedDirectory(
+  deps: DirectoryDependencies,
+  query: SessionListQuery,
+  signal: AbortSignal,
+): Promise<{ readonly workspaces: readonly WorkspaceSummary[]; readonly page: SessionPage }> {
   signal.throwIfAborted()
   const folders = deps.currentWorkspaceFolders()
   const rootsKey = (values: typeof folders): string =>
@@ -43,13 +51,13 @@ export async function listScopedSessions(
         retryable: true,
       })
   }
-  const workspaces = currentWorkspaces ?? (await deps.listCurrentWorkspaces(signal, 'directory'))
+  const workspaces = await deps.listCurrentWorkspaces(signal, 'directory')
   assertDirectoryScope()
   const workspaceIds = new Set(workspaces.map((workspace) => workspace.id))
   const sessionIds = new Set(workspaces.flatMap((workspace) => workspace.sessionIds ?? []))
   const workspaceId = query.workspaceId
   const archived = query.archived ?? false
-  if (workspaceId !== undefined && !workspaceIds.has(workspaceId)) return { items: [] }
+  if (workspaceId !== undefined && !workspaceIds.has(workspaceId)) return { workspaces, page: { items: [] } }
   const [archive, page] = await Promise.all([
     deps.listCurrentArchivedSessionIds(workspaces, signal),
     deps.sessionUseCases.list({ ...query, archived }, signal),
@@ -117,7 +125,7 @@ export async function listScopedSessions(
     return accepted
   }
 
-  return {
+  const scopedPage = {
     ...page,
     items: page.items
       .filter((session) => owned(session) && archivedIds.has(session.id) === archived)
@@ -127,4 +135,5 @@ export async function listScopedSessions(
           : session,
       ),
   }
+  return { workspaces, page: scopedPage }
 }

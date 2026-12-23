@@ -57,6 +57,43 @@ describe('settings preference reads', () => {
     expect(applyBusyEnter).toHaveBeenCalledTimes(1)
   })
 
+  it.each([true, false])(
+    'isolates a new connection from a previous write (write finishes first: %s)',
+    async (writeFirst) => {
+      const { actions, request, applyBusyEnter, setState } = harness({
+        backend: { kind: 'connected' },
+        connectionEpoch: 1,
+      })
+      let finishWrite!: () => void
+      let finishRead!: (value: unknown) => void
+      request
+        .mockReturnValueOnce(
+          new Promise<void>((resolve) => {
+            finishWrite = resolve
+          }),
+        )
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finishRead = resolve
+          }),
+        )
+      const write = actions.updateDshSetting('ui-conversation.busyEnter', 'queue', 1)
+      setState((current) => ({ ...current, connectionEpoch: 2 }))
+      const read = actions.readDshSettings()
+      if (writeFirst) {
+        finishWrite()
+        await write
+      }
+      finishRead(snapshot('steer'))
+      await read
+      if (!writeFirst) {
+        finishWrite()
+        await write
+      }
+      expect(applyBusyEnter).toHaveBeenCalledExactlyOnceWith({ 'ui-conversation': { busyEnter: 'steer' } })
+    },
+  )
+
   it('does not apply a settings read made before or during a write', async () => {
     const { actions, request, applyBusyEnter } = harness({
       backend: { kind: 'connected' },

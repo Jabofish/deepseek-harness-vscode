@@ -48,16 +48,23 @@ export type SettingsActionMethods = Pick<
 
 export function createSettingsActions(host: SettingsActionHost): SettingsActionMethods {
   const { client, setState, applyBusyEnter } = host
-  let settingsReadGeneration = 0
-  let settingsWrites = 0
+  // A late write must retire only reads from its own connection.
+  type SettingsScope = { epoch: AppState['connectionEpoch']; generation: number; writes: number }
+  let pending: SettingsScope | undefined
+  const currentSettings = (): SettingsScope => {
+    const epoch = host.getState().connectionEpoch
+    if (pending === undefined || pending.epoch !== epoch) pending = { epoch, generation: 0, writes: 0 }
+    return pending
+  }
   const writeSettings = async (write: () => Promise<unknown>): Promise<void> => {
-    settingsReadGeneration += 1
-    settingsWrites += 1
+    const scope = currentSettings()
+    scope.generation += 1
+    scope.writes += 1
     try {
       await write()
     } finally {
-      settingsWrites -= 1
-      settingsReadGeneration += 1
+      scope.writes -= 1
+      scope.generation += 1
     }
   }
   return {
@@ -67,9 +74,9 @@ export function createSettingsActions(host: SettingsActionHost): SettingsActionM
       )
     },
     readDshSettings: async () => {
-      const generation = ++settingsReadGeneration
-      const { connectionEpoch } = host.getState()
-      const duringWrite = settingsWrites !== 0
+      const scope = currentSettings()
+      const generation = ++scope.generation
+      const duringWrite = scope.writes !== 0
       const snapshot = parseDshSettingsSnapshot(
         await client.request<unknown>({ type: 'settings.read', requestId: requestId() }),
       )
@@ -77,10 +84,10 @@ export function createSettingsActions(host: SettingsActionHost): SettingsActionM
       if (
         snapshot !== undefined &&
         !duringWrite &&
-        settingsWrites === 0 &&
-        generation === settingsReadGeneration &&
+        scope.writes === 0 &&
+        generation === scope.generation &&
         current.backend.kind === 'connected' &&
-        current.connectionEpoch === connectionEpoch
+        current.connectionEpoch === scope.epoch
       )
         applyBusyEnter(snapshot.values)
       return snapshot

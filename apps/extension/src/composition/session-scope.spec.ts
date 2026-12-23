@@ -165,6 +165,19 @@ describe('navigation before the destination opens its own history', () => {
     expect(legacyArchiveRead).not.toHaveBeenCalled()
   })
 
+  it('rejects a navigation proof invalidated while the registry was loading', async () => {
+    const listWithArchiveState = vi.fn(() =>
+      Promise.resolve({
+        items: [{ ...workspace, sessionIds: ['s1'] }],
+        archivedSessionIds: new Set<string>(),
+      }),
+    )
+    const { scope } = scopeWith({ listWithArchiveState })
+    const pending = scope.requireSessionNavigation('s1', new AbortController().signal)
+    scope.invalidateCurrentWorkspaceSessionDetails()
+    await expect(pending).rejects.toMatchObject({ code: 'REQUEST_CANCELLED', retryable: true })
+  })
+
   it('falls back to the detail guard for membership outside the current root', async () => {
     const listWithArchiveState = vi.fn(() =>
       Promise.resolve({

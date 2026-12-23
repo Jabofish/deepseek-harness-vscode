@@ -1,3 +1,4 @@
+import type { WorkspaceFolder } from 'vscode'
 import { describe, expect, it, vi, type Mock, type Mocked } from 'vitest'
 import type { DshBackend, SessionSummary } from '@dsh-vscode/domain'
 import { listScopedSessions } from './session-directory.js'
@@ -258,6 +259,52 @@ describe('shared Host session navigation', () => {
       }
     },
   )
+
+  it.each(['title', 'status', 'unchanged'] as const)(
+    'refreshes only when a directory read contradicts a concurrent event (%s)',
+    async (field) => {
+      const { navigation, deps, signal } = fixture()
+      const page = await deps.sessionUseCases.list({}, signal)
+      const changes: string[] = []
+      const subscription = navigation.onDidChange((change) => changes.push(change))
+      vi.useFakeTimers()
+      try {
+        await navigation.read(signal)
+        vi.mocked(deps.sessionUseCases.list).mockImplementationOnce(() => {
+          if (field === 'unchanged') {
+            navigation.acceptEvent('session.subscribed', {
+              sessionId: 's1',
+              projection: { asOfSequence: 12, values: { title: 'Chat' } },
+            })
+            navigation.acceptEvent('session.status', { sessionId: 's1', status: 'idle' })
+            return Promise.resolve(page)
+          }
+          if (field === 'title')
+            navigation.acceptEvent('session.title', { sessionId: 's1', title: 'Chat', sequence: 12 })
+          else navigation.acceptEvent('session.status', { sessionId: 's1', status: 'idle' })
+          return Promise.resolve({
+            items: page.items.map((row) =>
+              row.id === 's1' ? { ...row, title: 'Intermediate', status: 'running' as const } : row,
+            ),
+          })
+        })
+        await navigation.read(signal)
+        vi.advanceTimersByTime(1000)
+        expect(changes).toEqual(field === 'unchanged' ? [] : ['directory'])
+      } finally {
+        subscription.dispose()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it('cancels the native directory if roots change while workspaces are loading', async () => {
+    const { navigation, deps, signal } = fixture()
+    const pending = navigation.read(signal)
+    deps.currentWorkspaceFolders.mockReturnValue([{ uri: { fsPath: '/elsewhere' } } as WorkspaceFolder])
+    await expect(pending).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' })
+    expect(deps.sessionUseCases.list).not.toHaveBeenCalled()
+  })
 
   it('does not treat a directory from the initial backend as current after a switch', async () => {
     const { navigation, deps, signal } = fixture()

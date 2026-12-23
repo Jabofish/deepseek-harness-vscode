@@ -11,7 +11,7 @@ import type { WebviewRequest } from '@dsh-vscode/webview-protocol'
 import { webviewRequestSchema } from '@dsh-vscode/webview-protocol'
 import { randomUUID } from 'node:crypto'
 import type { RequestGatewayDependencies } from './request-gateway-dependencies.js'
-import { listScopedSessions, type DirectoryDependencies } from './session-directory.js'
+import { listScopedSessions, readScopedDirectory, type DirectoryDependencies } from './session-directory.js'
 import { SIDEBAR_SURFACE_ID, VIEW_ID } from '../constants.js'
 import type { DshWebviewViewProvider } from '../view/dsh-webview-view-provider.js'
 
@@ -54,6 +54,14 @@ export interface SessionNavigation {
   acceptEvent(this: void, name: string, payload?: unknown): void
 }
 
+interface DirectoryFacts {
+  readonly title: string
+  readonly status: string
+  readonly updatedAt: string
+  titleSeenAt?: number
+  statusSeenAt?: number
+}
+
 /** Navigation over the existing Host routes; never owns history or another DSH stream. */
 export function createSessionNavigation(
   deps: NavigationDependencies,
@@ -84,10 +92,7 @@ export function createSessionNavigation(
   const jobActivityState = new Map<string, boolean>()
   // The last scoped directory already contains these facts. Follow baselines
   // often repeat them when an editor tab becomes active.
-  const directorySessions = new Map<
-    string,
-    { readonly title: string; readonly status: string; readonly updatedAt: string }
-  >()
+  let directorySessions = new Map<string, DirectoryFacts>()
   let directoryReadGeneration = 0
   const pendingPermissions = new Map<string, { readonly id: string; readonly sessionId: string }>()
   const pendingQuestions = new Map<
@@ -171,8 +176,7 @@ export function createSessionNavigation(
       requireConnected()
       const backend = deps.backendService.requireBackend()
       const generation = ++directoryReadGeneration
-      const workspaces = await deps.listCurrentWorkspaces(signal, 'directory')
-      const page = await listScopedSessions(deps, {}, signal, workspaces)
+      const { workspaces, page } = await readScopedDirectory(deps, {}, signal)
       signal.throwIfAborted()
       requireConnected()
       if (deps.backendService.requireBackend() !== backend)
@@ -186,9 +190,18 @@ export function createSessionNavigation(
         // snapshot. Bind it to its backend so a hidden view cannot reuse it
         // after a backend switch before that snapshot arrives.
         if (observedKind === undefined) observedBackend = backend
-        directorySessions.clear()
+        const previousRows = directorySessions
+        directorySessions = new Map()
         for (const { id, title, status, updatedAt } of page.items) {
           directorySessions.set(id, { title, status, updatedAt })
+          // Replayed facts normally cost nothing. If this read contradicts a
+          // fact received since it started, queue one coalesced refresh.
+          const prior = previousRows.get(id)
+          if (
+            (prior?.titleSeenAt === generation && prior.title !== title) ||
+            (prior?.statusSeenAt === generation && prior.status !== status)
+          )
+            scheduleActivity(id)
           // A newer directory may contain a change without a corresponding
           // live event. An older event value must not suppress a later change
           // back to that value.
@@ -328,12 +341,14 @@ export function createSessionNavigation(
         const sessionId = typeof event?.sessionId === 'string' ? event.sessionId : undefined
         const status = typeof event?.status === 'string' ? event.status : undefined
         const previous = sessionId === undefined ? undefined : statusState.get(sessionId)
-        if (sessionId !== undefined && status !== undefined && previous !== status) {
+        if (sessionId !== undefined && status !== undefined) {
+          const row = directorySessions.get(sessionId)
+          if (row?.status === status) row.statusSeenAt = directoryReadGeneration
+          if (previous === status) return
           setBoundedEntry(statusState, sessionId, status, MAX_TRACKED_SESSION_STATE)
           // A return to the old directory value can race a pending read of the
           // intermediate value. Queue a new read for that transition too.
-          if (previous !== undefined || directorySessions.get(sessionId)?.status !== status)
-            scheduleActivity(sessionId)
+          if (previous !== undefined || row?.status !== status) scheduleActivity(sessionId)
         }
         return
       }
@@ -460,6 +475,7 @@ export function createSessionNavigation(
         titleState,
         titleSequence,
         directorySessions,
+        directoryReadGeneration,
       )
       const projectionKey = objectRecord(payload)?.key
       if (name === 'session.projection.baseline') {
@@ -527,7 +543,8 @@ function syncSessionTitles(
   retitle: NavigationDependencies['retitleEditorTab'],
   titleState: Map<string, string>,
   titleSequence: Map<string, number>,
-  directory: ReadonlyMap<string, { readonly title: string; readonly status: string }>,
+  directory: ReadonlyMap<string, DirectoryFacts>,
+  generation: number,
 ): boolean {
   if (
     name !== 'session.title' &&
@@ -542,24 +559,19 @@ function syncSessionTitles(
   const applyLive = (sessionId: unknown, title: unknown, sequence: number | undefined): void => {
     if (typeof sessionId !== 'string' || sessionId.trim() === '' || typeof title !== 'string') return
     if (!applyNewerTitle(sessionId, sequence, titleSequence)) return
+    const row = directory.get(sessionId)
+    if (row?.title === title) row.titleSeenAt = generation
     const previous = titleState.get(sessionId)
     if (previous !== title) {
       titleState.set(sessionId, title)
       retitle?.(sessionId, title)
-      if (previous !== undefined || directory.get(sessionId)?.title !== title) changed = true
+      if (previous !== undefined || row?.title !== title) changed = true
     }
   }
   const applySeed = (sessionId: unknown, title: unknown, sequence: number | undefined): void => {
-    if (typeof sessionId !== 'string' || sessionId.trim() === '' || typeof title !== 'string') return
     // An unsequenced snapshot cannot supersede known sequenced state.
-    if (sequence === undefined && titleSequence.has(sessionId)) return
-    if (!applyNewerTitle(sessionId, sequence, titleSequence)) return
-    const previous = titleState.get(sessionId)
-    if (previous !== title) {
-      titleState.set(sessionId, title)
-      retitle?.(sessionId, title)
-      if (previous !== undefined || directory.get(sessionId)?.title !== title) changed = true
-    }
+    if (typeof sessionId === 'string' && sequence === undefined && titleSequence.has(sessionId)) return
+    applyLive(sessionId, title, sequence)
   }
   if (name === 'session.title') applyLive(event.sessionId, event.title, safeSequence(event.sequence))
   else if (name === 'session.projection' && event.key === 'title')

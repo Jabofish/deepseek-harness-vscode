@@ -749,10 +749,17 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
     const backend = backendService.requireBackend()
     const folders = currentWorkspaceFolders()
     const roots = controlRoots()
+    const authority = workspaceAuthorityGeneration
+    const trusted = vscode.workspace.isTrusted
     if (folders.length > 0 && backend.workspaces.listWithArchiveState !== undefined) {
       const snapshot = await backend.workspaces.listWithArchiveState(signal)
       signal.throwIfAborted()
-      if (backendService.requireBackend() !== backend || roots !== controlRoots())
+      if (
+        backendService.requireBackend() !== backend ||
+        roots !== controlRoots() ||
+        authority !== workspaceAuthorityGeneration ||
+        trusted !== vscode.workspace.isTrusted
+      )
         throw new AppError({
           code: 'REQUEST_CANCELLED',
           message: 'The workspace changed during navigation.',
