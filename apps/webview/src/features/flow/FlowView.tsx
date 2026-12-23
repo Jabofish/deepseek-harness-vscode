@@ -53,13 +53,17 @@ import {
 } from './flow-layout.js'
 import './flow.css'
 
-const ROLE_ICON: Record<AgentFlowRole, IconName> = {
+type FlowPresentationRole = AgentFlowRole | 'turn' | 'user'
+
+const ROLE_ICON: Record<FlowPresentationRole, IconName> = {
   agent: 'person',
   model: 'model',
   tool: 'tool',
   subagent: 'branch',
   workflow: 'plan',
   team: 'users',
+  turn: 'clock',
+  user: 'conversation-start',
 }
 
 const FLOW_AGENT_DISCOVERY_CONCURRENCY = 4
@@ -136,7 +140,13 @@ interface FlowRelations {
   readonly outgoing: readonly AgentFlowEdge[]
 }
 
-function roleLabel(role: AgentFlowRole, t: Translate): string {
+function presentationRoleForNode(node: AgentFlowNode): FlowPresentationRole {
+  if (node.kind === 'turn') return 'turn'
+  if (node.kind === 'user') return 'user'
+  return node.role
+}
+
+function roleLabel(role: FlowPresentationRole, t: Translate): string {
   return t(`flow.role.${role}`)
 }
 
@@ -251,7 +261,7 @@ function nodeCountLabel(count: number, t: Translate): string {
 
 function peerLabel(peer: AgentFlowNode | undefined, t: Translate): string {
   if (peer === undefined) return t('flow.unknown')
-  return `${roleLabel(peer.role, t)} · ${nodeDisplayName(peer, t)}`
+  return `${roleLabel(presentationRoleForNode(peer), t)} · ${nodeDisplayName(peer, t)}`
 }
 
 function relationLines(
@@ -1414,15 +1424,17 @@ const FlowCard = memo(function FlowCard(props: {
   const label = baseNodeLabel(node, t)
   const displayLabel = nodeDisplayName(node, t)
   const primitive = node.kind === 'model' || node.kind === 'tool' ? node.kind : undefined
+  const presentationRole = presentationRoleForNode(node)
   return (
     <button
       className={`dsh-flow__node dsh-flow__card${node.kind === 'turn' ? ' dsh-flow__node--section' : ''}`}
       type="button"
-      data-flow-role={node.role}
+      data-flow-role={presentationRole}
       data-flow-node-id={node.id}
       data-flow-agent-id={node.agentId}
       data-flow-kind={node.kind}
       data-flow-card="true"
+      {...(node.kind === 'turn' ? { 'data-flow-section': 'true' } : {})}
       {...(primitive === undefined ? {} : { 'data-flow-primitive': primitive })}
       data-flow-depth={placement.depth}
       data-flow-row={placement.row}
@@ -1442,8 +1454,8 @@ const FlowCard = memo(function FlowCard(props: {
       onKeyDown={(event) => props.onKeyDown(event, node.id)}
     >
       <span className="dsh-flow__node-role">
-        <Icon name={ROLE_ICON[node.role]} />
-        <span>{roleLabel(node.role, t)}</span>
+        <Icon name={ROLE_ICON[presentationRole]} />
+        <span>{roleLabel(presentationRole, t)}</span>
       </span>
       <span className="dsh-flow__node-label" title={displayLabel}>
         {label}
@@ -1480,10 +1492,11 @@ const FlowListRow = memo(function FlowListRow(props: {
 }): ReactElement {
   const { node, t, locale } = props
   const facts = flowFacts(node, locale, t, props.agentLabel)
+  const presentationRole = presentationRoleForNode(node)
   return (
     <li
       className="dsh-flow__list-item"
-      data-flow-role={node.role}
+      data-flow-role={presentationRole}
       data-flow-depth={props.depth}
       data-flow-node-row={node.id}
       {...(props.parentId === undefined ? {} : { 'data-flow-parent-id': props.parentId })}
@@ -1503,8 +1516,8 @@ const FlowListRow = memo(function FlowListRow(props: {
         onKeyDown={(event) => props.onKeyDown(event, node.id)}
       >
         <span className="dsh-flow__list-role">
-          <Icon name={ROLE_ICON[node.role]} />
-          <span>{roleLabel(node.role, t)}</span>
+          <Icon name={ROLE_ICON[presentationRole]} />
+          <span>{roleLabel(presentationRole, t)}</span>
           <span>{kindLabel(node.kind, t)}</span>
         </span>
         <span className="dsh-flow__list-label">{nodeDisplayName(node, t)}</span>
@@ -1553,6 +1566,7 @@ function FlowDetails(props: {
   const canShow = props.canShow && !props.childSource && sourceId !== undefined && props.sourcePresent
   const facts = flowFacts(node, locale, t, props.agentLabel)
   const displayName = nodeDisplayName(node, t)
+  const presentationRole = presentationRoleForNode(node)
   return (
     <aside
       ref={asideRef}
@@ -1567,8 +1581,8 @@ function FlowDetails(props: {
       }}
     >
       <header className="dsh-flow__details-header">
-        <h4 className="dsh-flow__details-title" data-flow-role={node.role}>
-          <Icon name={ROLE_ICON[node.role]} />
+        <h4 className="dsh-flow__details-title" data-flow-role={presentationRole}>
+          <Icon name={ROLE_ICON[presentationRole]} />
           <span>{displayName}</span>
           <span className="dsh-flow__details-status">{statusLabel(node.status, t)}</span>
         </h4>

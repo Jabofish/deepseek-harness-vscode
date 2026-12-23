@@ -554,8 +554,25 @@ describe('FlowView causal agent graph', () => {
     expect(tool1.textContent).toContain('shell · t1')
     expect(tool1.textContent).toContain('0s')
     expect(tool1.querySelector('.dsh-icon')).not.toBeNull()
-    expect(card(container, 'user:u1').textContent).toContain('User message')
-    expect(card(container, 'turn:1').textContent).toContain('Turn 1')
+    const userCard = card(container, 'user:u1')
+    expect(userCard.dataset.flowRole).toBe('user')
+    expect(userCard.textContent).toContain('User request')
+    expect(userCard.textContent).toContain('User message')
+    expect(userCard.textContent).not.toContain('Agent')
+    const turnCard = card(container, 'turn:1')
+    expect(turnCard.dataset.flowRole).toBe('turn')
+    expect(turnCard.dataset.flowSection).toBe('true')
+    expect(turnCard.textContent).toContain('Turn boundary')
+    expect(turnCard.textContent).toContain('Turn 1')
+    expect(turnCard.textContent).not.toContain('Agent')
+    expect(
+      container.querySelector('[data-flow-card="true"][data-flow-kind="turn"][data-flow-role="agent"]'),
+    ).toBeNull()
+    expect(
+      container.querySelector('[data-flow-card="true"][data-flow-kind="user"][data-flow-role="agent"]'),
+    ).toBeNull()
+    // Agent context rectangles remain the only visual agent identity.
+    expect(rootHeader.dataset.flowRole).toBe('agent')
 
     // Generic agent markers are not ordinary cards and agent invocations are containers.
     expect(container.querySelector('[data-flow-card="true"][data-flow-kind="agent"]')).toBeNull()
@@ -720,6 +737,158 @@ describe('FlowView causal agent graph', () => {
     expect(edgesInto(container, 'team-member:team-2:m1')).toHaveLength(1)
     expect(edgesInto(container, 'team-member:team-2:m2')).toHaveLength(1)
     expectNoDeepContent(container)
+  })
+
+  it('orders sequential turns vertically and keeps parallel tool calls on one sibling row', () => {
+    const sequentialNodes: readonly TimelineNode[] = [
+      {
+        kind: 'assistant-message',
+        id: 'a3',
+        markdown: 'RESPONSE_BODY_SECRET',
+        streaming: false,
+        turn: 3,
+        step: 1,
+        modelLabel: 'deepseek-chat',
+        timing: { stepStartTime: 1_000, firstTokenTime: null, completedTime: 1_200 },
+      },
+      {
+        kind: 'tool',
+        id: 'c31',
+        tool: {
+          id: 'c31',
+          name: 'grep',
+          category: 'search',
+          title: 'grep',
+          status: 'completed',
+          turn: 3,
+          step: 1,
+          startedAt: '1970-01-01T00:00:01.500Z',
+          completedAt: '1970-01-01T00:00:01.600Z',
+          metadata: {},
+        },
+      },
+      {
+        kind: 'tool',
+        id: 'c32',
+        tool: {
+          id: 'c32',
+          name: 'read_file',
+          category: 'search',
+          title: 'read_file',
+          status: 'completed',
+          turn: 3,
+          step: 1,
+          startedAt: '1970-01-01T00:00:01.700Z',
+          completedAt: '1970-01-01T00:00:01.800Z',
+          metadata: {},
+        },
+      },
+      {
+        kind: 'assistant-message',
+        id: 'a4',
+        markdown: 'RESPONSE_BODY_SECRET',
+        streaming: false,
+        turn: 4,
+        step: 1,
+        modelLabel: 'deepseek-chat',
+        timing: { stepStartTime: 3_000, firstTokenTime: null, completedTime: 3_200 },
+      },
+      {
+        kind: 'tool',
+        id: 'c41',
+        tool: {
+          id: 'c41',
+          name: 'shell',
+          category: 'execution',
+          title: 'shell',
+          status: 'completed',
+          turn: 4,
+          step: 1,
+          startedAt: '1970-01-01T00:00:03.500Z',
+          completedAt: '1970-01-01T00:00:03.600Z',
+          metadata: {},
+        },
+      },
+    ]
+    const { container } = renderView({
+      sessionId: 'session-seq',
+      timeline: { sessionId: 'session-seq', nodes: sequentialNodes },
+      subagents: [],
+    })
+    expectNoLaneMarkup(container)
+    expectGraphArrows(container)
+    const turn3 = card(container, 'turn:3')
+    const model3 = card(container, 'model:a3')
+    const tool31 = card(container, 'tool:c31')
+    const tool32 = card(container, 'tool:c32')
+    const turn4 = card(container, 'turn:4')
+    const model4 = card(container, 'model:a4')
+    const tool4 = card(container, 'tool:c41')
+
+    expect(turn3.dataset.flowRole).toBe('turn')
+    expect(turn4.dataset.flowRole).toBe('turn')
+    expect(parseFloat(turn3.style.top)).toBeLessThan(parseFloat(model3.style.top))
+    expect(parseFloat(model3.style.top)).toBeLessThan(parseFloat(tool31.style.top))
+    // Parallel tool calls from the same model request share a row with separate arrows.
+    expect(tool31.dataset.flowRow).toBe(tool32.dataset.flowRow)
+    expect(parseFloat(tool31.style.top)).toBe(parseFloat(tool32.style.top))
+    expect(parseFloat(tool31.style.left)).toBeLessThan(parseFloat(tool32.style.left))
+    expect(edgesInto(container, 'tool:c31')).toHaveLength(1)
+    expect(edgesInto(container, 'tool:c32')).toHaveLength(1)
+    expect(edgeElements(container, '[data-flow-edge-from="model:a3"]')).toHaveLength(2)
+    // Turn 4 and its sub-graph start below the entire Turn 3 branch, never beside it.
+    expect(turn4.dataset.flowRow).not.toBe(turn3.dataset.flowRow)
+    expect(parseFloat(turn4.style.top)).toBeGreaterThan(parseFloat(tool32.style.top))
+    expect(parseFloat(turn4.style.top)).toBeGreaterThan(parseFloat(model3.style.top))
+    expect(parseFloat(model4.style.top)).toBeGreaterThan(parseFloat(turn4.style.top))
+    expect(parseFloat(tool4.style.top)).toBeGreaterThan(parseFloat(model4.style.top))
+    expectNoDeepContent(container)
+  })
+
+  it('presents turn sections and user entries as non-agent markers in diagram, list and details', () => {
+    const { container } = renderView({
+      sessionTitle: 'Investigate parser',
+      sessionPreset: 'standard',
+      presets: [{ id: 'standard', trust: 'system', isDefault: true, name: 'Standard' }],
+    })
+    const turnCard = card(container, 'turn:1')
+    const userCard = card(container, 'user:u1')
+    expect(turnCard.dataset.flowSection).toBe('true')
+    expect(turnCard.querySelector('.dsh-flow__node-role')?.textContent).toContain('Turn boundary')
+    expect(userCard.querySelector('.dsh-flow__node-role')?.textContent).toContain('User request')
+    expect(turnCard.querySelector('.dsh-icon')).not.toBeNull()
+    expect(userCard.querySelector('.dsh-icon')).not.toBeNull()
+    // Turn and user cards exist outside the agent-role selector, and unrelated
+    // root branches do not share a row.
+    expect(userCard.dataset.flowRow).not.toBe(turnCard.dataset.flowRow)
+    expect(parseFloat(userCard.style.top)).toBeLessThan(parseFloat(turnCard.style.top))
+
+    // Selectable via keyboard like every other node.
+    turnCard.focus()
+    fireEvent.keyDown(turnCard, { key: 'Enter' })
+    const turnDetails = screen.getByRole('region', { name: 'Details for Turn 1' })
+    expect(turnDetails.querySelector('.dsh-flow__details-title')?.getAttribute('data-flow-role')).toBe('turn')
+    expect(turnDetails.querySelector('.dsh-flow__details-title .dsh-icon')).not.toBeNull()
+    fireEvent.keyDown(turnDetails, { key: 'Escape' })
+    expect(screen.queryByRole('region')).toBeNull()
+    expect(document.activeElement).toBe(turnCard)
+
+    fireEvent.click(userCard)
+    const userDetails = screen.getByRole('region', { name: 'Details for User message' })
+    expect(userDetails.querySelector('.dsh-flow__details-title')?.getAttribute('data-flow-role')).toBe('user')
+
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    const list = screen.getByRole('group', { name: 'Agent flow list' })
+    const turnRow = list.querySelector('[data-flow-node-id="turn:1"]')?.closest('li')
+    const userRow = list.querySelector('[data-flow-node-id="user:u1"]')?.closest('li')
+    expect(turnRow?.getAttribute('data-flow-role')).toBe('turn')
+    expect(turnRow?.querySelector('.dsh-flow__list-role')?.textContent).toContain('Turn boundary')
+    expect(turnRow?.querySelector('.dsh-flow__list-role')?.textContent).not.toContain('Agent')
+    expect(userRow?.getAttribute('data-flow-role')).toBe('user')
+    expect(userRow?.querySelector('.dsh-flow__list-role')?.textContent).toContain('User request')
+    expect(userRow?.querySelector('.dsh-flow__list-role')?.textContent).not.toContain('Agent')
+    fireEvent.click(list.querySelector<HTMLButtonElement>('[data-flow-node-id="turn:1"]')!)
+    expect(screen.getByRole('region', { name: 'Details for Turn 1' })).toBeDefined()
   })
 
   it('collapses and expands context containers with aria-expanded, focus restoration and compaction', () => {

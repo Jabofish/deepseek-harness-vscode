@@ -2261,5 +2261,7 @@
   "flow.child.truncated": "Only the latest bounded page of this child agent's activity is shown.",
   "flow.child.truncatedCount": "Only the first {count} child agents are shown.",
   "flow.node.expand": "Expand {node}",
-  "flow.node.collapse": "Collapse {node}"
+  "flow.node.collapse": "Collapse {node}",
+  "flow.role.turn": "Turn boundary",
+  "flow.role.user": "User request"
 }

@@ -2261,5 +2261,7 @@
   "flow.child.truncated": "仅显示该子智能体最新一页有界活动记录。",
   "flow.child.truncatedCount": "仅显示前 {count} 个子智能体。",
   "flow.node.expand": "展开 {node}",
-  "flow.node.collapse": "收起 {node}"
+  "flow.node.collapse": "收起 {node}",
+  "flow.role.turn": "回合边界",
+  "flow.role.user": "用户请求"
 }

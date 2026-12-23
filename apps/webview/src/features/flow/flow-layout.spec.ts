@@ -1,6 +1,8 @@
 import type { AgentFlowAgent, AgentFlowEdge, AgentFlowNode, AgentFlowRole } from '@dsh-vscode/timeline'
 import { describe, expect, it } from 'vitest'
 import {
+  FLOW_CARD_HEIGHT_UNITS,
+  FLOW_SECTION_HEIGHT_UNITS,
   FLOW_ZOOM_DEFAULT_PERCENT,
   FLOW_ZOOM_MAX_PERCENT,
   FLOW_ZOOM_MIN_PERCENT,
@@ -115,6 +117,10 @@ describe('causal agent flow graph layout', () => {
     expect(tool1.y).toBe(tool2.y)
     expect(tool1.x).not.toBe(tool2.x)
     expect(tool1.x).toBeLessThan(tool2.x)
+    // Turn markers are compact full-width section bands, not card-sized agents.
+    expect(turn.height).toBe(FLOW_SECTION_HEIGHT_UNITS)
+    expect(model.height).toBe(FLOW_CARD_HEIGHT_UNITS)
+    expect(turn.width).toBeGreaterThan(model.width)
     // A join node sits below both of its causal parents.
     expect(tool3.y).toBeGreaterThan(tool1.y)
     expect(tool3.y).toBeGreaterThan(model.y)
@@ -177,10 +183,114 @@ describe('causal agent flow graph layout', () => {
     expect(member1.row).toBe(member2.row)
     expect(member1.column).not.toBe(member2.column)
     expect(member1.x).not.toBe(member2.x)
+    expect(cardById(layout, 'workflow:wf').y).toBeLessThan(member1.y)
     expect(edgeKinds(layout, 'workflow:wf:member:1')).toEqual(['workflow-member'])
     expect(edgeKinds(layout, 'workflow:wf:member:2')).toEqual(['workflow-member'])
     // Agent invocations are containers, never ordinary cards.
     expect(layout.cards.some((entry) => entry.node.kind === 'workflow-member')).toBe(false)
+  })
+
+  it('orders sequential turns vertically with their sub-graphs and shares a row only for fan-out siblings', () => {
+    const agents = [agent('agent:root')]
+    const nodes = [
+      node('turn:3', 'agent', 'turn', 'agent:root', { turn: 3, startedAt: 100 }),
+      node('model:a3', 'model', 'model', 'agent:root', {
+        label: 'deepseek-chat',
+        turn: 3,
+        step: 1,
+        startedAt: 200,
+      }),
+      node('tool:t31', 'tool', 'tool', 'agent:root', { label: 'grep', startedAt: 250 }),
+      node('tool:t32', 'tool', 'tool', 'agent:root', { label: 'read_file', startedAt: 260 }),
+      node('turn:4', 'agent', 'turn', 'agent:root', { turn: 4, startedAt: 500 }),
+      node('model:a4', 'model', 'model', 'agent:root', {
+        label: 'deepseek-chat',
+        turn: 4,
+        step: 1,
+        startedAt: 600,
+      }),
+      node('tool:t41', 'tool', 'tool', 'agent:root', { label: 'shell', startedAt: 650 }),
+    ]
+    const edges = [
+      edge('agent:root', 'turn:3', 'agent-turn'),
+      edge('turn:3', 'model:a3', 'turn-model'),
+      edge('model:a3', 'tool:t31', 'model-tool'),
+      edge('model:a3', 'tool:t32', 'model-tool'),
+      edge('agent:root', 'turn:4', 'agent-turn'),
+      edge('turn:4', 'model:a4', 'turn-model'),
+      edge('model:a4', 'tool:t41', 'model-tool'),
+    ]
+    const layout = layoutFlowGraph(nodes, edges, { agents, rootAgentId: 'agent:root' })
+    const turn3 = cardById(layout, 'turn:3')
+    const model3 = cardById(layout, 'model:a3')
+    const tool31 = cardById(layout, 'tool:t31')
+    const tool32 = cardById(layout, 'tool:t32')
+    const turn4 = cardById(layout, 'turn:4')
+    const model4 = cardById(layout, 'model:a4')
+    const tool4 = cardById(layout, 'tool:t41')
+
+    // A turn's model/tool sub-graph sits under its turn section.
+    expect(turn3.y).toBeLessThan(model3.y)
+    expect(model3.y).toBeLessThan(tool31.y)
+    // Parallel tool calls from one model request share a row, with separate edges.
+    expect(tool31.row).toBe(tool32.row)
+    expect(tool31.y).toBe(tool32.y)
+    expect(tool31.x).toBeLessThan(tool32.x)
+    expect(edgeKinds(layout, 'tool:t31')).toEqual(['model-tool'])
+    expect(edgeKinds(layout, 'tool:t32')).toEqual(['model-tool'])
+    expect(layout.edges.filter((entry) => entry.edge.from === 'model:a3')).toHaveLength(2)
+    // The next turn starts below the entire previous branch, never beside it.
+    expect(turn4.y).toBeGreaterThan(tool32.y)
+    expect(turn4.y).toBeGreaterThan(model3.y)
+    expect(turn4.row).toBeGreaterThan(turn3.row)
+    expect(model4.y).toBeGreaterThan(turn4.y)
+    expect(tool4.y).toBeGreaterThan(model4.y)
+  })
+
+  it('stacks independent root items vertically and places fan-in joins below every parent', () => {
+    const agents = [agent('agent:root'), agent('agent:child', 'agent:root', { name: 'child', label: 'Work' })]
+    const nodes = [
+      node('user:u1', 'agent', 'user', 'agent:root'),
+      node('turn:1', 'agent', 'turn', 'agent:root', { turn: 1, startedAt: 100 }),
+      node('workflow:wf', 'workflow', 'workflow', 'agent:root', { label: 'audit', startedAt: 200 }),
+      node('subagent:child', 'subagent', 'subagent', 'agent:child', {
+        label: 'child · Work',
+        startedAt: 300,
+      }),
+      node('model:m1', 'model', 'model', 'agent:root', { label: 'deepseek-chat', startedAt: 400 }),
+      node('model:m2', 'model', 'model', 'agent:root', { label: 'deepseek-chat', startedAt: 500 }),
+      node('tool:join', 'tool', 'tool', 'agent:root', { label: 'shell', startedAt: 600 }),
+    ]
+    const edges = [
+      edge('agent:root', 'user:u1', 'agent-user'),
+      edge('agent:root', 'turn:1', 'agent-turn'),
+      edge('agent:root', 'workflow:wf', 'agent-workflow'),
+      edge('agent:root', 'subagent:child', 'agent-subagent'),
+      edge('model:m1', 'tool:join', 'model-tool'),
+      edge('model:m2', 'tool:join', 'model-tool'),
+    ]
+    const layout = layoutFlowGraph(nodes, edges, { agents, rootAgentId: 'agent:root' })
+    const user = cardById(layout, 'user:u1')
+    const turn = cardById(layout, 'turn:1')
+    const workflow = cardById(layout, 'workflow:wf')
+    const subagent = containerById(layout, 'subagent:child')
+    const model1 = cardById(layout, 'model:m1')
+    const model2 = cardById(layout, 'model:m2')
+    const join = cardById(layout, 'tool:join')
+
+    // Independent root-level items stack vertically in structured order.
+    expect(new Set([user.row, turn.row, workflow.row, subagent.row, model1.row, model2.row]).size).toBe(6)
+    expect(user.y).toBeLessThan(turn.y)
+    expect(turn.y).toBeLessThan(workflow.y)
+    expect(workflow.y).toBeLessThan(subagent.y)
+    expect(subagent.y).toBeLessThan(model1.y)
+    expect(model1.y).toBeLessThan(model2.y)
+    // A multi-parent join sits below all of its causal parents.
+    expect(join.y).toBeGreaterThan(model1.y)
+    expect(join.y).toBeGreaterThan(model2.y)
+    expect(join.row).toBeGreaterThan(model1.row)
+    expect(join.row).toBeGreaterThan(model2.row)
+    expect(edgeKinds(layout, 'tool:join')).toEqual(['model-tool', 'model-tool'])
   })
 
   it('nests agent contexts recursively for subagents, workflow members and team members', () => {

@@ -9,11 +9,16 @@ import type { AgentFlowAgent, AgentFlowEdge, AgentFlowNode } from '@dsh-vscode/t
  * containing rectangles whose inner sub-graphs are laid out recursively.
  *
  * Placement uses fixed layout units (0.1rem) computed in this module — no DOM
- * measurement and no graph library. Within each container, causal children sit
- * on lower rows than their parents and independent branches share a row as
- * siblings. Edges are routed as orthogonal SVG paths between the computed
- * rectangles. Collapsing a container hides its descendants and compacts the
- * remaining graph while the list alternative keeps the complete structure.
+ * measurement and no graph library. Within each container a horizontal row is
+ * only shared by concurrent siblings that receive control flow from the same
+ * causal parent event (parallel tool calls under one model request, or
+ * workflow/team members under one workflow/team). Independent root items and
+ * sequential branches (turns, user messages, separate workflows/teams/subagent
+ * spawns, model steps) stack vertically in chronological/structured order, and
+ * multi-parent joins sit below all of their parents. Edges are routed as
+ * orthogonal SVG paths between the computed rectangles. Collapsing a container
+ * hides its descendants and compacts the remaining graph while the list
+ * alternative keeps the complete structure.
  */
 export const FLOW_MAX_AGENT_DEPTH = 4
 export const FLOW_MAX_CHILD_AGENTS = 23
@@ -25,6 +30,7 @@ export const FLOW_ZOOM_DEFAULT_PERCENT = 100
 const FLOW_LAYOUT_UNIT_REM = 0.1
 export const FLOW_CARD_WIDTH_UNITS = 170
 export const FLOW_CARD_HEIGHT_UNITS = 104
+export const FLOW_SECTION_HEIGHT_UNITS = 60
 export const FLOW_CONTAINER_MIN_WIDTH_UNITS = 190
 export const FLOW_CONTAINER_HEADER_UNITS = 64
 export const FLOW_CONTAINER_HEADER_GAP_UNITS = 10
@@ -38,6 +44,14 @@ const FLOW_CONTAINER_KINDS: ReadonlySet<AgentFlowNode['kind']> = new Set([
   'subagent',
   'workflow-member',
   'team-member',
+])
+
+/** Parent kinds whose children are concurrent siblings issued by one event. */
+const FLOW_CONCURRENT_PARENT_KINDS: ReadonlySet<AgentFlowNode['kind']> = new Set([
+  'model',
+  'tool',
+  'workflow',
+  'team',
 ])
 
 /** Incoming edge priorities for deciding which container holds a child context. */
@@ -350,13 +364,18 @@ export function layoutFlowGraph(
       proposedParent.set(containerNode.id, rootContainerId)
   }
 
+  // Timestamps order fully timed projections chronologically; when any node
+  // lacks a timestamp, the transcript's own structured order is the total
+  // order so untimed boundaries (turns, user messages) never drift past later
+  // timed events.
+  const timelineTimeOrder = displayNodes.every((node) => flowNodeTime(node) !== undefined)
   const compareNodes = (left: AgentFlowNode, right: AgentFlowNode): number => {
-    const leftTime = flowNodeTime(left)
-    const rightTime = flowNodeTime(right)
-    if (leftTime !== undefined && rightTime === undefined) return -1
-    if (leftTime === undefined && rightTime !== undefined) return 1
-    if (leftTime !== undefined && rightTime !== undefined && leftTime !== rightTime)
-      return leftTime - rightTime
+    if (timelineTimeOrder) {
+      const leftTime = flowNodeTime(left)
+      const rightTime = flowNodeTime(right)
+      if (leftTime !== undefined && rightTime !== undefined && leftTime !== rightTime)
+        return leftTime - rightTime
+    }
     return (displayIndex.get(left.id) ?? 0) - (displayIndex.get(right.id) ?? 0)
   }
 
@@ -464,9 +483,7 @@ export function layoutFlowGraph(
     const itemIds = new Set(orderedIds)
     const priority = new Map(orderedIds.map((id, index) => [id, index]))
 
-    const adjacency = new Map<string, Set<string>>()
-    const indegree = new Map<string, number>()
-    for (const id of orderedIds) indegree.set(id, 0)
+    const localParents = new Map<string, Set<string>>()
     const seenPairs = new Set<string>()
     for (const edge of edges) {
       if (edge.from === edge.to) continue
@@ -478,77 +495,163 @@ export function layoutFlowGraph(
       const key = `${fromId}\u0000${toId}`
       if (seenPairs.has(key)) continue
       seenPairs.add(key)
-      const targets = adjacency.get(fromId) ?? new Set<string>()
-      targets.add(toId)
-      adjacency.set(fromId, targets)
-      indegree.set(toId, (indegree.get(toId) ?? 0) + 1)
+      const parents = localParents.get(toId) ?? new Set<string>()
+      parents.add(fromId)
+      localParents.set(toId, parents)
     }
 
-    const levels = new Map<string, number>()
-    for (const id of orderedIds) levels.set(id, 0)
-    const ready = orderedIds.filter((id) => (indegree.get(id) ?? 0) === 0)
-    const sortReady = (): void => {
-      ready.sort((left, right) => (priority.get(left) ?? 0) - (priority.get(right) ?? 0))
+    interface LayoutUnit {
+      readonly id: string
+      readonly order: number
+      readonly items: ChildItem[]
     }
-    sortReady()
-    const processed = new Set<string>()
-    while (ready.length > 0) {
-      const id = ready.shift()
-      if (id === undefined) break
-      processed.add(id)
-      const baseLevel = levels.get(id) ?? 0
-      for (const next of adjacency.get(id) ?? []) {
-        levels.set(next, Math.max(levels.get(next) ?? 0, baseLevel + 1))
-        const remaining = (indegree.get(next) ?? 0) - 1
-        indegree.set(next, remaining)
-        if (remaining === 0) ready.push(next)
-      }
-      sortReady()
-    }
-    if (processed.size < orderedIds.length) {
-      let fallbackLevel =
-        processed.size === 0 ? 0 : Math.max(0, ...[...processed].map((id) => (levels.get(id) ?? 0) + 1))
-      for (const id of orderedIds) {
-        if (processed.has(id)) continue
-        const level = Math.max(levels.get(id) ?? 0, fallbackLevel)
-        levels.set(id, level)
-        fallbackLevel = level + 1
-      }
-    }
-
-    const entriesByLevel = new Map<number, { item: ChildItem; width: number; height: number }[]>()
+    const units: LayoutUnit[] = []
+    const unitByKey = new Map<string, LayoutUnit>()
+    const unitByItem = new Map<string, string>()
     for (const id of orderedIds) {
       const item = itemById.get(id)
       if (item === undefined) continue
-      const size =
-        item.kind === 'card'
-          ? { width: FLOW_CARD_WIDTH_UNITS, height: FLOW_CARD_HEIGHT_UNITS }
-          : (() => {
-              const childPlan = planFor(item.id)
-              return { width: childPlan.width, height: childPlan.height }
-            })()
-      const level = levels.get(id) ?? 0
-      const entries = entriesByLevel.get(level) ?? []
-      entries.push({ item, ...size })
-      entriesByLevel.set(level, entries)
+      const parents = localParents.get(id)
+      let unitKey = `item:${id}`
+      if (parents !== undefined && parents.size === 1) {
+        const parentId = parents.values().next().value
+        const parentItem = parentId === undefined ? undefined : itemById.get(parentId)
+        if (parentItem !== undefined && FLOW_CONCURRENT_PARENT_KINDS.has(parentItem.node.kind)) {
+          unitKey = `fanout:${parentId}`
+        }
+      }
+      let unit = unitByKey.get(unitKey)
+      if (unit === undefined) {
+        unit = { id: unitKey, order: priority.get(id) ?? 0, items: [] }
+        unitByKey.set(unitKey, unit)
+        units.push(unit)
+      }
+      unit.items.push(item)
+      unitByItem.set(id, unit.id)
     }
+
+    const unitById = new Map(units.map((unit) => [unit.id, unit]))
+    const unitSuccessors = new Map<string, Set<string>>()
+    const unitParents = new Map<string, Set<string>>()
+    const unitIndegree = new Map<string, number>(units.map((unit) => [unit.id, 0]))
+    const addUnitDependency = (fromUnit: string, toUnit: string): void => {
+      if (fromUnit === toUnit) return
+      const successors = unitSuccessors.get(fromUnit) ?? new Set<string>()
+      if (successors.has(toUnit)) return
+      successors.add(toUnit)
+      unitSuccessors.set(fromUnit, successors)
+      const parents = unitParents.get(toUnit) ?? new Set<string>()
+      parents.add(fromUnit)
+      unitParents.set(toUnit, parents)
+      unitIndegree.set(toUnit, (unitIndegree.get(toUnit) ?? 0) + 1)
+    }
+    for (const [toId, parents] of localParents) {
+      const toUnit = unitByItem.get(toId)
+      if (toUnit === undefined) continue
+      for (const parentId of parents) {
+        const fromUnit = unitByItem.get(parentId)
+        if (fromUnit !== undefined) addUnitDependency(fromUnit, toUnit)
+      }
+    }
+
+    const rootRank = new Map<string, number>()
+    const rootUnits = units
+      .filter((unit) => (unitIndegree.get(unit.id) ?? 0) === 0)
+      .sort((left, right) => left.order - right.order || left.id.localeCompare(right.id))
+    rootUnits.forEach((unit, index) => rootRank.set(unit.id, index))
+    const ready = rootUnits.map((unit) => unit.id)
+    const sortReady = (): void => {
+      ready.sort((left, right) => {
+        const leftUnit = unitById.get(left)
+        const rightUnit = unitById.get(right)
+        return (
+          (rootRank.get(left) ?? 0) - (rootRank.get(right) ?? 0) ||
+          (leftUnit?.order ?? 0) - (rightUnit?.order ?? 0) ||
+          left.localeCompare(right)
+        )
+      })
+    }
+    sortReady()
+    const orderedUnits: LayoutUnit[] = []
+    while (ready.length > 0) {
+      const id = ready.shift()
+      if (id === undefined) break
+      const unit = unitById.get(id)
+      if (unit === undefined) continue
+      orderedUnits.push(unit)
+      for (const next of unitSuccessors.get(id) ?? []) {
+        const remaining = (unitIndegree.get(next) ?? 0) - 1
+        unitIndegree.set(next, remaining)
+        if (remaining !== 0) continue
+        let rank = 0
+        for (const parent of unitParents.get(next) ?? []) {
+          rank = Math.max(rank, rootRank.get(parent) ?? 0)
+        }
+        rootRank.set(next, rank)
+        ready.push(next)
+      }
+      sortReady()
+    }
+    if (orderedUnits.length < units.length) {
+      const processedIds = new Set(orderedUnits.map((unit) => unit.id))
+      const remaining = units
+        .filter((unit) => !processedIds.has(unit.id))
+        .sort((left, right) => left.order - right.order || left.id.localeCompare(right.id))
+      for (const unit of remaining) {
+        if (!rootRank.has(unit.id)) {
+          let rank = 0
+          for (const parent of unitParents.get(unit.id) ?? []) {
+            rank = Math.max(rank, rootRank.get(parent) ?? 0)
+          }
+          rootRank.set(unit.id, rank)
+        }
+        orderedUnits.push(unit)
+      }
+    }
+
+    const itemSize = (item: ChildItem): { width: number; height: number } => {
+      if (item.kind === 'container') {
+        const childPlan = planFor(item.id)
+        return { width: childPlan.width, height: childPlan.height }
+      }
+      if (item.node.kind === 'turn') {
+        return { width: 0, height: FLOW_SECTION_HEIGHT_UNITS }
+      }
+      return { width: FLOW_CARD_WIDTH_UNITS, height: FLOW_CARD_HEIGHT_UNITS }
+    }
+    const measuredRows = orderedUnits.map((unit) => ({
+      unit,
+      entries: unit.items.map((item) => ({ item, ...itemSize(item) })),
+    }))
+    let contentRowWidth = 0
+    for (const row of measuredRows) {
+      if (row.entries.some((entry) => entry.item.node.kind === 'turn')) continue
+      const rowWidth = row.entries.reduce(
+        (width, entry, index) => width + entry.width + (index > 0 ? FLOW_COLUMN_GAP_UNITS : 0),
+        0,
+      )
+      contentRowWidth = Math.max(contentRowWidth, rowWidth)
+    }
+    const sectionWidth = Math.max(FLOW_CARD_WIDTH_UNITS, contentRowWidth)
+
     const rows: PlannedRow[] = []
-    for (const level of [...entriesByLevel.keys()].sort((left, right) => left - right)) {
-      const entries = entriesByLevel.get(level) ?? []
+    for (let rowIndex = 0; rowIndex < measuredRows.length; rowIndex += 1) {
+      const entries = measuredRows[rowIndex]?.entries ?? []
       let width = 0
       let height = 0
       const planned: PlannedItem[] = []
       entries.forEach((entry, column) => {
+        const entryWidth = entry.item.node.kind === 'turn' ? sectionWidth : entry.width
         planned.push({
           kind: entry.item.kind,
           id: entry.item.id,
           node: entry.item.node,
-          width: entry.width,
+          width: entryWidth,
           height: entry.height,
-          row: level,
+          row: rowIndex,
           column,
         })
-        width += entry.width + (column > 0 ? FLOW_COLUMN_GAP_UNITS : 0)
+        width += entryWidth + (column > 0 ? FLOW_COLUMN_GAP_UNITS : 0)
         height = Math.max(height, entry.height)
       })
       rows.push({ items: planned, width, height })

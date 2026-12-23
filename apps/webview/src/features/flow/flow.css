@@ -412,6 +412,14 @@
   --dsh-flow-role-color: var(--dsh-flow-team);
 }
 
+.dsh-flow-shell [data-flow-role='turn'] {
+  --dsh-flow-role-color: var(--dsh-muted);
+}
+
+.dsh-flow-shell [data-flow-role='user'] {
+  --dsh-flow-role-color: var(--dsh-link);
+}
+
 .dsh-flow__node {
   position: absolute;
   z-index: 2;
@@ -437,7 +445,21 @@
 }
 
 .dsh-flow__node--section {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: center;
+  gap: var(--dsh-space-1) var(--dsh-space-2);
+  padding-block: var(--dsh-space-1);
+  border-style: dashed;
+  border-inline-start-style: solid;
   background: var(--dsh-surface-soft);
+  color: var(--dsh-muted);
+}
+
+.dsh-flow__node--section .dsh-flow__node-role,
+.dsh-flow__node--section .dsh-flow__node-label {
+  color: var(--dsh-muted);
 }
 
 .dsh-flow__node:hover:not(:disabled) {
