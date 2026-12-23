@@ -408,16 +408,42 @@ function nodeButton(container: HTMLElement, id: string): HTMLButtonElement {
   return button
 }
 
-function nodeRow(container: HTMLElement, id: string): HTMLElement {
-  const row = container.querySelector<HTMLElement>(`.dsh-flow__row[data-flow-node-row="${id}"]`)
-  if (row === null) throw new Error(`Missing flow row ${id}`)
-  return row
+function card(container: HTMLElement, id: string): HTMLButtonElement {
+  const button = container.querySelector<HTMLButtonElement>(`.dsh-flow__card[data-flow-node-id="${id}"]`)
+  if (button === null) throw new Error(`Missing flow card ${id}`)
+  return button
+}
+
+function containerShell(container: HTMLElement, id: string): HTMLElement {
+  const shell = container.querySelector<HTMLElement>(`.dsh-flow__container[data-flow-container="${id}"]`)
+  if (shell === null) throw new Error(`Missing flow container ${id}`)
+  return shell
+}
+
+function containerHeader(container: HTMLElement, id: string): HTMLElement {
+  const header = container.querySelector<HTMLElement>(
+    `.dsh-flow__container-header[data-flow-container-header="${id}"]`,
+  )
+  if (header === null) throw new Error(`Missing flow container header ${id}`)
+  return header
 }
 
 function toggle(container: HTMLElement, id: string): HTMLButtonElement {
-  const button = container.querySelector<HTMLButtonElement>(`[data-flow-node-toggle="${id}"]`)
-  if (button === null) throw new Error(`Missing flow toggle ${id}`)
+  const button = container.querySelector<HTMLButtonElement>(`[data-flow-group-toggle="${id}"]`)
+  if (button === null) throw new Error(`Missing flow group toggle ${id}`)
   return button
+}
+
+function edgeElements(container: HTMLElement, selector = '.dsh-flow__edge'): readonly HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(selector))
+}
+
+function edgesOfKind(container: HTMLElement, kind: string): readonly HTMLElement[] {
+  return edgeElements(container, `.dsh-flow__edge[data-flow-edge-kind="${kind}"]`)
+}
+
+function edgesInto(container: HTMLElement, toId: string): readonly HTMLElement[] {
+  return edgeElements(container, `.dsh-flow__edge[data-flow-edge-to="${toId}"]`)
 }
 
 function zoomValue(container: HTMLElement): HTMLElement {
@@ -449,10 +475,25 @@ function expectNoLaneMarkup(container: HTMLElement): void {
   expect(container.querySelector('.dsh-flow__headers')).toBeNull()
   expect(
     container.querySelector(
-      '[data-flow-lane], [data-flow-lane-head], [data-flow-lane-toggle], [data-flow-lane-column], [data-flow-edge], [data-flow-lineage]',
+      '[data-flow-lane], [data-flow-lane-head], [data-flow-lane-toggle], [data-flow-lane-column], [data-flow-lineage], [data-flow-axis]',
     ),
   ).toBeNull()
-  expect(container.querySelector('.dsh-flow__edges')).toBeNull()
+  expect(container.querySelectorAll('.dsh-flow__lane-head, .dsh-flow__axis-label')).toHaveLength(0)
+  // The previous indented vertical tree markup must be gone as well.
+  expect(container.querySelector('.dsh-flow__row, .dsh-flow__connectors, .dsh-flow__connector')).toBeNull()
+}
+
+function expectGraphArrows(container: HTMLElement): void {
+  const svg = container.querySelector('svg.dsh-flow__edges')
+  expect(svg).not.toBeNull()
+  const edges = edgeElements(container)
+  expect(edges.length).toBeGreaterThan(0)
+  for (const group of edges) {
+    const path = group.querySelector<SVGPathElement>('path.dsh-flow__edge-path')
+    expect(path?.getAttribute('d')).toMatch(/^M /u)
+    expect(path?.getAttribute('d')).toMatch(/[HV]/u)
+    expect(path?.getAttribute('marker-end')).toMatch(/^url\(#/u)
+  }
 }
 
 function expectNoDeepContent(container: HTMLElement): void {
@@ -471,134 +512,294 @@ function expectNoDeepContent(container: HTMLElement): void {
 
 afterEach(() => cleanup())
 
-describe('FlowView nested vertical flow', () => {
-  it('renders one vertical nested tree with model tools, PTC subcalls and no lanes or arrows', () => {
+describe('FlowView causal agent graph', () => {
+  it('renders causal arrows between model/tool cards and nested agent context containers', () => {
     const { container } = renderView({
       sessionTitle: 'Investigate parser',
       sessionPreset: 'standard',
       presets: [{ id: 'standard', trust: 'system', isDefault: true, name: 'Standard' }],
     })
     expectNoLaneMarkup(container)
+    expectGraphArrows(container)
     expect(screen.getByRole('group', { name: 'Agent flow diagram' })).toBeDefined()
-    const context = container.querySelector<HTMLElement>('[data-flow-context="agent:session-1"]')
-    expect(context?.textContent).toContain('Investigate parser')
     expect(screen.getByText('13 nodes')).toBeDefined()
 
-    expect(nodeRow(container, 'turn:1').dataset.flowDepth).toBe('0')
-    expect(nodeRow(container, 'turn:1').dataset.flowParentId).toBeUndefined()
-    expect(nodeRow(container, 'model:a1').dataset.flowDepth).toBe('1')
-    expect(nodeRow(container, 'model:a1').dataset.flowParentId).toBe('turn:1')
-    expect(nodeRow(container, 'tool:t1').dataset.flowDepth).toBe('2')
-    expect(nodeRow(container, 'tool:t1').dataset.flowParentId).toBe('model:a1')
-    expect(nodeRow(container, 'tool:t2').dataset.flowDepth).toBe('3')
-    expect(nodeRow(container, 'tool:t2').dataset.flowParentId).toBe('tool:t1')
-    expect(nodeRow(container, 'user:u1').dataset.flowDepth).toBe('0')
-    expect(nodeRow(container, 'workflow:wf-1').dataset.flowDepth).toBe('0')
-    expect(nodeRow(container, 'workflow:wf-1:member:1').dataset.flowDepth).toBe('1')
-    expect(nodeRow(container, 'workflow:wf-1:member:1').dataset.flowParentId).toBe('workflow:wf-1')
-    expect(nodeRow(container, 'subagent:superadmin0').dataset.flowDepth).toBe('2')
-    expect(nodeRow(container, 'subagent:superadmin0').dataset.flowParentId).toBe('workflow:wf-1:member:1')
-    expect(nodeRow(container, 'subagent:superadmin1').dataset.flowDepth).toBe('0')
-    expect(nodeRow(container, 'team:team-1').dataset.flowDepth).toBe('0')
-    expect(nodeRow(container, 'team-member:team-1:member-1').dataset.flowDepth).toBe('1')
-    expect(nodeRow(container, 'team-task:team-1:task-1').dataset.flowDepth).toBe('1')
-    expect(nodeRow(container, 'team-message:team-1:message-1').dataset.flowDepth).toBe('1')
+    // Root agent context is a containing rectangle with its own collapse toggle.
+    const rootShell = containerShell(container, 'agent:session-1')
+    expect(rootShell.getAttribute('data-flow-parent-container')).toBeNull()
+    expect(rootShell.dataset.flowDepth).toBe('0')
+    const rootHeader = containerHeader(container, 'agent:session-1')
+    expect(rootHeader.querySelector('[data-flow-context="agent:session-1"]')?.textContent).toContain(
+      'Investigate parser',
+    )
+    expect(toggle(container, 'agent:session-1').getAttribute('aria-expanded')).toBe('true')
 
-    const model = nodeButton(container, 'model:a1')
+    // Model requests and tool calls are the primitive cards.
+    const model = card(container, 'model:a1')
+    expect(model.dataset.flowPrimitive).toBe('model')
+    expect(model.dataset.flowKind).toBe('model')
+    expect(model.dataset.flowRole).toBe('model')
     expect(model.textContent).toContain('Model')
     expect(model.textContent).toContain('deepseek-chat')
     expect(model.textContent).toContain('Completed')
     expect(model.textContent).toContain('1s')
     expect(model.textContent).toContain('Input 10')
     expect(model.querySelector('.dsh-icon')).not.toBeNull()
-    expect(nodeButton(container, 'tool:t1').textContent).toContain('shell · t1')
-    expect(nodeButton(container, 'tool:t1').textContent).toContain('0s')
-    expect(nodeButton(container, 'user:u1').textContent).toContain('User message')
-    expect(nodeButton(container, 'turn:1').textContent).toContain('Turn 1')
 
-    const branches = container.querySelectorAll('.dsh-flow__connector--branch')
-    expect(branches.length).toBeGreaterThan(0)
-    for (const branch of branches) {
-      expect(branch.getAttribute('aria-hidden')).toBe('true')
+    const tool1 = card(container, 'tool:t1')
+    expect(tool1.dataset.flowPrimitive).toBe('tool')
+    expect(tool1.dataset.flowKind).toBe('tool')
+    expect(tool1.dataset.flowRole).toBe('tool')
+    expect(tool1.textContent).toContain('Tool')
+    expect(tool1.textContent).toContain('shell · t1')
+    expect(tool1.textContent).toContain('0s')
+    expect(tool1.querySelector('.dsh-icon')).not.toBeNull()
+    expect(card(container, 'user:u1').textContent).toContain('User message')
+    expect(card(container, 'turn:1').textContent).toContain('Turn 1')
+
+    // Generic agent markers are not ordinary cards and agent invocations are containers.
+    expect(container.querySelector('[data-flow-card="true"][data-flow-kind="agent"]')).toBeNull()
+    expect(container.querySelector('[data-flow-node-id="agent:session-1"]')).toBeNull()
+    for (const id of [
+      'workflow:wf-1:member:1',
+      'subagent:superadmin0',
+      'subagent:superadmin1',
+      'team-member:team-1:member-1',
+    ]) {
+      expect(container.querySelector(`[data-flow-card="true"][data-flow-node-id="${id}"]`)).toBeNull()
+      expect(containerShell(container, id).dataset.flowCollapsed).toBe('false')
+      expect(nodeButton(container, id)).toBeDefined()
+      expect(toggle(container, id).getAttribute('aria-expanded')).toBe('true')
     }
-    expect(container.querySelector('[data-flow-connector="tool:t1"]')).not.toBeNull()
-    expect(nodeRow(container, 'tool:t1').querySelectorAll('.dsh-flow__connector')).toHaveLength(2)
-    expect(nodeRow(container, 'tool:t1').querySelector('[data-flow-connector="tool:t1"]')).not.toBeNull()
+
+    // Sub-agent and member contexts nest inside their causal parent context.
+    expect(containerShell(container, 'workflow:wf-1:member:1').dataset.flowParentContainer).toBe(
+      'agent:session-1',
+    )
+    expect(containerShell(container, 'subagent:superadmin1').dataset.flowParentContainer).toBe(
+      'agent:session-1',
+    )
+    expect(containerShell(container, 'subagent:superadmin0').dataset.flowParentContainer).toBe(
+      'workflow:wf-1:member:1',
+    )
+    expect(containerShell(container, 'subagent:superadmin0').dataset.flowDepth).toBe('2')
+    expect(containerShell(container, 'team-member:team-1:member-1').dataset.flowParentContainer).toBe(
+      'agent:session-1',
+    )
+    expect(card(container, 'tool:t1').dataset.flowContainerId).toBe('agent:session-1')
+
+    // Causal arrows: agent→workflow/turn, model→tool, tool→PTC and multi-parent joins.
+    expect(edgesOfKind(container, 'agent-user')).toHaveLength(1)
+    expect(edgesOfKind(container, 'agent-turn')).toHaveLength(1)
+    expect(edgesOfKind(container, 'turn-model')).toHaveLength(1)
+    expect(edgesOfKind(container, 'model-tool')).toHaveLength(1)
+    expect(edgesOfKind(container, 'tool-subcall')).toHaveLength(1)
+    expect(edgesOfKind(container, 'agent-workflow')).toHaveLength(1)
+    expect(edgesOfKind(container, 'workflow-member')).toHaveLength(1)
+    expect(edgesOfKind(container, 'member-child')).toHaveLength(1)
+    expect(edgesOfKind(container, 'agent-team')).toHaveLength(1)
+    expect(edgesOfKind(container, 'team-member')).toHaveLength(1)
+    expect(edgesOfKind(container, 'team-message')).toHaveLength(1)
+    expect(edgesOfKind(container, 'message-target')).toHaveLength(1)
+    expect(
+      edgesInto(container, 'team-task:team-1:task-1')
+        .map((entry) => entry.dataset.flowEdgeKind)
+        .sort(),
+    ).toEqual(['task-owner', 'team-task'])
+    expect(
+      edgesInto(container, 'subagent:superadmin0')
+        .map((entry) => entry.dataset.flowEdgeKind)
+        .sort(),
+    ).toEqual(['agent-subagent', 'member-child'])
+    // Parents sit above their causal children; the PTC sub-call sits below its tool parent.
+    expect(parseFloat(model.style.top)).toBeLessThan(parseFloat(tool1.style.top))
+    expect(parseFloat(tool1.style.top)).toBeLessThan(parseFloat(card(container, 'tool:t2').style.top))
     expectNoDeepContent(container)
   })
 
-  it('collapses and expands nested groups with focus restoration and row compaction', () => {
+  it('renders parallel tool calls and concurrent team members as sibling branches with separate edges', () => {
+    const parallelNodes: readonly TimelineNode[] = [
+      {
+        kind: 'assistant-message',
+        id: 'a-par',
+        markdown: 'RESPONSE_BODY_SECRET',
+        streaming: false,
+        turn: 1,
+        step: 1,
+        modelLabel: 'deepseek-chat',
+        timing: { stepStartTime: 1_000, firstTokenTime: null, completedTime: 1_200 },
+      },
+      {
+        kind: 'tool',
+        id: 'p1',
+        tool: {
+          id: 'p1',
+          name: 'grep',
+          category: 'search',
+          title: 'grep',
+          status: 'completed',
+          turn: 1,
+          step: 1,
+          startedAt: '1970-01-01T00:00:01.500Z',
+          completedAt: '1970-01-01T00:00:01.600Z',
+          metadata: {},
+        },
+      },
+      {
+        kind: 'tool',
+        id: 'p2',
+        tool: {
+          id: 'p2',
+          name: 'read_file',
+          category: 'search',
+          title: 'read_file',
+          status: 'completed',
+          turn: 1,
+          step: 1,
+          startedAt: '1970-01-01T00:00:01.700Z',
+          completedAt: '1970-01-01T00:00:01.800Z',
+          metadata: {},
+        },
+      },
+      {
+        kind: 'team',
+        id: 'team:member:team-2:m1',
+        startedAt: 2_000,
+        updatedAt: 2_100,
+        activity: {
+          kind: 'member',
+          id: 'team:member:team-2:m1',
+          teamId: 'team-2',
+          memberId: 'm1',
+          name: 'One',
+          phase: 'active',
+        },
+      },
+      {
+        kind: 'team',
+        id: 'team:member:team-2:m2',
+        startedAt: 2_200,
+        updatedAt: 2_300,
+        activity: {
+          kind: 'member',
+          id: 'team:member:team-2:m2',
+          teamId: 'team-2',
+          memberId: 'm2',
+          name: 'Two',
+          phase: 'active',
+        },
+      },
+    ]
+    const { container } = renderView({
+      sessionId: 'session-par',
+      timeline: { sessionId: 'session-par', nodes: parallelNodes },
+      subagents: [],
+    })
+    expectNoLaneMarkup(container)
+    expectGraphArrows(container)
+    const p1 = card(container, 'tool:p1')
+    const p2 = card(container, 'tool:p2')
+    expect(p1.dataset.flowRow).toBe(p2.dataset.flowRow)
+    expect(p1.dataset.flowColumn).not.toBe(p2.dataset.flowColumn)
+    expect(p1.dataset.flowContainerId).toBe('agent:session-par')
+    expect(parseFloat(p1.style.top)).toBe(parseFloat(p2.style.top))
+    expect(parseFloat(p1.style.left)).not.toBe(parseFloat(p2.style.left))
+    expect(parseFloat(card(container, 'model:a-par').style.top)).toBeLessThan(parseFloat(p1.style.top))
+    expect(edgesOfKind(container, 'model-tool')).toHaveLength(2)
+    expect(edgesInto(container, 'tool:p1')).toHaveLength(1)
+    expect(edgesInto(container, 'tool:p2')).toHaveLength(1)
+
+    const member1 = containerHeader(container, 'team-member:team-2:m1')
+    const member2 = containerHeader(container, 'team-member:team-2:m2')
+    expect(member1.dataset.flowRow).toBe(member2.dataset.flowRow)
+    expect(member1.dataset.flowColumn).not.toBe(member2.dataset.flowColumn)
+    expect(parseFloat(containerShell(container, 'team-member:team-2:m1').style.left)).not.toBe(
+      parseFloat(containerShell(container, 'team-member:team-2:m2').style.left),
+    )
+    expect(edgesOfKind(container, 'team-member')).toHaveLength(2)
+    expect(edgesInto(container, 'team-member:team-2:m1')).toHaveLength(1)
+    expect(edgesInto(container, 'team-member:team-2:m2')).toHaveLength(1)
+    expectNoDeepContent(container)
+  })
+
+  it('collapses and expands context containers with aria-expanded, focus restoration and compaction', () => {
     const { container } = renderView()
-    const modelToggle = toggle(container, 'model:a1')
-    expect(modelToggle.getAttribute('aria-expanded')).toBe('true')
-    expect(modelToggle.getAttribute('aria-label')).toBe('Collapse deepseek-chat')
-    modelToggle.focus()
-    fireEvent.click(modelToggle)
-    const collapsed = toggle(container, 'model:a1')
-    expect(collapsed.getAttribute('aria-expanded')).toBe('false')
-    expect(collapsed.getAttribute('aria-label')).toBe('Expand deepseek-chat')
-    expect(document.activeElement).toBe(collapsed)
-    expect(nodeButton(container, 'model:a1')).toBeDefined()
-    expect(container.querySelector('[data-flow-node-row="tool:t1"]')).toBeNull()
-    expect(container.querySelector('[data-flow-node-row="tool:t2"]')).toBeNull()
-    const visibleRows = Array.from(container.querySelectorAll<HTMLElement>('.dsh-flow__row'))
-    expect(visibleRows.every((row) => row.dataset.flowNodeRow !== 'tool:t1')).toBe(true)
-    fireEvent.click(collapsed)
-    expect(toggle(container, 'model:a1').getAttribute('aria-expanded')).toBe('true')
-    expect(nodeButton(container, 'tool:t1')).toBeDefined()
-    expect(nodeButton(container, 'tool:t2')).toBeDefined()
-
-    const workflowToggle = toggle(container, 'workflow:wf-1')
+    const workflowToggle = toggle(container, 'workflow:wf-1:member:1')
+    expect(workflowToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(workflowToggle.getAttribute('aria-label')).toBe('Collapse check')
+    workflowToggle.focus()
     fireEvent.click(workflowToggle)
-    expect(container.querySelector('[data-flow-node-row="workflow:wf-1:member:1"]')).toBeNull()
-    expect(container.querySelector('[data-flow-node-row="subagent:superadmin0"]')).toBeNull()
-    expect(nodeButton(container, 'workflow:wf-1')).toBeDefined()
-    expect(nodeButton(container, 'subagent:superadmin1')).toBeDefined()
-    fireEvent.click(toggle(container, 'workflow:wf-1'))
+    const collapsed = toggle(container, 'workflow:wf-1:member:1')
+    expect(collapsed.getAttribute('aria-expanded')).toBe('false')
+    expect(collapsed.getAttribute('aria-label')).toBe('Expand check')
+    expect(document.activeElement).toBe(collapsed)
+    expect(containerShell(container, 'workflow:wf-1:member:1').dataset.flowCollapsed).toBe('true')
+    expect(container.querySelector('[data-flow-container="subagent:superadmin0"]')).toBeNull()
     expect(nodeButton(container, 'workflow:wf-1:member:1')).toBeDefined()
+    expect(containerShell(container, 'subagent:superadmin1')).toBeDefined()
+    expect(card(container, 'user:u1')).toBeDefined()
+    fireEvent.click(collapsed)
+    expect(toggle(container, 'workflow:wf-1:member:1').getAttribute('aria-expanded')).toBe('true')
+    expect(containerShell(container, 'subagent:superadmin0')).toBeDefined()
 
-    const teamToggle = toggle(container, 'team:team-1')
+    const rootToggle = toggle(container, 'agent:session-1')
+    fireEvent.click(rootToggle)
+    expect(containerShell(container, 'agent:session-1').dataset.flowCollapsed).toBe('true')
+    expect(container.querySelector('.dsh-flow__card')).toBeNull()
+    expect(container.querySelectorAll('.dsh-flow__container')).toHaveLength(1)
+    expect(toggle(container, 'agent:session-1').getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('[data-flow-node-id="subagent:superadmin0"]')).toBeNull()
+    fireEvent.click(toggle(container, 'agent:session-1'))
+    expect(card(container, 'user:u1')).toBeDefined()
+
+    const teamToggle = toggle(container, 'team-member:team-1:member-1')
+    expect(teamToggle.getAttribute('aria-expanded')).toBe('true')
     fireEvent.click(teamToggle)
-    expect(container.querySelector('[data-flow-node-row="team-member:team-1:member-1"]')).toBeNull()
-    expect(container.querySelector('[data-flow-node-row="team-task:team-1:task-1"]')).toBeNull()
-    expect(container.querySelector('[data-flow-node-row="team-message:team-1:message-1"]')).toBeNull()
-    fireEvent.click(toggle(container, 'team:team-1'))
-    expect(nodeButton(container, 'team-member:team-1:member-1')).toBeDefined()
+    expect(teamToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(containerShell(container, 'team-member:team-1:member-1').dataset.flowCollapsed).toBe('true')
     expectNoLaneMarkup(container)
   })
 
-  it('clears a selected hidden descendant, keeps the list nested and full, and resets collapse state on session change', () => {
-    const { container, rerender } = renderView()
-    fireEvent.click(nodeButton(container, 'tool:t1'))
-    expect(screen.getByRole('region', { name: 'Details for shell · t1' })).toBeDefined()
-    fireEvent.click(toggle(container, 'model:a1'))
+  it('clears a selected hidden descendant, keeps the nested list full, and resets collapse state on session change', async () => {
+    const { view } = await renderLoadedView()
+    const { container } = view
+    fireEvent.click(card(container, 'model:s0'))
+    expect(screen.getByRole('region', { name: 'Details for deepseek-chat' })).toBeDefined()
+    fireEvent.click(toggle(container, 'subagent:superadmin0'))
     expect(screen.queryByRole('region')).toBeNull()
-    expect(container.querySelector('[data-flow-node-row="tool:t1"]')).toBeNull()
+    expect(container.querySelector('[data-flow-card="true"][data-flow-node-id="model:s0"]')).toBeNull()
+    expect(containerShell(container, 'subagent:superadmin0')).toBeDefined()
 
     fireEvent.click(screen.getByRole('button', { name: 'List' }))
     const list = screen.getByRole('group', { name: 'Agent flow list' })
-    expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(13)
-    expect(list.querySelector('[data-flow-node-id="tool:t1"]')).not.toBeNull()
-    expect(list.querySelector('[data-flow-node-id="tool:t2"]')).not.toBeNull()
+    expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(21)
+    expect(list.querySelector('[data-flow-node-id="model:s0"]')).not.toBeNull()
+    expect(list.querySelector('[data-flow-node-id="model:admin"]')).not.toBeNull()
     expect(list.querySelectorAll('[data-flow-node-toggle]')).toHaveLength(0)
-    expect(list.querySelector('[data-flow-node-row="tool:t1"]')?.getAttribute('data-flow-depth')).toBe('2')
+    expect(
+      list.querySelector('[data-flow-node-id="model:s0"]')?.closest('li')?.getAttribute('data-flow-depth'),
+    ).toBe('2')
+    expect(
+      list.querySelector('[data-flow-node-id="model:admin"]')?.closest('li')?.getAttribute('data-flow-depth'),
+    ).toBe('3')
     fireEvent.click(screen.getByRole('button', { name: 'Diagram' }))
-    expect(toggle(container, 'model:a1').getAttribute('aria-expanded')).toBe('false')
+    expect(toggle(container, 'subagent:superadmin0').getAttribute('aria-expanded')).toBe('false')
 
-    rerender(
+    view.rerender(
       <FlowView sessionId="session-2" timeline={{ sessionId: 'session-2', nodes }} subagents={subagents} />,
     )
-    expect(toggle(container, 'model:a1').getAttribute('aria-expanded')).toBe('true')
+    expect(toggle(container, 'subagent:superadmin0').getAttribute('aria-expanded')).toBe('true')
     expectNoLaneMarkup(container)
   })
 
-  it('shows actual labels, derivable facts, durations and omit unavailable rows in details and list', () => {
+  it('shows actual labels, derivable facts, durations and omits unavailable rows in details and list', () => {
     const { container } = renderView({
       sessionTitle: 'Investigate parser',
       sessionPreset: 'standard',
       presets: [{ id: 'standard', trust: 'system', isDefault: true, name: 'Standard' }],
     })
-    fireEvent.click(nodeButton(container, 'model:a1'))
+    expectNoLaneMarkup(container)
+    fireEvent.click(card(container, 'model:a1'))
     const modelDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
     expect(modelDetails.querySelector('.dsh-flow__details-title')?.textContent).toContain('deepseek-chat')
     expect(factValue(modelDetails, 'Agent')).toBe('Investigate parser')
@@ -614,73 +815,88 @@ describe('FlowView nested vertical flow', () => {
       expect(within(modelDetails).queryByText(removed, { selector: 'dt' })).toBeNull()
     expect(modelDetails.textContent).not.toContain('Unknown')
 
-    fireEvent.click(nodeButton(container, 'tool:t1'))
+    fireEvent.click(card(container, 'tool:t1'))
     const toolDetails = screen.getByRole('region', { name: 'Details for shell · t1' })
     expect(factValue(toolDetails, 'Step model')).toBe('deepseek-chat')
     expect(factValue(toolDetails, 'Duration')).toBe('0s')
     expect(within(toolDetails).queryByText('Usage', { selector: 'dt' })).toBeNull()
     expect(within(toolDetails).getByText(/Tool subcall/u)).toBeDefined()
 
-    fireEvent.click(nodeButton(container, 'tool:t2'))
+    fireEvent.click(card(container, 'tool:t2'))
     const tool2Details = screen.getByRole('region', { name: 'Details for shell · t2' })
     expect(factValue(tool2Details, 'Step model')).toBe('deepseek-chat')
     expect(within(tool2Details).queryByText('Turn', { selector: 'dt' })).toBeNull()
     expect(within(tool2Details).queryByText('Step', { selector: 'dt' })).toBeNull()
 
+    // Invocation container headers open the details pane for the agent invocation.
+    fireEvent.click(nodeButton(container, 'workflow:wf-1:member:1'))
+    const memberDetails = screen.getByRole('region', { name: 'Details for check' })
+    expect(factValue(memberDetails, 'ID')).toBe('workflow:wf-1:member:1')
+    expect(factValue(memberDetails, 'Agent')).toBe('superadmin0 · Prepare parser')
+    fireEvent.click(nodeButton(container, 'team-member:team-1:member-1'))
+    const teamDetails = screen.getByRole('region', { name: 'Details for Planner' })
+    expect(factValue(teamDetails, 'ID')).toBe('team-member:team-1:member-1')
+
     fireEvent.click(screen.getByRole('button', { name: 'List' }))
     const list = screen.getByRole('group', { name: 'Agent flow list' })
+    expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(13)
     const modelRow = list.querySelector('[data-flow-node-id="model:a1"]')?.closest('li')
     expect(modelRow?.textContent).toContain('Agent: Investigate parser')
     expect(modelRow?.textContent).toContain('Model: deepseek-chat')
     expect(modelRow?.textContent).toContain('Duration: 1s')
     expect(modelRow?.textContent).toContain('Relations')
-    expect(modelRow?.getAttribute('data-flow-depth')).toBe('1')
+    expect(modelRow?.getAttribute('data-flow-depth')).toBe('0')
     expect(modelRow?.textContent).not.toContain('Unknown')
     expect(modelRow?.textContent).not.toContain('Kind:')
     expect(modelRow?.textContent).not.toContain('Role:')
     expect(modelRow?.textContent).not.toContain('Label:')
+    const memberRow = list.querySelector('[data-flow-node-id="workflow:wf-1:member:1"]')?.closest('li')
+    expect(memberRow?.textContent).toContain('Agent: superadmin0 · Prepare parser')
+    expect(memberRow?.getAttribute('data-flow-depth')).toBe('0')
   })
 
-  it('discovers nested child agents recursively and nests child timelines under spawn roots and synthetic spawns', async () => {
+  it('discovers nested child agents recursively and nests child sub-graphs in context containers', async () => {
     const { view, loadAgentFlow, loadAgentChildren } = await renderLoadedView()
     const { container } = view
     expectNoLaneMarkup(container)
+    expectGraphArrows(container)
     expect(screen.getByText('21 nodes')).toBeDefined()
 
-    expect(nodeRow(container, 'workflow:wf-1').dataset.flowDepth).toBe('0')
-    expect(nodeRow(container, 'workflow:wf-1:member:1')).toMatchObject({
-      dataset: { flowDepth: '1', flowParentId: 'workflow:wf-1' },
-    })
-    expect(nodeRow(container, 'subagent:superadmin0')).toMatchObject({
-      dataset: { flowDepth: '2', flowParentId: 'workflow:wf-1:member:1' },
-    })
-    expect(nodeRow(container, 'turn:s0')).toMatchObject({
-      dataset: { flowDepth: '3', flowParentId: 'subagent:superadmin0' },
-    })
-    expect(nodeRow(container, 'model:s0')).toMatchObject({
-      dataset: { flowDepth: '4', flowParentId: 'turn:s0' },
-    })
-    expect(nodeRow(container, 'tool:s0')).toMatchObject({
-      dataset: { flowDepth: '5', flowParentId: 'model:s0' },
-    })
-    expect(nodeRow(container, 'spawn:agent:admin')).toMatchObject({
-      dataset: { flowDepth: '3', flowParentId: 'subagent:superadmin0' },
-    })
+    expect(containerShell(container, 'workflow:wf-1:member:1').dataset.flowDepth).toBe('1')
+    expect(containerShell(container, 'workflow:wf-1:member:1').dataset.flowParentContainer).toBe(
+      'agent:session-1',
+    )
+    const s0Shell = containerShell(container, 'subagent:superadmin0')
+    expect(s0Shell.dataset.flowDepth).toBe('2')
+    expect(s0Shell.dataset.flowParentContainer).toBe('workflow:wf-1:member:1')
+    expect(card(container, 'turn:s0').dataset.flowContainerId).toBe('subagent:superadmin0')
+    expect(card(container, 'turn:s0').dataset.flowDepth).toBe('3')
+    expect(card(container, 'model:s0').dataset.flowContainerId).toBe('subagent:superadmin0')
+    expect(card(container, 'tool:s0').dataset.flowContainerId).toBe('subagent:superadmin0')
+    expect(parseFloat(card(container, 'model:s0').style.top)).toBeGreaterThan(
+      parseFloat(card(container, 'turn:s0').style.top),
+    )
+
+    const adminShell = containerShell(container, 'spawn:agent:admin')
+    expect(adminShell.dataset.flowDepth).toBe('3')
+    expect(adminShell.dataset.flowParentContainer).toBe('subagent:superadmin0')
+    expect(adminShell.getAttribute('data-synthetic')).toBe('true')
     expect(nodeButton(container, 'spawn:agent:admin').textContent).toContain('admin · Check patch')
-    expect(nodeRow(container, 'turn:admin')).toMatchObject({
-      dataset: { flowDepth: '4', flowParentId: 'spawn:agent:admin' },
-    })
-    expect(nodeRow(container, 'model:admin')).toMatchObject({
-      dataset: { flowDepth: '5', flowParentId: 'turn:admin' },
-    })
-    expect(nodeRow(container, 'subagent:superadmin1').dataset.flowDepth).toBe('0')
-    expect(nodeRow(container, 'turn:s1')).toMatchObject({
-      dataset: { flowDepth: '1', flowParentId: 'subagent:superadmin1' },
-    })
-    expect(nodeRow(container, 'model:s1')).toMatchObject({
-      dataset: { flowDepth: '2', flowParentId: 'turn:s1' },
-    })
-    const childStatus = container.querySelector<HTMLElement>('[data-flow-child-status="agent:superadmin0"]')
+    expect(card(container, 'turn:admin').dataset.flowContainerId).toBe('spawn:agent:admin')
+    expect(card(container, 'model:admin').dataset.flowContainerId).toBe('spawn:agent:admin')
+
+    expect(containerShell(container, 'subagent:superadmin1').dataset.flowParentContainer).toBe(
+      'agent:session-1',
+    )
+    expect(card(container, 'turn:s1').dataset.flowContainerId).toBe('subagent:superadmin1')
+    expect(card(container, 'model:s1').dataset.flowContainerId).toBe('subagent:superadmin1')
+    for (const id of ['subagent:superadmin0', 'subagent:superadmin1', 'spawn:agent:admin']) {
+      expect(container.querySelector(`[data-flow-card="true"][data-flow-node-id="${id}"]`)).toBeNull()
+    }
+
+    const childStatus = containerHeader(container, 'subagent:superadmin0').querySelector<HTMLElement>(
+      '[data-flow-child-status="agent:superadmin0"]',
+    )
     expect(childStatus?.textContent).toContain('Only the latest bounded page of this child agent')
     for (const rawId of ['superadmin0', 'superadmin1', 'admin']) {
       expect(loadAgentFlow).toHaveBeenCalledWith(rawId, expect.any(AbortSignal))
@@ -721,22 +937,24 @@ describe('FlowView nested vertical flow', () => {
       loadAgentFlow,
       loadAgentChildren: loaders.loadAgentChildren,
     })
-    expect(nodeButton(container, 'user:u1')).toBeDefined()
-    const spawnRow = nodeRow(container, 'subagent:superadmin0')
-    expect(spawnRow.querySelector('[data-flow-child-status="agent:superadmin0"]')?.textContent).toContain(
-      'Loading child agent',
-    )
+    expect(card(container, 'user:u1')).toBeDefined()
+    expect(
+      containerHeader(container, 'subagent:superadmin0').querySelector(
+        '[data-flow-child-status="agent:superadmin0"]',
+      )?.textContent,
+    ).toContain('Loading child agent')
     expect(container.querySelector('[data-flow-node-id="model:s0"]')).toBeNull()
     await act(async () => {
       s0.resolve(superadmin0Projection)
       await s0.promise
     })
     await waitFor(() => {
-      expect(nodeButton(container, 'model:s0')).toBeDefined()
+      expect(card(container, 'model:s0')).toBeDefined()
       expect(container.querySelector('[data-flow-node-id="model:admin"]')).not.toBeNull()
     })
     expect(
-      nodeRow(container, 'subagent:superadmin0').querySelector('[data-flow-child-status]')?.textContent,
+      containerHeader(container, 'subagent:superadmin0').querySelector('[data-flow-child-status]')
+        ?.textContent,
     ).toContain('Only the latest bounded page of this child agent')
   })
 
@@ -758,28 +976,31 @@ describe('FlowView nested vertical flow', () => {
       loadAgentChildren: loaders.loadAgentChildren,
     })
     await waitFor(() => {
-      const status = nodeRow(container, 'subagent:superadmin0').querySelector<HTMLElement>(
+      const status = containerHeader(container, 'subagent:superadmin0').querySelector<HTMLElement>(
         '[data-flow-child-status="agent:superadmin0"]',
       )
       expect(status?.textContent).toContain('not in the loaded subagent catalogue')
     })
-    expect(nodeButton(container, 'user:u1')).toBeDefined()
+    expect(card(container, 'user:u1')).toBeDefined()
     expect(container.textContent).not.toContain('raw host diagnostic')
     expect(container.textContent).not.toContain('PROMPT_BODY_SECRET')
     fail = false
-    const retry = nodeRow(container, 'subagent:superadmin0').querySelector<HTMLButtonElement>(
+    const retry = containerHeader(container, 'subagent:superadmin0').querySelector<HTMLButtonElement>(
       '[data-flow-child-retry="agent:superadmin0"]',
     )
     expect(retry?.getAttribute('aria-label')).toBe('Retry superadmin0 · Prepare parser')
     fireEvent.click(retry!)
     await waitFor(() => {
-      expect(nodeButton(container, 'model:s0')).toBeDefined()
+      expect(card(container, 'model:s0')).toBeDefined()
       expect(container.querySelector('[data-flow-node-id="model:admin"]')).not.toBeNull()
     })
-    expect(nodeRow(container, 'subagent:superadmin0').querySelector('[data-flow-child-retry]')).toBeNull()
     expect(
-      nodeRow(container, 'subagent:superadmin0').querySelector('[data-flow-child-status="agent:superadmin0"]')
-        ?.textContent,
+      containerHeader(container, 'subagent:superadmin0').querySelector('[data-flow-child-retry]'),
+    ).toBeNull()
+    expect(
+      containerHeader(container, 'subagent:superadmin0').querySelector(
+        '[data-flow-child-status="agent:superadmin0"]',
+      )?.textContent,
     ).toContain('Only the latest bounded page of this child agent')
     expect(
       loadAgentFlow.mock.calls.filter(([sessionId]) => sessionId === 'superadmin0').length,
@@ -789,15 +1010,15 @@ describe('FlowView nested vertical flow', () => {
   it('refreshes child discovery and root catalogue on demand and clears selection', async () => {
     const { view, loadAgentFlow, loadAgentChildren } = await renderLoadedView()
     const { container } = view
-    fireEvent.click(nodeButton(container, 'model:a1'))
+    fireEvent.click(card(container, 'model:a1'))
     expect(screen.getByRole('region', { name: 'Details for deepseek-chat' })).toBeDefined()
     const before = loadAgentFlow.mock.calls.length
     fireEvent.click(buttonByName('Refresh'))
     expect(screen.queryByRole('region')).toBeNull()
     await waitFor(() => expect(loadAgentFlow.mock.calls.length).toBeGreaterThan(before))
     expect(loadAgentChildren).toHaveBeenCalledWith('session-1', expect.any(AbortSignal))
-    await waitFor(() => expect(nodeButton(container, 'model:s0')).toBeDefined())
-    expect(nodeButton(container, 'model:admin')).toBeDefined()
+    await waitFor(() => expect(card(container, 'model:s0')).toBeDefined())
+    expect(card(container, 'model:admin')).toBeDefined()
   })
 
   it('aborts child reads on unmount and ignores stale results after a session switch', async () => {
@@ -853,7 +1074,7 @@ describe('FlowView nested vertical flow', () => {
       switchPending.resolve(superadmin0Projection)
       await switchPending.promise
     })
-    expect(switched.container.querySelector('[data-flow-node-row="subagent:superadmin0"]')).toBeNull()
+    expect(switched.container.querySelector('[data-flow-container-header="subagent:superadmin0"]')).toBeNull()
     expect(switched.container.querySelector('[data-flow-node-id="model:s0"]')).toBeNull()
     switched.unmount()
   })
@@ -862,7 +1083,7 @@ describe('FlowView nested vertical flow', () => {
     const onShowInConversation = vi.fn()
     const { view } = await renderLoadedView({ onShowInConversation })
     const { container } = view
-    fireEvent.click(nodeButton(container, 'model:s0'))
+    fireEvent.click(card(container, 'model:s0'))
     const childDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
     expect(factValue(childDetails, 'Agent')).toBe('superadmin0 · Prepare parser')
     const childLink = within(childDetails).getByRole('button', { name: 'Show in conversation' })
@@ -873,7 +1094,7 @@ describe('FlowView nested vertical flow', () => {
       ),
     ).toBeDefined()
 
-    fireEvent.click(nodeButton(container, 'tool:t1'))
+    fireEvent.click(card(container, 'tool:t1'))
     const rootDetails = screen.getByRole('region', { name: 'Details for shell · t1' })
     const rootLink = within(rootDetails).getByRole('button', { name: 'Show in conversation' })
     expect(rootLink.hasAttribute('disabled')).toBe(false)
@@ -902,10 +1123,10 @@ describe('FlowView nested vertical flow', () => {
     expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(21)
     const modelRow = list.querySelector('[data-flow-node-id="model:s0"]')?.closest('li')
     expect(modelRow?.textContent).toContain('Agent: superadmin0 · Prepare parser')
-    expect(modelRow?.getAttribute('data-flow-depth')).toBe('4')
+    expect(modelRow?.getAttribute('data-flow-depth')).toBe('2')
     const adminRow = list.querySelector('[data-flow-node-id="model:admin"]')?.closest('li')
     expect(adminRow?.textContent).toContain('Agent: admin · Check patch')
-    expect(adminRow?.getAttribute('data-flow-depth')).toBe('5')
+    expect(adminRow?.getAttribute('data-flow-depth')).toBe('3')
     expect(list.querySelector('[data-flow-node-toggle]')).toBeNull()
     fireEvent.click(list.querySelector<HTMLButtonElement>('[data-flow-node-id="model:s0"]')!)
     const listDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
@@ -940,7 +1161,7 @@ describe('FlowView nested vertical flow', () => {
     expect(document.activeElement).toBe(first)
   })
 
-  it('zooms the vertical flow with bounded controls, shortcuts and wheel while preserving state', () => {
+  it('zooms the graph with bounded controls, shortcuts and wheel while preserving state', () => {
     const { container } = renderView()
     const chart = container.querySelector<HTMLElement>('.dsh-flow__chart')
     const viewport = container.querySelector<HTMLElement>('.dsh-flow__viewport')
@@ -957,7 +1178,7 @@ describe('FlowView nested vertical flow', () => {
     expect(zoomValue(container).textContent).toBe('110%')
     expect(chart.getAttribute('data-flow-zoom')).toBe('110')
     expect(chart.style.zoom).toBe('1.1')
-    fireEvent.click(toggle(container, 'model:a1'))
+    fireEvent.click(toggle(container, 'workflow:wf-1:member:1'))
     expect(zoomValue(container).textContent).toBe('110%')
     fireEvent.click(screen.getByRole('button', { name: 'List' }))
     expect(buttonByName('Zoom in').disabled).toBe(true)

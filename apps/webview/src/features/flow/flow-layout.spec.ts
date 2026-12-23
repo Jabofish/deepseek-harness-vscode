@@ -5,8 +5,10 @@ import {
   FLOW_ZOOM_MAX_PERCENT,
   FLOW_ZOOM_MIN_PERCENT,
   clampFlowZoom,
-  layoutFlowTree,
-  type FlowTreePlacement,
+  layoutFlowGraph,
+  type FlowCardPlacement,
+  type FlowContainerPlacement,
+  type FlowGraphLayout,
 } from './flow-layout.js'
 
 function node(
@@ -32,18 +34,29 @@ function agent(id: string, parentId?: string, extra: Partial<AgentFlowAgent> = {
   }
 }
 
-function placementById(layout: ReturnType<typeof layoutFlowTree>, id: string): FlowTreePlacement {
-  const found = layout.placements.find((entry) => entry.node.id === id)
-  if (found === undefined) throw new Error(`Missing placement ${id}`)
+function cardById(layout: FlowGraphLayout, id: string): FlowCardPlacement {
+  const found = layout.cards.find((entry) => entry.node.id === id)
+  if (found === undefined) throw new Error(`Missing card ${id}`)
   return found
 }
 
-describe('nested vertical flow tree', () => {
-  it('lays out one vertical tree with model tools and PTC subcalls indented under their parents', () => {
+function containerById(layout: FlowGraphLayout, id: string): FlowContainerPlacement {
+  const found = layout.containers.find((entry) => entry.id === id)
+  if (found === undefined) throw new Error(`Missing container ${id}`)
+  return found
+}
+
+function edgeKinds(layout: FlowGraphLayout, to?: string): string[] {
+  return layout.edges
+    .filter((entry) => to === undefined || entry.edge.to === to)
+    .map((entry) => entry.edge.kind)
+}
+
+describe('causal agent flow graph layout', () => {
+  it('lays out model and tool cards as primitives with multiple parents and orthogonal causal arrows', () => {
     const agents = [agent('agent:root')]
     const nodes = [
       node('agent:root', 'agent', 'agent'),
-      node('user:u1', 'agent', 'user'),
       node('turn:1', 'agent', 'turn', 'agent:root', { turn: 1, startedAt: 500 }),
       node('model:a1', 'model', 'model', 'agent:root', {
         label: 'deepseek-chat',
@@ -54,43 +67,123 @@ describe('nested vertical flow tree', () => {
       node('tool:t1', 'tool', 'tool', 'agent:root', {
         label: 'shell',
         shortId: 't1',
-        turn: 1,
-        step: 1,
         startedAt: 1_200,
       }),
       node('tool:t2', 'tool', 'tool', 'agent:root', {
-        label: 'shell',
+        label: 'read_file',
         shortId: 't2',
         startedAt: 1_300,
       }),
+      node('tool:t3', 'tool', 'tool', 'agent:root', {
+        label: 'run_code',
+        shortId: 't3',
+        startedAt: 1_400,
+      }),
     ]
     const edges = [
-      edge('agent:root', 'user:u1', 'agent-user'),
       edge('agent:root', 'turn:1', 'agent-turn'),
       edge('turn:1', 'model:a1', 'turn-model'),
       edge('model:a1', 'tool:t1', 'model-tool'),
-      edge('tool:t1', 'tool:t2', 'tool-subcall'),
+      edge('model:a1', 'tool:t2', 'model-tool'),
+      edge('tool:t1', 'tool:t3', 'tool-subcall'),
+      edge('model:a1', 'tool:t3', 'model-tool'),
     ]
-    const layout = layoutFlowTree(nodes, edges, { agents, rootAgentId: 'agent:root' })
-    expect(layout.placements.map((entry) => [entry.node.id, entry.depth, entry.parentId])).toEqual([
-      ['turn:1', 0, undefined],
-      ['model:a1', 1, 'turn:1'],
-      ['tool:t1', 2, 'model:a1'],
-      ['tool:t2', 3, 'tool:t1'],
-      ['user:u1', 0, undefined],
-    ])
-    expect(layout.placements.some((entry) => entry.node.id === 'agent:root')).toBe(false)
-    for (const [index, placement] of layout.placements.entries()) {
-      if (placement.parentId === undefined) continue
-      const parentIndex = layout.placements.findIndex((entry) => entry.node.id === placement.parentId)
-      expect(parentIndex, placement.node.id).toBeGreaterThanOrEqual(0)
-      expect(parentIndex, placement.node.id).toBeLessThan(index)
-      expect(placement.depth).toBeGreaterThan(0)
+    const layout = layoutFlowGraph(nodes, edges, { agents, rootAgentId: 'agent:root' })
+    expect(layout).not.toHaveProperty('roles')
+    expect(layout).not.toHaveProperty('columns')
+    const root = containerById(layout, 'agent:root')
+    expect(root.depth).toBe(0)
+    expect(root.parentContainerId).toBeUndefined()
+    expect(layout.containers.some((entry) => entry.node?.kind === 'agent')).toBe(false)
+    expect(layout.cards.some((entry) => entry.node.kind === 'agent')).toBe(false)
+
+    const turn = cardById(layout, 'turn:1')
+    const model = cardById(layout, 'model:a1')
+    const tool1 = cardById(layout, 'tool:t1')
+    const tool2 = cardById(layout, 'tool:t2')
+    const tool3 = cardById(layout, 'tool:t3')
+    expect(model.node.kind).toBe('model')
+    expect(tool1.node.kind).toBe('tool')
+    expect(model.containerId).toBe('agent:root')
+    expect(tool1.containerId).toBe('agent:root')
+
+    // Parent above causal children; parallel fan-out shares a row side by side.
+    expect(turn.y).toBeLessThan(model.y)
+    expect(model.y).toBeLessThan(tool1.y)
+    expect(tool1.row).toBe(tool2.row)
+    expect(tool1.column).not.toBe(tool2.column)
+    expect(tool1.y).toBe(tool2.y)
+    expect(tool1.x).not.toBe(tool2.x)
+    expect(tool1.x).toBeLessThan(tool2.x)
+    // A join node sits below both of its causal parents.
+    expect(tool3.y).toBeGreaterThan(tool1.y)
+    expect(tool3.y).toBeGreaterThan(model.y)
+
+    // Every causal edge is drawn as an orthogonal arrow path.
+    expect(edgeKinds(layout, 'tool:t1')).toEqual(['model-tool'])
+    expect(edgeKinds(layout, 'tool:t2')).toEqual(['model-tool'])
+    expect(edgeKinds(layout, 'tool:t3').sort()).toEqual(['model-tool', 'tool-subcall'])
+    expect(edgeKinds(layout)).toEqual(
+      expect.arrayContaining(['agent-turn', 'turn-model', 'model-tool', 'tool-subcall']),
+    )
+    const joinEdges = layout.edges.filter((entry) => entry.edge.to === 'tool:t3')
+    expect(joinEdges).toHaveLength(2)
+    for (const entry of layout.edges) {
+      expect(entry.path).toMatch(/^M /u)
+      expect(entry.path).toMatch(/[HV]/u)
+      expect(entry.edge.id).toBeTruthy()
     }
-    expect(layout.fullPlacements).toHaveLength(layout.placements.length)
+    expect(layout.visibleNodeIds.has('model:a1')).toBe(true)
+    expect(layout.visibleNodeIds.has('agent:root')).toBe(false)
   })
 
-  it('nests workflow members, child agent timelines, recursive synthetic spawns and team nodes', () => {
+  it('draws concurrent tool calls and workflow members as separate sibling branches', () => {
+    const agents = [agent('agent:root')]
+    const nodes = [
+      node('model:a1', 'model', 'model', 'agent:root', { startedAt: 100 }),
+      node('tool:t1', 'tool', 'tool', 'agent:root', { label: 'grep', startedAt: 200 }),
+      node('tool:t2', 'tool', 'tool', 'agent:root', { label: 'read_file', startedAt: 300 }),
+      node('workflow:wf', 'workflow', 'workflow', 'agent:root', { label: 'audit', startedAt: 400 }),
+      node('workflow:wf:member:1', 'workflow', 'workflow-member', 'agent:member1', {
+        label: 'first',
+        startedAt: 500,
+      }),
+      node('workflow:wf:member:2', 'workflow', 'workflow-member', 'agent:member2', {
+        label: 'second',
+        startedAt: 600,
+      }),
+    ]
+    const edges = [
+      edge('model:a1', 'tool:t1', 'model-tool'),
+      edge('model:a1', 'tool:t2', 'model-tool'),
+      edge('workflow:wf', 'workflow:wf:member:1', 'workflow-member'),
+      edge('workflow:wf', 'workflow:wf:member:2', 'workflow-member'),
+    ]
+    const layout = layoutFlowGraph(nodes, edges, {
+      agents,
+      rootAgentId: 'agent:root',
+    })
+    const tool1 = cardById(layout, 'tool:t1')
+    const tool2 = cardById(layout, 'tool:t2')
+    expect(tool1.row).toBe(tool2.row)
+    expect(tool1.x).not.toBe(tool2.x)
+    expect(edgeKinds(layout, 'tool:t1')).toEqual(['model-tool'])
+    expect(edgeKinds(layout, 'tool:t2')).toEqual(['model-tool'])
+
+    const member1 = containerById(layout, 'workflow:wf:member:1')
+    const member2 = containerById(layout, 'workflow:wf:member:2')
+    expect(member1.parentContainerId).toBe('agent:root')
+    expect(member2.parentContainerId).toBe('agent:root')
+    expect(member1.row).toBe(member2.row)
+    expect(member1.column).not.toBe(member2.column)
+    expect(member1.x).not.toBe(member2.x)
+    expect(edgeKinds(layout, 'workflow:wf:member:1')).toEqual(['workflow-member'])
+    expect(edgeKinds(layout, 'workflow:wf:member:2')).toEqual(['workflow-member'])
+    // Agent invocations are containers, never ordinary cards.
+    expect(layout.cards.some((entry) => entry.node.kind === 'workflow-member')).toBe(false)
+  })
+
+  it('nests agent contexts recursively for subagents, workflow members and team members', () => {
     const agents = [
       agent('agent:root'),
       agent('agent:superadmin0', 'agent:root', { name: 'superadmin0', label: 'Prepare parser' }),
@@ -153,133 +246,179 @@ describe('nested vertical flow tree', () => {
       edge('team:team-1', 'team-message:team-1:msg1', 'team-message'),
       edge('team-message:team-1:msg1', 'team-member:team-1:m1', 'message-target'),
     ]
-    const layout = layoutFlowTree(nodes, edges, { agents, rootAgentId: 'agent:root' })
+    const layout = layoutFlowGraph(nodes, edges, { agents, rootAgentId: 'agent:root' })
     expect(layout.spawnNodeIdByAgent.get('agent:superadmin0')).toBe('subagent:superadmin0')
     expect(layout.spawnNodeIdByAgent.get('agent:superadmin1')).toBe('subagent:superadmin1')
     expect(layout.spawnNodeIdByAgent.get('agent:admin')).toBe('spawn:agent:admin')
     expect(layout.syntheticNodeIds.has('spawn:agent:admin')).toBe(true)
-    expect(placementById(layout, 'workflow:wf:member:1')).toMatchObject({
+
+    expect(containerById(layout, 'workflow:wf:member:1')).toMatchObject({
       depth: 1,
-      parentId: 'workflow:wf',
+      parentContainerId: 'agent:root',
     })
-    expect(placementById(layout, 'subagent:superadmin0')).toMatchObject({
+    // member-child outranks the direct agent-subagent edge, so the subagent
+    // context nests inside the workflow member context.
+    expect(containerById(layout, 'subagent:superadmin0')).toMatchObject({
       depth: 2,
-      parentId: 'workflow:wf:member:1',
+      parentContainerId: 'workflow:wf:member:1',
     })
-    expect(placementById(layout, 'turn:s0')).toMatchObject({
+    expect(containerById(layout, 'spawn:agent:admin')).toMatchObject({
       depth: 3,
-      parentId: 'subagent:superadmin0',
-    })
-    expect(placementById(layout, 'model:s0')).toMatchObject({ depth: 4, parentId: 'turn:s0' })
-    expect(placementById(layout, 'spawn:agent:admin')).toMatchObject({
-      depth: 3,
-      parentId: 'subagent:superadmin0',
+      parentContainerId: 'subagent:superadmin0',
       synthetic: true,
     })
-    expect(placementById(layout, 'turn:admin')).toMatchObject({
-      depth: 4,
-      parentId: 'spawn:agent:admin',
-    })
-    expect(placementById(layout, 'model:admin')).toMatchObject({
-      depth: 5,
-      parentId: 'turn:admin',
-    })
-    expect(placementById(layout, 'team:team-1').depth).toBe(0)
-    expect(placementById(layout, 'team-member:team-1:m1')).toMatchObject({
-      depth: 1,
-      parentId: 'team:team-1',
-    })
-    expect(placementById(layout, 'team-task:team-1:t1')).toMatchObject({
-      depth: 1,
-      parentId: 'team:team-1',
-    })
-    expect(placementById(layout, 'team-message:team-1:msg1')).toMatchObject({
-      depth: 1,
-      parentId: 'team:team-1',
-    })
-    expect(layout.placements.some((entry) => entry.node.kind === 'agent')).toBe(false)
+    const turnS0 = cardById(layout, 'turn:s0')
+    const modelS0 = cardById(layout, 'model:s0')
+    expect(turnS0.containerId).toBe('subagent:superadmin0')
+    expect(modelS0.containerId).toBe('subagent:superadmin0')
+    expect(turnS0.y).toBeLessThan(modelS0.y)
+    expect(cardById(layout, 'turn:admin').containerId).toBe('spawn:agent:admin')
+    expect(cardById(layout, 'model:admin').containerId).toBe('spawn:agent:admin')
+    expect(cardById(layout, 'workflow:wf').containerId).toBe('agent:root')
+
+    const teamMember = containerById(layout, 'team-member:team-1:m1')
+    expect(teamMember.node?.kind).toBe('team-member')
+    expect(teamMember.parentContainerId).toBe('agent:root')
+    expect(containerById(layout, 'subagent:superadmin1').parentContainerId).toBe('agent:root')
+
+    // A card can have several causal parents; both task edges are preserved.
+    expect(edgeKinds(layout, 'team-task:team-1:t1').sort()).toEqual(['task-owner', 'team-task'])
+    expect(edgeKinds(layout, 'team-member:team-1:m1').sort()).toEqual(['message-target', 'team-member'])
+    expect(edgeKinds(layout, 'subagent:superadmin0').sort()).toEqual(['agent-subagent', 'member-child'])
+    expect(edgeKinds(layout)).toEqual(
+      expect.arrayContaining([
+        'workflow-member',
+        'member-child',
+        'team-member',
+        'team-task',
+        'team-message',
+        'task-owner',
+        'message-target',
+      ]),
+    )
+    // Generic agent markers and invocation kinds are not ordinary cards.
+    expect(layout.cards.some((entry) => entry.node.kind === 'agent')).toBe(false)
+    expect(
+      layout.cards.some((entry) => ['subagent', 'workflow-member', 'team-member'].includes(entry.node.kind)),
+    ).toBe(false)
     expect(layout.displayNodes.some((entry) => entry.kind === 'agent')).toBe(false)
+
+    // Complete nested list: root children start at depth 0, container children follow.
+    expect(layout.listPlacements).toHaveLength(layout.displayNodes.length)
+    const listDepth = (id: string): number | undefined =>
+      layout.listPlacements.find((entry) => entry.node.id === id)?.depth
+    expect(listDepth('workflow:wf:member:1')).toBe(0)
+    expect(listDepth('subagent:superadmin0')).toBe(1)
+    expect(listDepth('turn:s0')).toBe(2)
+    expect(listDepth('spawn:agent:admin')).toBe(2)
+    expect(listDepth('model:admin')).toBe(3)
+    expect(layout.listPlacements.find((entry) => entry.node.id === 'turn:s0')?.parentId).toBe(
+      'subagent:superadmin0',
+    )
   })
 
-  it('prefers tool-subcall over model-tool and team grouping over task-owner, without cycles', () => {
-    const agents = [agent('agent:root')]
+  it('hides collapsed context descendants, compacts the graph and keeps the full list', () => {
+    const agents = [
+      agent('agent:root'),
+      agent('agent:superadmin0', 'agent:root', { name: 'superadmin0', label: 'Prepare parser' }),
+      agent('agent:admin', 'agent:superadmin0', { name: 'admin', label: 'Check patch' }),
+    ]
     const nodes = [
-      node('model:a1', 'model', 'model', 'agent:root', { startedAt: 100 }),
-      node('tool:t1', 'tool', 'tool', 'agent:root', { label: 'run_code', startedAt: 200 }),
-      node('tool:t2', 'tool', 'tool', 'agent:root', { label: 'read_file', startedAt: 300 }),
-      node('team:team-1', 'team', 'team', 'agent:root', { startedAt: 400 }),
-      node('team-member:team-1:m1', 'team', 'team-member', 'agent:root', { startedAt: 500 }),
-      node('team-task:team-1:t1', 'team', 'team-task', 'agent:root', { startedAt: 600 }),
+      node('subagent:superadmin0', 'subagent', 'subagent', 'agent:superadmin0', { label: 'child' }),
+      node('workflow:wf', 'workflow', 'workflow', 'agent:root', { label: 'audit', startedAt: 100 }),
+      node('workflow:wf:member:1', 'workflow', 'workflow-member', 'agent:superadmin0', {
+        label: 'check',
+        startedAt: 150,
+      }),
+      node('turn:s0', 'agent', 'turn', 'agent:superadmin0', { turn: 1, startedAt: 200 }),
+      node('model:s0', 'model', 'model', 'agent:superadmin0', { startedAt: 300 }),
+      node('turn:admin', 'agent', 'turn', 'agent:admin', { turn: 1, startedAt: 400 }),
+      node('model:admin', 'model', 'model', 'agent:admin', { startedAt: 500 }),
     ]
     const edges = [
-      edge('model:a1', 'tool:t1', 'model-tool'),
-      edge('model:a1', 'tool:t2', 'model-tool'),
-      edge('tool:t1', 'tool:t2', 'tool-subcall'),
-      edge('team:team-1', 'team-member:team-1:m1', 'team-member'),
-      edge('team:team-1', 'team-task:team-1:t1', 'team-task'),
-      edge('team-member:team-1:m1', 'team-task:team-1:t1', 'task-owner'),
+      edge('workflow:wf', 'workflow:wf:member:1', 'workflow-member'),
+      edge('workflow:wf:member:1', 'subagent:superadmin0', 'member-child'),
+      edge('agent:superadmin0', 'turn:s0', 'agent-turn'),
+      edge('turn:s0', 'model:s0', 'turn-model'),
+      edge('agent:admin', 'turn:admin', 'agent-turn'),
+      edge('turn:admin', 'model:admin', 'turn-model'),
     ]
-    const layout = layoutFlowTree(nodes, edges, { agents, rootAgentId: 'agent:root' })
-    expect(placementById(layout, 'tool:t2')).toMatchObject({
-      depth: 2,
-      parentId: 'tool:t1',
-    })
-    expect(placementById(layout, 'team-task:team-1:t1')).toMatchObject({
-      depth: 1,
-      parentId: 'team:team-1',
-    })
+    const expanded = layoutFlowGraph(nodes, edges, { agents, rootAgentId: 'agent:root' })
+    expect(expanded.visibleNodeIds.has('model:s0')).toBe(true)
+    expect(expanded.visibleNodeIds.has('model:admin')).toBe(true)
+    expect(expanded.cards).toHaveLength(5)
+    expect(expanded.containers).toHaveLength(4)
 
-    const cyclicNodes = [
+    const collapsed = layoutFlowGraph(nodes, edges, {
+      agents,
+      rootAgentId: 'agent:root',
+      collapsedIds: new Set(['workflow:wf:member:1']),
+    })
+    expect(collapsed.visibleNodeIds.has('workflow:wf:member:1')).toBe(true)
+    expect(collapsed.visibleNodeIds.has('subagent:superadmin0')).toBe(false)
+    expect(collapsed.visibleNodeIds.has('turn:s0')).toBe(false)
+    expect(collapsed.visibleNodeIds.has('model:s0')).toBe(false)
+    expect(collapsed.visibleNodeIds.has('spawn:agent:admin')).toBe(false)
+    expect(collapsed.visibleNodeIds.has('model:admin')).toBe(false)
+    expect(containerById(collapsed, 'workflow:wf:member:1').collapsed).toBe(true)
+    expect(collapsed.cards.map((entry) => entry.node.id)).toEqual(['workflow:wf'])
+    expect(edgeKinds(collapsed, 'workflow:wf:member:1')).toEqual(['workflow-member'])
+    expect(edgeKinds(collapsed)).not.toContain('member-child')
+    expect(edgeKinds(collapsed)).not.toContain('turn-model')
+    expect(collapsed.listPlacements).toHaveLength(expanded.listPlacements.length)
+    expect(collapsed.listPlacements.some((entry) => entry.node.id === 'model:admin')).toBe(true)
+    // Compaction: the remaining card moves up once descendants are hidden.
+    expect(cardById(collapsed, 'workflow:wf').y).toBe(cardById(expanded, 'workflow:wf').y)
+    expect(containerById(collapsed, 'workflow:wf:member:1').height).toBeLessThan(
+      containerById(expanded, 'workflow:wf:member:1').height,
+    )
+
+    const nestedCollapse = layoutFlowGraph(nodes, edges, {
+      agents,
+      rootAgentId: 'agent:root',
+      collapsedIds: new Set(['subagent:superadmin0']),
+    })
+    expect(nestedCollapse.visibleNodeIds.has('subagent:superadmin0')).toBe(true)
+    expect(nestedCollapse.visibleNodeIds.has('turn:s0')).toBe(false)
+    expect(nestedCollapse.visibleNodeIds.has('model:s0')).toBe(false)
+    expect(nestedCollapse.visibleNodeIds.has('spawn:agent:admin')).toBe(false)
+    expect(edgeKinds(nestedCollapse, 'subagent:superadmin0')).toContain('member-child')
+
+    const rootCollapsed = layoutFlowGraph(nodes, edges, {
+      agents,
+      rootAgentId: 'agent:root',
+      collapsedIds: new Set(['agent:root']),
+    })
+    expect(rootCollapsed.containers.map((entry) => entry.id)).toEqual(['agent:root'])
+    expect(rootCollapsed.cards).toHaveLength(0)
+    expect(rootCollapsed.containers[0]?.collapsed).toBe(true)
+    expect(rootCollapsed.visibleNodeIds.size).toBe(0)
+    expect(rootCollapsed.listPlacements).toHaveLength(expanded.listPlacements.length)
+  })
+
+  it('keeps malformed cyclic graphs deterministic and omits self/dangling edges', () => {
+    const agents = [agent('agent:root')]
+    const nodes = [
       node('tool:a', 'tool', 'tool', 'agent:root', { startedAt: 100 }),
       node('tool:b', 'tool', 'tool', 'agent:root', { startedAt: 200 }),
     ]
-    const cyclicEdges = [edge('tool:a', 'tool:b', 'tool-subcall'), edge('tool:b', 'tool:a', 'tool-subcall')]
-    const first = layoutFlowTree(cyclicNodes, cyclicEdges, { agents, rootAgentId: 'agent:root' })
-    const second = layoutFlowTree(cyclicNodes, cyclicEdges, { agents, rootAgentId: 'agent:root' })
-    expect(first).toEqual(second)
-    expect(first.placements.map((entry) => entry.node.id)).toEqual(['tool:a', 'tool:b'])
-    expect(first.placements.filter((entry) => entry.parentId === undefined)).toHaveLength(1)
-  })
-
-  it('collapses subtrees, hides descendants and compacts the visible flow while keeping the full tree for the list', () => {
-    const agents = [agent('agent:root')]
-    const nodes = [
-      node('turn:1', 'agent', 'turn', 'agent:root', { startedAt: 100 }),
-      node('model:a1', 'model', 'model', 'agent:root', { startedAt: 200 }),
-      node('tool:t1', 'tool', 'tool', 'agent:root', { startedAt: 300 }),
-      node('tool:t2', 'tool', 'tool', 'agent:root', { startedAt: 400 }),
-      node('user:u1', 'agent', 'user', 'agent:root'),
-    ]
     const edges = [
-      edge('turn:1', 'model:a1', 'turn-model'),
-      edge('model:a1', 'tool:t1', 'model-tool'),
-      edge('tool:t1', 'tool:t2', 'tool-subcall'),
+      edge('tool:a', 'tool:b', 'tool-subcall'),
+      edge('tool:b', 'tool:a', 'tool-subcall'),
+      edge('tool:a', 'tool:a', 'tool-subcall'),
+      { id: 'dangling', from: 'tool:missing', to: 'tool:a', kind: 'tool-subcall' as const },
     ]
-    const expanded = layoutFlowTree(nodes, edges, { agents, rootAgentId: 'agent:root' })
-    expect(expanded.placements).toHaveLength(5)
-    const collapsed = layoutFlowTree(nodes, edges, {
-      agents,
-      rootAgentId: 'agent:root',
-      collapsedIds: new Set(['tool:t1']),
-    })
-    expect(collapsed.placements.map((entry) => entry.node.id)).toEqual([
-      'turn:1',
-      'model:a1',
-      'tool:t1',
-      'user:u1',
-    ])
-    expect(placementById(collapsed, 'tool:t1').collapsed).toBe(true)
-    expect(placementById(collapsed, 'tool:t1').hasChildren).toBe(true)
-    expect(collapsed.visibleNodeIds.has('tool:t2')).toBe(false)
-    expect(collapsed.visibleNodeIds.has('tool:t1')).toBe(true)
-    expect(collapsed.fullPlacements.map((entry) => entry.node.id)).toEqual(
-      expanded.placements.map((entry) => entry.node.id),
-    )
-    expect(collapsed.fullPlacements.find((entry) => entry.node.id === 'tool:t2')?.depth).toBe(3)
-    expect(collapsed.placements.map((entry) => entry.depth)).toEqual([0, 1, 2, 0])
+    const first = layoutFlowGraph(nodes, edges, { agents, rootAgentId: 'agent:root' })
+    const second = layoutFlowGraph(nodes, edges, { agents, rootAgentId: 'agent:root' })
+    expect(first).toEqual(second)
+    expect(first.cards.map((entry) => entry.node.id)).toEqual(['tool:a', 'tool:b'])
+    expect(first.edges).toHaveLength(2)
+    expect(first.edges.map((entry) => entry.path).every((path) => /^M /u.test(path))).toBe(true)
+    expect(edgeKinds(first, 'tool:a')).toEqual(['tool-subcall'])
+    expect(edgeKinds(first, 'tool:b')).toEqual(['tool-subcall'])
   })
 
-  it('creates stable synthetic spawn nodes for discovered child agents without a projection node', () => {
+  it('creates stable synthetic spawn containers for discovered child agents without a projection node', () => {
     const agents = [
       agent('agent:root'),
       agent('agent:child-a', 'agent:root', { name: 'child-a', label: 'First task' }),
@@ -289,7 +428,7 @@ describe('nested vertical flow tree', () => {
       node('turn:root', 'agent', 'turn', 'agent:root', { startedAt: 100 }),
       node('subagent:child-a', 'subagent', 'subagent', 'agent:child-a', { label: 'child-a · First task' }),
     ]
-    const layout = layoutFlowTree(nodes, [], {
+    const layout = layoutFlowGraph(nodes, [], {
       agents,
       rootAgentId: 'agent:root',
       collapsedIds: new Set(),
@@ -297,18 +436,22 @@ describe('nested vertical flow tree', () => {
     expect(layout.syntheticNodeIds.has('spawn:agent:child-b')).toBe(true)
     expect(layout.spawnNodeIdByAgent.get('agent:child-a')).toBe('subagent:child-a')
     expect(layout.spawnNodeIdByAgent.get('agent:child-b')).toBe('spawn:agent:child-b')
-    const synthetic = placementById(layout, 'spawn:agent:child-b')
-    expect(synthetic.node.label).toBe('child-b · Second task')
-    expect(synthetic.depth).toBe(0)
+    const synthetic = containerById(layout, 'spawn:agent:child-b')
+    expect(synthetic.node?.label).toBe('child-b · Second task')
+    expect(synthetic.parentContainerId).toBe('agent:root')
+    expect(synthetic.depth).toBe(1)
+    expect(layout.cards.some((entry) => entry.node.id === 'spawn:agent:child-b')).toBe(false)
+    expect(layout.listPlacements.some((entry) => entry.synthetic)).toBe(true)
   })
 
   it('handles a full 512-node projection deterministically and keeps zoom bounded', () => {
     const nodes = Array.from({ length: 512 }, (_value, index) =>
       node(`user:u${index}`, 'agent', 'user', 'agent:root'),
     )
-    const first = layoutFlowTree(nodes, [], { agents: [agent('agent:root')], rootAgentId: 'agent:root' })
-    const second = layoutFlowTree(nodes, [], { agents: [agent('agent:root')], rootAgentId: 'agent:root' })
-    expect(first.placements).toHaveLength(512)
+    const first = layoutFlowGraph(nodes, [], { agents: [agent('agent:root')], rootAgentId: 'agent:root' })
+    const second = layoutFlowGraph(nodes, [], { agents: [agent('agent:root')], rootAgentId: 'agent:root' })
+    expect(first.cards).toHaveLength(512)
+    expect(first.listPlacements).toHaveLength(512)
     expect(first).toEqual(second)
     expect(clampFlowZoom(0)).toBe(FLOW_ZOOM_MIN_PERCENT)
     expect(clampFlowZoom(FLOW_ZOOM_DEFAULT_PERCENT)).toBe(100)

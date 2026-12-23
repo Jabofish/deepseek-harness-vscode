@@ -1,19 +1,19 @@
 import type { AgentFlowAgent, AgentFlowEdge, AgentFlowNode } from '@dsh-vscode/timeline'
 
 /**
- * Deterministic nested vertical flow tree for the Flow view.
+ * Deterministic causal node-link graph layout for the Flow view.
  *
- * The diagram is a single top-to-bottom flow. A node's children are indented
- * directly beneath it: a model request owns its tool calls, a tool owns its
- * PTC sub-calls, a sub-agent spawn owns the child agent's own roots, and
- * workflow/team nodes own their members, tasks and messages. The primary
- * parent is chosen deterministically from structured projection edges; every
- * remaining relation stays in the details/list text.
+ * Nodes are invocations and edges are causal dependencies from the structured
+ * agent-flow projection. Model/tool/turn/user/workflow/team nodes are cards;
+ * agent invocations (root, subagents, workflow members and team members) are
+ * containing rectangles whose inner sub-graphs are laid out recursively.
  *
- * Hidden generic agent-marker nodes are not rendered. A discovered child agent
- * without a visible spawn/member node gets one stable synthetic spawn node so
- * its loaded timeline has a place to nest and loading/error states stay inline.
- * Collapsing a node hides its descendants and compacts the flattened flow.
+ * Placement uses fixed layout units (0.1rem) computed in this module — no DOM
+ * measurement and no graph library. Within each container, causal children sit
+ * on lower rows than their parents and independent branches share a row as
+ * siblings. Edges are routed as orthogonal SVG paths between the computed
+ * rectangles. Collapsing a container hides its descendants and compacts the
+ * remaining graph while the list alternative keeps the complete structure.
  */
 export const FLOW_MAX_AGENT_DEPTH = 4
 export const FLOW_MAX_CHILD_AGENTS = 23
@@ -21,57 +21,144 @@ export const FLOW_ZOOM_MIN_PERCENT = 50
 export const FLOW_ZOOM_MAX_PERCENT = 200
 export const FLOW_ZOOM_STEP_PERCENT = 10
 export const FLOW_ZOOM_DEFAULT_PERCENT = 100
-const FLOW_LAYOUT_UNIT_REM = 0.1
 
-/** Primary-parent edge priorities per target node kind. Higher wins. */
-const PRIMARY_PARENT_PRIORITY: Readonly<
-  Partial<Record<AgentFlowNode['kind'], ReadonlyMap<AgentFlowEdge['kind'], number>>>
-> = {
-  model: new Map([['turn-model', 10]]),
-  tool: new Map([
-    ['tool-subcall', 30],
-    ['model-tool', 20],
-    ['turn-tool', 10],
-  ]),
-  'workflow-member': new Map([['workflow-member', 10]]),
-  subagent: new Map([
-    ['member-child', 20],
-    ['agent-subagent', 10],
-  ]),
-  'team-member': new Map([['team-member', 10]]),
-  'team-task': new Map([
-    ['team-task', 20],
-    ['task-owner', 10],
-  ]),
-  'team-message': new Map([['team-message', 10]]),
+const FLOW_LAYOUT_UNIT_REM = 0.1
+export const FLOW_CARD_WIDTH_UNITS = 170
+export const FLOW_CARD_HEIGHT_UNITS = 104
+export const FLOW_CONTAINER_MIN_WIDTH_UNITS = 190
+export const FLOW_CONTAINER_HEADER_UNITS = 64
+export const FLOW_CONTAINER_HEADER_GAP_UNITS = 10
+export const FLOW_CONTAINER_PADDING_UNITS = 14
+export const FLOW_ROW_GAP_UNITS = 32
+export const FLOW_COLUMN_GAP_UNITS = 26
+const FLOW_ROUTE_GAP_UNITS = 14
+const FLOW_ROUTE_OFFSET_UNITS = 7
+
+const FLOW_CONTAINER_KINDS: ReadonlySet<AgentFlowNode['kind']> = new Set([
+  'subagent',
+  'workflow-member',
+  'team-member',
+])
+
+/** Incoming edge priorities for deciding which container holds a child context. */
+const CONTAINER_PARENT_PRIORITY: Readonly<Partial<Record<AgentFlowEdge['kind'], number>>> = {
+  'member-child': 60,
+  'workflow-member': 50,
+  'agent-subagent': 40,
+  'agent-workflow': 35,
+  'team-member': 30,
+  'team-task': 25,
+  'team-message': 20,
+  'message-target': 15,
+  'task-owner': 15,
+  'parent-session': 10,
+  'agent-turn': 10,
+  'agent-user': 10,
+  'agent-team': 10,
 }
 
-export interface FlowTreePlacement {
+export interface FlowListPlacement {
   readonly node: AgentFlowNode
+  /** Nesting depth in the containment list; root children start at 0. */
   readonly depth: number
+  readonly containerId: string
   readonly parentId?: string
-  readonly hasChildren: boolean
-  readonly collapsed: boolean
   readonly synthetic: boolean
 }
 
-export interface FlowTreeLayout {
-  /** Visible flattened rows for the diagram; collapsed descendants are omitted. */
-  readonly placements: readonly FlowTreePlacement[]
-  /** Complete flattened tree rows for the non-visual list alternative. */
-  readonly fullPlacements: readonly FlowTreePlacement[]
+export interface FlowCardPlacement {
+  readonly node: AgentFlowNode
+  readonly containerId: string
+  readonly parentId?: string
+  readonly depth: number
+  readonly row: number
+  readonly column: number
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+export interface FlowContainerPlacement {
+  readonly id: string
+  readonly node?: AgentFlowNode
+  readonly agentId: string
+  readonly parentContainerId?: string
+  /** Distance from the root container: root is 0. */
+  readonly depth: number
+  readonly row: number
+  readonly column: number
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly headerHeight: number
+  readonly collapsed: boolean
+  readonly hasChildren: boolean
+  readonly childNodeIds: readonly string[]
+  readonly synthetic: boolean
+}
+
+export interface FlowGraphEdge {
+  readonly edge: AgentFlowEdge
+  readonly path: string
+  readonly fromId: string
+  readonly toId: string
+}
+
+export interface FlowGraphLayout {
+  readonly rootAgentId: string
+  readonly rootContainerId: string
+  readonly widthUnits: number
+  readonly heightUnits: number
+  readonly cards: readonly FlowCardPlacement[]
+  readonly containers: readonly FlowContainerPlacement[]
+  readonly edges: readonly FlowGraphEdge[]
   readonly visibleNodeIds: ReadonlySet<string>
   readonly syntheticNodeIds: ReadonlySet<string>
-  /** Spawn/member node that receives each child agent's inline status state. */
   readonly spawnNodeIdByAgent: ReadonlyMap<string, string>
   readonly displayNodes: readonly AgentFlowNode[]
-  readonly rootAgentId: string
+  readonly listPlacements: readonly FlowListPlacement[]
 }
 
 export interface FlowLayoutOptions {
   readonly agents?: readonly AgentFlowAgent[]
   readonly rootAgentId?: string
   readonly collapsedIds?: ReadonlySet<string>
+}
+
+interface ChildItem {
+  readonly kind: 'card' | 'container'
+  readonly id: string
+  readonly node: AgentFlowNode
+}
+
+interface PlannedItem extends ChildItem {
+  readonly width: number
+  readonly height: number
+  readonly row: number
+  readonly column: number
+}
+
+interface PlannedRow {
+  readonly items: readonly PlannedItem[]
+  readonly width: number
+  readonly height: number
+}
+
+interface ContainerPlan {
+  readonly width: number
+  readonly height: number
+  readonly rows: readonly PlannedRow[]
+}
+
+interface VisualRect {
+  readonly left: number
+  readonly right: number
+  readonly top: number
+  readonly bottom: number
+  readonly cx: number
+  readonly cy: number
 }
 
 export function clampFlowZoom(percent: number): number {
@@ -98,11 +185,11 @@ export function layoutRem(units: number): string {
   return `${Number((units * FLOW_LAYOUT_UNIT_REM).toFixed(3))}rem`
 }
 
-export function layoutFlowTree(
+export function layoutFlowGraph(
   nodes: readonly AgentFlowNode[],
   edges: readonly AgentFlowEdge[],
   options: FlowLayoutOptions = {},
-): FlowTreeLayout {
+): FlowGraphLayout {
   const collapsedIds = options.collapsedIds ?? new Set<string>()
   const agentMap = new Map<string, AgentFlowAgent>()
   for (const agent of options.agents ?? []) {
@@ -118,6 +205,7 @@ export function layoutFlowTree(
       : ([...agentMap.values()].find((agent) => agent.depth === 0)?.id ??
         agentMap.keys().next().value ??
         'agent:unscoped')
+  const rootContainerId = rootAgentId
 
   const baseVisible = nodes.filter((node) => node.kind !== 'agent')
   const baseVisibleIds = new Set(baseVisible.map((node) => node.id))
@@ -152,101 +240,116 @@ export function layoutFlowTree(
     if (spawn !== undefined) spawnNodeIdByAgent.set(agent.id, spawn.id)
   }
   const displayNodes = [...baseVisible, ...syntheticNodes]
-  const displayById = new Map(displayNodes.map((node) => [node.id, node]))
+  const displayIndex = new Map(displayNodes.map((node, index) => [node.id, index]))
+  const allNodeById = new Map(nodes.map((node) => [node.id, node]))
 
-  const parentPriority = new Map<string, number>()
-  const parentEdgeIndex = new Map<string, number>()
-  const parentByNode = new Map<string, string>()
+  const containerNodes = displayNodes.filter((node) => FLOW_CONTAINER_KINDS.has(node.kind))
+  const containerNodeById = new Map(containerNodes.map((node) => [node.id, node]))
+  const containerNodeIds = new Set(containerNodeById.keys())
+  const cardNodes = displayNodes.filter((node) => !containerNodeIds.has(node.id))
+
+  const homeContainerByAgent = new Map<string, string>()
+  for (const agent of agentMap.values()) {
+    if (agent.id === rootAgentId) {
+      homeContainerByAgent.set(agent.id, rootContainerId)
+      continue
+    }
+    const spawnId = spawnNodeIdByAgent.get(agent.id)
+    homeContainerByAgent.set(
+      agent.id,
+      spawnId !== undefined && containerNodeIds.has(spawnId) ? spawnId : rootContainerId,
+    )
+  }
+  const homeContainerForAgent = (agentId: string): string => {
+    if (agentId === rootAgentId) return rootContainerId
+    const home = homeContainerByAgent.get(agentId)
+    if (home !== undefined) return home
+    return containerNodeIds.has(agentId) ? agentId : rootContainerId
+  }
+
+  const cardContainerId = new Map<string, string>()
+  for (const card of cardNodes) cardContainerId.set(card.id, homeContainerForAgent(card.agentId))
+
+  // Resolve a node id to the container it lives in (or is itself).
+  const parentCandidateForSource = (nodeId: string): string | undefined => {
+    if (nodeId === rootContainerId) return rootContainerId
+    if (containerNodeIds.has(nodeId)) return nodeId
+    const cardContainer = cardContainerId.get(nodeId)
+    if (cardContainer !== undefined) return cardContainer
+    const node = allNodeById.get(nodeId)
+    if (node !== undefined && node.kind === 'agent') return homeContainerForAgent(nodeId)
+    if (homeContainerByAgent.has(nodeId)) return homeContainerByAgent.get(nodeId)
+    return undefined
+  }
+
+  const incomingEdgeIndexes = new Map<string, number[]>()
   for (let edgeIndex = 0; edgeIndex < edges.length; edgeIndex += 1) {
     const edge = edges[edgeIndex]
     if (edge === undefined || edge.from === edge.to) continue
-    const target = displayById.get(edge.to)
-    if (target === undefined) continue
-    const priority = PRIMARY_PARENT_PRIORITY[target.kind]?.get(edge.kind)
-    if (priority === undefined) continue
-    const parent = displayById.get(edge.from)
-    if (parent === undefined) continue
-    const currentPriority = parentPriority.get(target.id)
-    const currentEdge = parentEdgeIndex.get(target.id)
+    const list = incomingEdgeIndexes.get(edge.to) ?? []
+    list.push(edgeIndex)
+    incomingEdgeIndexes.set(edge.to, list)
+  }
+
+  const proposedParent = new Map<string, string>()
+  for (const containerNode of containerNodes) {
+    let parent: string | undefined
+    let bestPriority = Number.NEGATIVE_INFINITY
+    let bestEdgeIndex = Number.POSITIVE_INFINITY
+    for (const edgeIndex of incomingEdgeIndexes.get(containerNode.id) ?? []) {
+      const edge = edges[edgeIndex]
+      if (edge === undefined) continue
+      const sourceContainer = parentCandidateForSource(edge.from)
+      if (sourceContainer === undefined || sourceContainer === containerNode.id) continue
+      const priority = CONTAINER_PARENT_PRIORITY[edge.kind] ?? 0
+      if (priority > bestPriority || (priority === bestPriority && edgeIndex < bestEdgeIndex)) {
+        parent = sourceContainer
+        bestPriority = priority
+        bestEdgeIndex = edgeIndex
+      }
+    }
+    const agent = agentMap.get(containerNode.agentId)
     if (
-      currentPriority === undefined ||
-      priority > currentPriority ||
-      (priority === currentPriority && edgeIndex < (currentEdge ?? Number.POSITIVE_INFINITY))
+      parent === undefined &&
+      agent !== undefined &&
+      agent.id !== rootAgentId &&
+      agent.parentId !== undefined &&
+      agent.parentId !== agent.id
     ) {
-      parentByNode.set(target.id, parent.id)
-      parentPriority.set(target.id, priority)
-      parentEdgeIndex.set(target.id, edgeIndex)
+      const candidate = homeContainerForAgent(agent.parentId)
+      if (candidate !== containerNode.id) parent = candidate
     }
+    proposedParent.set(containerNode.id, parent ?? rootContainerId)
   }
 
-  // A synthetic spawn for a discovered child agent attaches beneath its
-  // parent agent's spawn/member node; otherwise it stays top-level.
-  for (const synthetic of syntheticNodes) {
-    const agent = agentMap.get(synthetic.agentId)
-    const parentId = agent?.parentId
-    if (
-      parentId === undefined ||
-      parentId === synthetic.agentId ||
-      parentId === rootAgentId ||
-      parentByNode.has(synthetic.id)
-    )
-      continue
-    const parentSpawn = spawnNodeIdByAgent.get(parentId)
-    if (parentSpawn !== undefined && parentSpawn !== synthetic.id) parentByNode.set(synthetic.id, parentSpawn)
-  }
-
-  // Timeline roots from a loaded child projection have only hidden agent
-  // marker parents in their own projection; nest them under the child's
-  // spawn/member node. Generic spawn/member nodes themselves stay where their
-  // structured parent puts them (or at top level).
-  for (const node of displayNodes) {
-    if (parentByNode.has(node.id) || node.agentId === rootAgentId) continue
-    if (node.kind === 'subagent' || node.kind === 'workflow-member') {
-      const parentAgentId = agentMap.get(node.agentId)?.parentId
-      if (parentAgentId !== undefined && parentAgentId !== rootAgentId && parentAgentId !== node.agentId) {
-        const parentSpawn = spawnNodeIdByAgent.get(parentAgentId)
-        if (parentSpawn !== undefined && parentSpawn !== node.id) parentByNode.set(node.id, parentSpawn)
-      }
-      continue
-    }
-    const spawnId = spawnNodeIdByAgent.get(node.agentId)
-    if (spawnId !== undefined && spawnId !== node.id) parentByNode.set(node.id, spawnId)
-  }
-
-  // Drop self-parent and cyclic primary edges deterministically. Doing this in
-  // display order leaves a valid forest with stable top-level roots.
-  for (const node of displayNodes) {
-    const parentId = parentByNode.get(node.id)
-    if (parentId === undefined) continue
-    if (parentId === node.id || !displayById.has(parentId)) {
-      parentByNode.delete(node.id)
-      continue
-    }
-    let cursor: string | undefined = parentId
-    const visited = new Set<string>()
-    while (cursor !== undefined) {
-      if (cursor === node.id || visited.has(cursor)) {
-        parentByNode.delete(node.id)
-        break
-      }
+  // Drop cyclic containment deterministically so every container has a valid
+  // path back to the root context.
+  const isValidParent = (containerId: string): boolean => {
+    const visited = new Set<string>([containerId])
+    let cursor = proposedParent.get(containerId) ?? rootContainerId
+    while (cursor !== rootContainerId) {
+      if (visited.has(cursor) || !containerNodeIds.has(cursor)) return false
       visited.add(cursor)
-      cursor = parentByNode.get(cursor)
+      cursor = proposedParent.get(cursor) ?? rootContainerId
     }
+    return true
+  }
+  for (let pass = 0; pass < containerNodes.length; pass += 1) {
+    let changed = false
+    for (const containerNode of containerNodes) {
+      if (proposedParent.get(containerNode.id) === rootContainerId) continue
+      if (isValidParent(containerNode.id)) continue
+      proposedParent.set(containerNode.id, rootContainerId)
+      changed = true
+    }
+    if (!changed) break
+  }
+  for (const containerNode of containerNodes) {
+    const parent = proposedParent.get(containerNode.id) ?? rootContainerId
+    if (!containerNodeIds.has(parent) && parent !== rootContainerId)
+      proposedParent.set(containerNode.id, rootContainerId)
   }
 
-  const indexById = new Map(displayNodes.map((node, index) => [node.id, index]))
-  const childrenByParent = new Map<string, AgentFlowNode[]>()
-  const roots: AgentFlowNode[] = []
-  for (const node of displayNodes) {
-    const parentId = parentByNode.get(node.id)
-    if (parentId === undefined) {
-      roots.push(node)
-      continue
-    }
-    const children = childrenByParent.get(parentId) ?? []
-    children.push(node)
-    childrenByParent.set(parentId, children)
-  }
   const compareNodes = (left: AgentFlowNode, right: AgentFlowNode): number => {
     const leftTime = flowNodeTime(left)
     const rightTime = flowNodeTime(right)
@@ -254,56 +357,392 @@ export function layoutFlowTree(
     if (leftTime === undefined && rightTime !== undefined) return 1
     if (leftTime !== undefined && rightTime !== undefined && leftTime !== rightTime)
       return leftTime - rightTime
-    return (indexById.get(left.id) ?? 0) - (indexById.get(right.id) ?? 0)
+    return (displayIndex.get(left.id) ?? 0) - (displayIndex.get(right.id) ?? 0)
   }
-  roots.sort(compareNodes)
-  for (const children of childrenByParent.values()) children.sort(compareNodes)
 
-  const fullPlacements: FlowTreePlacement[] = []
-  const visitFull = (node: AgentFlowNode, depth: number, parentId: string | undefined): void => {
-    const children = childrenByParent.get(node.id) ?? []
-    fullPlacements.push({
-      node,
+  const childrenByContainer = new Map<string, ChildItem[]>()
+  const addChild = (containerId: string, item: ChildItem): void => {
+    const children = childrenByContainer.get(containerId) ?? []
+    children.push(item)
+    childrenByContainer.set(containerId, children)
+  }
+  for (const card of cardNodes) {
+    const containerId = cardContainerId.get(card.id) ?? rootContainerId
+    addChild(containerId, { kind: 'card', id: card.id, node: card })
+  }
+  for (const containerNode of containerNodes) {
+    const parent = proposedParent.get(containerNode.id) ?? rootContainerId
+    addChild(parent, { kind: 'container', id: containerNode.id, node: containerNode })
+  }
+  const sortedChildren = new Map<string, readonly ChildItem[]>()
+  const fullChildren = (containerId: string): readonly ChildItem[] => {
+    const cached = sortedChildren.get(containerId)
+    if (cached !== undefined) return cached
+    const sorted = [...(childrenByContainer.get(containerId) ?? [])].sort((left, right) =>
+      compareNodes(left.node, right.node),
+    )
+    sortedChildren.set(containerId, sorted)
+    return sorted
+  }
+
+  const containerDepth = new Map<string, number>()
+  containerDepth.set(rootContainerId, 0)
+  const depthOfContainer = (containerId: string): number => {
+    const cached = containerDepth.get(containerId)
+    if (cached !== undefined) return cached
+    const parent = proposedParent.get(containerId)
+    const depth = parent === undefined ? 0 : depthOfContainer(parent) + 1
+    containerDepth.set(containerId, depth)
+    return depth
+  }
+  for (const containerNode of containerNodes) depthOfContainer(containerNode.id)
+
+  const listPlacements: FlowListPlacement[] = []
+  const visitList = (containerId: string, depth: number): void => {
+    for (const item of fullChildren(containerId)) {
+      listPlacements.push({
+        node: item.node,
+        depth,
+        containerId,
+        ...(containerId === rootContainerId ? {} : { parentId: containerId }),
+        synthetic: syntheticNodeIds.has(item.node.id),
+      })
+      if (item.kind === 'container') visitList(item.id, depth + 1)
+    }
+  }
+  visitList(rootContainerId, 0)
+
+  const hiddenCards = new Set<string>()
+  const hiddenContainers = new Set<string>()
+  const hideDescendants = (containerId: string): void => {
+    for (const item of fullChildren(containerId)) {
+      if (item.kind === 'card') {
+        hiddenCards.add(item.id)
+      } else {
+        hiddenContainers.add(item.id)
+        hideDescendants(item.id)
+      }
+    }
+  }
+  for (const containerId of collapsedIds) {
+    if (containerId !== rootContainerId && !containerNodeIds.has(containerId)) continue
+    hideDescendants(containerId)
+  }
+
+  const visibleCardIds = new Set(cardNodes.map((node) => node.id).filter((id) => !hiddenCards.has(id)))
+  const visibleContainerIds = new Set<string>([rootContainerId])
+  for (const containerNode of containerNodes) {
+    if (!hiddenContainers.has(containerNode.id)) visibleContainerIds.add(containerNode.id)
+  }
+  const visibleChildren = (containerId: string): readonly ChildItem[] =>
+    fullChildren(containerId).filter((item) =>
+      item.kind === 'card' ? visibleCardIds.has(item.id) : visibleContainerIds.has(item.id),
+    )
+
+  const visualIdOfNode = (nodeId: string): string | undefined => {
+    if (visibleCardIds.has(nodeId)) return nodeId
+    if (visibleContainerIds.has(nodeId)) return nodeId
+    const node = allNodeById.get(nodeId)
+    if (node !== undefined && node.kind === 'agent') {
+      const home = homeContainerForAgent(nodeId)
+      return visibleContainerIds.has(home) ? home : undefined
+    }
+    if (homeContainerByAgent.has(nodeId)) {
+      const home = homeContainerByAgent.get(nodeId)
+      if (home !== undefined && visibleContainerIds.has(home)) return home
+    }
+    return undefined
+  }
+
+  const planCache = new Map<string, ContainerPlan>()
+  const planFor = (containerId: string): ContainerPlan => {
+    const cached = planCache.get(containerId)
+    if (cached !== undefined) return cached
+    const items = visibleChildren(containerId)
+    const itemById = new Map(items.map((item) => [item.id, item]))
+    const orderedIds = items.map((item) => item.id)
+    const itemIds = new Set(orderedIds)
+    const priority = new Map(orderedIds.map((id, index) => [id, index]))
+
+    const adjacency = new Map<string, Set<string>>()
+    const indegree = new Map<string, number>()
+    for (const id of orderedIds) indegree.set(id, 0)
+    const seenPairs = new Set<string>()
+    for (const edge of edges) {
+      if (edge.from === edge.to) continue
+      const fromId = visualIdOfNode(edge.from)
+      const toId = visualIdOfNode(edge.to)
+      if (fromId === undefined || toId === undefined || fromId === toId) continue
+      if (!itemIds.has(toId) || !itemIds.has(fromId)) continue
+      if (fromId === containerId) continue
+      const key = `${fromId}\u0000${toId}`
+      if (seenPairs.has(key)) continue
+      seenPairs.add(key)
+      const targets = adjacency.get(fromId) ?? new Set<string>()
+      targets.add(toId)
+      adjacency.set(fromId, targets)
+      indegree.set(toId, (indegree.get(toId) ?? 0) + 1)
+    }
+
+    const levels = new Map<string, number>()
+    for (const id of orderedIds) levels.set(id, 0)
+    const ready = orderedIds.filter((id) => (indegree.get(id) ?? 0) === 0)
+    const sortReady = (): void => {
+      ready.sort((left, right) => (priority.get(left) ?? 0) - (priority.get(right) ?? 0))
+    }
+    sortReady()
+    const processed = new Set<string>()
+    while (ready.length > 0) {
+      const id = ready.shift()
+      if (id === undefined) break
+      processed.add(id)
+      const baseLevel = levels.get(id) ?? 0
+      for (const next of adjacency.get(id) ?? []) {
+        levels.set(next, Math.max(levels.get(next) ?? 0, baseLevel + 1))
+        const remaining = (indegree.get(next) ?? 0) - 1
+        indegree.set(next, remaining)
+        if (remaining === 0) ready.push(next)
+      }
+      sortReady()
+    }
+    if (processed.size < orderedIds.length) {
+      let fallbackLevel =
+        processed.size === 0 ? 0 : Math.max(0, ...[...processed].map((id) => (levels.get(id) ?? 0) + 1))
+      for (const id of orderedIds) {
+        if (processed.has(id)) continue
+        const level = Math.max(levels.get(id) ?? 0, fallbackLevel)
+        levels.set(id, level)
+        fallbackLevel = level + 1
+      }
+    }
+
+    const entriesByLevel = new Map<number, { item: ChildItem; width: number; height: number }[]>()
+    for (const id of orderedIds) {
+      const item = itemById.get(id)
+      if (item === undefined) continue
+      const size =
+        item.kind === 'card'
+          ? { width: FLOW_CARD_WIDTH_UNITS, height: FLOW_CARD_HEIGHT_UNITS }
+          : (() => {
+              const childPlan = planFor(item.id)
+              return { width: childPlan.width, height: childPlan.height }
+            })()
+      const level = levels.get(id) ?? 0
+      const entries = entriesByLevel.get(level) ?? []
+      entries.push({ item, ...size })
+      entriesByLevel.set(level, entries)
+    }
+    const rows: PlannedRow[] = []
+    for (const level of [...entriesByLevel.keys()].sort((left, right) => left - right)) {
+      const entries = entriesByLevel.get(level) ?? []
+      let width = 0
+      let height = 0
+      const planned: PlannedItem[] = []
+      entries.forEach((entry, column) => {
+        planned.push({
+          kind: entry.item.kind,
+          id: entry.item.id,
+          node: entry.item.node,
+          width: entry.width,
+          height: entry.height,
+          row: level,
+          column,
+        })
+        width += entry.width + (column > 0 ? FLOW_COLUMN_GAP_UNITS : 0)
+        height = Math.max(height, entry.height)
+      })
+      rows.push({ items: planned, width, height })
+    }
+    const bodyWidth = rows.reduce((max, row) => Math.max(max, row.width), 0)
+    const bodyHeight = rows.reduce(
+      (total, row, index) => total + row.height + (index > 0 ? FLOW_ROW_GAP_UNITS : 0),
+      0,
+    )
+    const topOffset = FLOW_CONTAINER_HEADER_UNITS + FLOW_CONTAINER_HEADER_GAP_UNITS
+    const plan: ContainerPlan = {
+      width: Math.max(FLOW_CONTAINER_MIN_WIDTH_UNITS, FLOW_CONTAINER_PADDING_UNITS * 2 + bodyWidth),
+      height: topOffset + bodyHeight + FLOW_CONTAINER_PADDING_UNITS,
+      rows,
+    }
+    planCache.set(containerId, plan)
+    return plan
+  }
+
+  const cards: FlowCardPlacement[] = []
+  const containers: FlowContainerPlacement[] = []
+  const place = (
+    containerId: string,
+    x: number,
+    y: number,
+    depth: number,
+    row: number,
+    column: number,
+    parentContainerId: string | undefined,
+  ): void => {
+    const plan = planFor(containerId)
+    const containerNode = containerNodeById.get(containerId)
+    containers.push({
+      id: containerId,
+      ...(containerNode === undefined ? {} : { node: containerNode }),
+      agentId: containerNode?.agentId ?? rootAgentId,
+      ...(parentContainerId === undefined ? {} : { parentContainerId }),
       depth,
-      ...(parentId === undefined ? {} : { parentId }),
-      hasChildren: children.length > 0,
-      collapsed: false,
-      synthetic: syntheticNodeIds.has(node.id),
+      row,
+      column,
+      x,
+      y,
+      width: plan.width,
+      height: plan.height,
+      headerHeight: FLOW_CONTAINER_HEADER_UNITS,
+      collapsed: collapsedIds.has(containerId),
+      hasChildren: (childrenByContainer.get(containerId)?.length ?? 0) > 0,
+      childNodeIds: plan.rows.flatMap((rowPlan) => rowPlan.items.map((item) => item.id)),
+      synthetic: containerNode === undefined ? false : syntheticNodeIds.has(containerNode.id),
     })
-    for (const child of children) visitFull(child, depth + 1, node.id)
+    let rowY = y + FLOW_CONTAINER_HEADER_UNITS + FLOW_CONTAINER_HEADER_GAP_UNITS
+    for (const rowPlan of plan.rows) {
+      let columnX = x + FLOW_CONTAINER_PADDING_UNITS
+      for (const item of rowPlan.items) {
+        if (item.kind === 'card') {
+          cards.push({
+            node: item.node,
+            containerId,
+            ...(containerId === rootContainerId ? {} : { parentId: containerId }),
+            depth: depth + 1,
+            row: item.row,
+            column: item.column,
+            x: columnX,
+            y: rowY,
+            width: item.width,
+            height: item.height,
+          })
+        } else {
+          place(item.id, columnX, rowY, depth + 1, item.row, item.column, containerId)
+        }
+        columnX += item.width + FLOW_COLUMN_GAP_UNITS
+      }
+      rowY += rowPlan.height + FLOW_ROW_GAP_UNITS
+    }
   }
-  for (const root of roots) visitFull(root, 0, undefined)
+  place(rootContainerId, 0, 0, 0, 0, 0, undefined)
 
-  const placements: FlowTreePlacement[] = []
+  const cardsById = new Map(cards.map((card) => [card.node.id, card]))
+  const containersById = new Map(containers.map((container) => [container.id, container]))
+  const cardRect = (card: FlowCardPlacement): VisualRect => ({
+    left: card.x,
+    right: card.x + card.width,
+    top: card.y,
+    bottom: card.y + card.height,
+    cx: card.x + card.width / 2,
+    cy: card.y + card.height / 2,
+  })
+  const containerHeaderRect = (container: FlowContainerPlacement): VisualRect => ({
+    left: container.x,
+    right: container.x + container.width,
+    top: container.y,
+    bottom: container.y + container.headerHeight,
+    cx: container.x + container.width / 2,
+    cy: container.y + container.headerHeight / 2,
+  })
+  const visualRect = (visualId: string): VisualRect | undefined => {
+    const card = cardsById.get(visualId)
+    if (card !== undefined) return cardRect(card)
+    const container = containersById.get(visualId)
+    if (container !== undefined) return containerHeaderRect(container)
+    return undefined
+  }
+
+  const visibleEdges: { edge: AgentFlowEdge; fromId: string; toId: string }[] = []
+  for (const edge of edges) {
+    if (edge.from === edge.to) continue
+    const fromId = visualIdOfNode(edge.from)
+    const toId = visualIdOfNode(edge.to)
+    if (fromId === undefined || toId === undefined || fromId === toId) continue
+    if (visualRect(fromId) === undefined || visualRect(toId) === undefined) continue
+    visibleEdges.push({ edge, fromId, toId })
+  }
+  const edgeOrdinals = new Map<string, number>()
+  const graphEdges: FlowGraphEdge[] = []
+  for (const entry of visibleEdges) {
+    const key = `${entry.fromId}\u0000${entry.toId}`
+    const ordinal = edgeOrdinals.get(key) ?? 0
+    edgeOrdinals.set(key, ordinal + 1)
+    const fromRect = visualRect(entry.fromId)
+    const toRect = visualRect(entry.toId)
+    if (fromRect === undefined || toRect === undefined) continue
+    const path = orthogonalEdgePath(fromRect, toRect, ordinal)
+    if (path === undefined) continue
+    graphEdges.push({
+      edge: entry.edge,
+      path,
+      fromId: entry.fromId,
+      toId: entry.toId,
+    })
+  }
+
+  cards.sort(
+    (left, right) => left.y - right.y || left.x - right.x || left.node.id.localeCompare(right.node.id),
+  )
+  containers.sort(
+    (left, right) =>
+      left.depth - right.depth || left.y - right.y || left.x - right.x || left.id.localeCompare(right.id),
+  )
+  const rootContainer = containersById.get(rootContainerId)
+  const widthUnits = rootContainer?.width ?? FLOW_CONTAINER_MIN_WIDTH_UNITS
+  const heightUnits = rootContainer?.height ?? FLOW_CONTAINER_HEADER_UNITS
   const visibleNodeIds = new Set<string>()
-  const visitVisible = (node: AgentFlowNode, depth: number, parentId: string | undefined): void => {
-    const children = childrenByParent.get(node.id) ?? []
-    const hasChildren = children.length > 0
-    const collapsed = hasChildren && collapsedIds.has(node.id)
-    placements.push({
-      node,
-      depth,
-      ...(parentId === undefined ? {} : { parentId }),
-      hasChildren,
-      collapsed,
-      synthetic: syntheticNodeIds.has(node.id),
-    })
-    visibleNodeIds.add(node.id)
-    if (collapsed) return
-    for (const child of children) visitVisible(child, depth + 1, node.id)
+  for (const card of cards) visibleNodeIds.add(card.node.id)
+  for (const container of containers) {
+    if (container.node !== undefined) visibleNodeIds.add(container.node.id)
   }
-  for (const root of roots) visitVisible(root, 0, undefined)
 
   return {
-    placements,
-    fullPlacements,
+    rootAgentId,
+    rootContainerId,
+    widthUnits,
+    heightUnits,
+    cards,
+    containers,
+    edges: graphEdges,
     visibleNodeIds,
     syntheticNodeIds,
     spawnNodeIdByAgent,
     displayNodes,
-    rootAgentId,
+    listPlacements,
   }
 }
 
 /** Backwards-compatible alias for callers using the layout module directly. */
-export const layoutFlowDiagram = layoutFlowTree
+export const layoutFlowDiagram = layoutFlowGraph
+
+function coordinate(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(2)
+}
+
+function orthogonalEdgePath(source: VisualRect, target: VisualRect, ordinal: number): string | undefined {
+  const offset = ordinal * FLOW_ROUTE_OFFSET_UNITS
+  if (target.top >= source.bottom) {
+    const x1 = source.cx
+    const y1 = source.bottom
+    const x2 = target.cx
+    const y2 = target.top
+    if (Math.abs(x2 - x1) < 0.5) return `M ${coordinate(x1)} ${coordinate(y1)} V ${coordinate(y2)}`
+    const gap = Math.max(FLOW_ROUTE_GAP_UNITS, Math.min(60, (y2 - y1) / 2))
+    const turnY = Math.min(y1 + gap + offset, y2 - 1)
+    return `M ${coordinate(x1)} ${coordinate(y1)} V ${coordinate(turnY)} H ${coordinate(x2)} V ${coordinate(y2)}`
+  }
+  if (target.cx >= source.cx) {
+    const x1 = source.right
+    const y1 = source.cy
+    const x2 = target.left
+    const y2 = target.cy
+    const midX = (x1 + x2) / 2 + offset
+    return `M ${coordinate(x1)} ${coordinate(y1)} H ${coordinate(midX)} V ${coordinate(y2)} H ${coordinate(x2)}`
+  }
+  const x1 = source.left
+  const y1 = source.cy
+  const x2 = target.right
+  const y2 = target.cy
+  const midX = (x1 + x2) / 2 - offset
+  return `M ${coordinate(x1)} ${coordinate(y1)} H ${coordinate(midX)} V ${coordinate(y2)} H ${coordinate(x2)}`
+}
