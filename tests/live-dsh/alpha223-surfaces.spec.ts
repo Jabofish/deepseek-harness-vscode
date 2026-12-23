@@ -61,6 +61,7 @@ const protocols: Readonly<Record<string, string>> = {
   '0.3.0-rc.3': 'rc303',
   '0.3.0-rc.4': 'rc304',
   '0.3.0-rc.5': 'rc305',
+  '0.4.0-alpha.1': 'alpha401',
 }
 
 const enabled = process.env.DSH_LIVE_SMOKE === '1' && protocols[version] !== undefined
@@ -102,7 +103,7 @@ describe.skipIf(!enabled)('native Host Schedule lifecycle', () => {
           requestTimeoutMs: 10_000,
           retryPolicy: { maximumAttempts: 1, baseDelayMs: 0, maximumDelayMs: 0 },
         })
-        await backend.workspaces.create({
+        const workspace = await backend.workspaces.create({
           name: 'Schedule delivery fixture',
           path: runtime.snapshot.workspace,
         })
@@ -114,6 +115,7 @@ describe.skipIf(!enabled)('native Host Schedule lifecycle', () => {
           prompt: 'Review the disposable fixture',
           timing: { kind: 'after' as const, seconds: 3600 },
           workingDirectory: runtime.snapshot.workspace,
+          workspaceId: workspace.id,
           targetMode: 'new_once' as const,
         }
         await expect(
@@ -214,18 +216,25 @@ describe.skipIf(!enabled)('native Host Schedule lifecycle', () => {
         const schedules = backend.schedules
         if (schedules?.create === undefined || schedules.run === undefined)
           throw new Error('Native Schedule management is missing')
+        const workspace = await backend.workspaces.create({
+          name: 'Schedule scope',
+          path: runtime.snapshot.workspace,
+        })
         const created = await schedules.create({
           title: 'Fixture review',
           prompt: 'Review the disposable fixture project',
           timing: { kind: 'after', seconds: 3600 },
           targetMode: 'new_once',
           workingDirectory: runtime.snapshot.workspace,
+          workspaceId: workspace.id,
         })
         expect(created).toMatchObject({
           kind: 'after',
           status: 'active',
           target: { kind: 'new_once' },
-          targetWorkingDirectory: runtime.snapshot.workspace,
+          ...(version === '0.4.0-alpha.1'
+            ? { workspaceId: workspace.id }
+            : { targetWorkingDirectory: runtime.snapshot.workspace }),
         })
         const result = await schedules.update({
           id: created.id,
@@ -261,6 +270,7 @@ describe.skipIf(!enabled)('native Host Schedule lifecycle', () => {
           timing: { kind: 'rrule', rrule: 'DTSTART:20991104T090000Z\nRRULE:FREQ=DAILY' },
           targetMode: 'new',
           workingDirectory: runtime.snapshot.workspace,
+          workspaceId: workspace.id,
         })
         expect(recurring).toMatchObject({ kind: 'rrule', target: { kind: 'new' }, status: 'active' })
         expect(await schedules.run('missing-fixture-task')).toEqual({

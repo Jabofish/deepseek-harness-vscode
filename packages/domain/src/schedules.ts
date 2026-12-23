@@ -85,6 +85,8 @@ export interface ScheduleCreateRequest {
   readonly timing: ScheduleCreateTiming
   /** Host-authorised DSH workspace directory; never supplied by the Webview. */
   readonly workingDirectory: string
+  /** Identity resolved by the Host in the same authorised workspace snapshot. */
+  readonly workspaceId?: string
   readonly targetMode: 'new_once' | 'new'
 }
 export type ScheduleRunResult =

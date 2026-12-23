@@ -11,6 +11,7 @@ const protocols: Readonly<Record<string, string>> = {
   '0.3.0-rc.3': 'rc303',
   '0.3.0-rc.4': 'rc304',
   '0.3.0-rc.5': 'rc305',
+  '0.4.0-alpha.1': 'alpha401',
 }
 const enabled = process.env.DSH_LIVE_SMOKE === '1' && protocols[version] !== undefined
 

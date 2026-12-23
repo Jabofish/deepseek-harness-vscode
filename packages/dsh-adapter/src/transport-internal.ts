@@ -231,6 +231,7 @@ export const ALPHA_IDEMPOTENT_METHODS = new Set([
   'session/modelCatalog',
   'models/catalog',
   'session/page',
+  'session/events',
   'session/follow',
   'workspace/follow',
   'directoryPicker/list',

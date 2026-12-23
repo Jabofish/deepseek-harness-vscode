@@ -6,6 +6,9 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 ## Unreleased
 
+- Support session history and project schedules on DSH `0.4.0-alpha.1`. Reflect external changes to multi-directory workspaces and show workspace names in the schedule list and details. Guided installation still defaults to `0.3.0-rc.5`.
+- 适配 DSH `0.4.0-alpha.1` 的会话历史和项目定时任务。同步外部对多目录工作区的变更，在定时任务列表和详情中显示工作区名称。引导安装仍默认使用 `0.3.0-rc.5`。
+
 ## 0.5.2
 
 ### Changes

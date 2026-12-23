@@ -186,6 +186,8 @@ export function createAlphaLegacyRpc(dependencies: AlphaLegacyRpcDependencies): 
     return { ...response, rpcId: requestId }
   }
 
+  const historyRemote = options.sessionHistoryRemote ?? 'session/page'
+
   async function history(value: Record<string, unknown>, signal?: AbortSignal): Promise<LegacyResponse> {
     const sessionId = stringValue(value.sessionId, 'session.history sessionId')
     const address = sessionAddress(sessionId)
@@ -195,7 +197,7 @@ export function createAlphaLegacyRpc(dependencies: AlphaLegacyRpcDependencies): 
       // use the observed log end when no fixed cut is supplied.
       const page = recordOrUndefined(
         await unary(
-          'session/page',
+          historyRemote,
           {
             request: {
               address,
@@ -208,13 +210,13 @@ export function createAlphaLegacyRpc(dependencies: AlphaLegacyRpcDependencies): 
       )
       const cursor = page?.cursor
       if (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < -1)
-        throw malformedResponse('session/page cursor')
+        throw malformedResponse(historyRemote + ' cursor')
       return historyResponse(page, sessionId)
     }
     const snapshot = await followSnapshot({ address, ...historyWindow }, signal)
     if (value.beforeSeq !== undefined) {
       const page = await unary(
-        'session/page',
+        historyRemote,
         {
           request: {
             address,
@@ -245,7 +247,7 @@ export function createAlphaLegacyRpc(dependencies: AlphaLegacyRpcDependencies): 
     const snapshot = await followSnapshot({ address, ...historyWindow }, signal)
     if (value.beforeSeq === undefined) return snapshotHistoryResponse(snapshot, sessionId, signal)
     const page = await unary(
-      'session/page',
+      historyRemote,
       {
         request: {
           address,

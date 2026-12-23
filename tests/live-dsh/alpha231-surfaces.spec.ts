@@ -23,6 +23,7 @@ const enabled =
     '0.3.0-rc.3',
     '0.3.0-rc.4',
     '0.3.0-rc.5',
+    '0.4.0-alpha.1',
   ].includes(version)
 
 /** Use the pinned Host directory service to write the new event without running a model. */
