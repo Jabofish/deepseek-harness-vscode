@@ -536,5 +536,12 @@ export function canConnect(port: number): Promise<boolean> {
  * repository's older hoisted `@deepseek-ai/*` copies.
  */
 export function runtimePackageRoot(executable: string): string {
-  return path.dirname(path.dirname(realpathSync(executable)))
+  const entry = resolveLiveRuntime(executable)
+  const shim = resolveWindowsShim(
+    entry,
+    process.platform === 'win32' ? 'windows' : 'linux',
+    (filePath) => readFileSync(filePath, 'utf8'),
+    { nodeExecutable: process.execPath },
+  )
+  return path.dirname(path.dirname(realpathSync(shim?.prefixArgs[0] ?? shim?.executable ?? entry)))
 }
