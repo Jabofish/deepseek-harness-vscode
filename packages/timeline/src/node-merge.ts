@@ -82,32 +82,53 @@ export function mergeCompaction(
 export function teamActivityNode(
   nodes: readonly TimelineNode[],
   activity: Extract<BackendEvent, { readonly type: 'team.updated' }>['activity'],
+  time?: number,
 ): TimelineNode {
   if (activity.kind === 'member' || activity.kind === 'task') {
-    return { kind: 'team', id: activity.id, activity }
+    const index = findNodeIndexFromEnd(nodes, (node) => node.kind === 'team' && node.id === activity.id)
+    return withTeamTiming({ kind: 'team', id: activity.id, activity }, nodes[index], time)
   }
   const id = `team:message:${activity.teamId}:${activity.messageId}`
   const index = findNodeIndexFromEnd(nodes, (node) => node.id === id)
   const previous = index < 0 ? undefined : nodes[index]
   const earlier = previous?.kind === 'team' ? previous.activity : undefined
   if (earlier?.kind !== 'message.queued' && earlier?.kind !== 'message.delivered') {
-    return { kind: 'team', id, activity }
+    return withTeamTiming({ kind: 'team', id, activity }, previous, time)
   }
   const senderName = activity.senderName ?? earlier.senderName
   const delivery = activity.delivery ?? earlier.delivery
   const content = activity.content ?? earlier.content
-  return {
-    kind: 'team',
-    id,
-    activity: {
-      ...activity,
-      kind:
-        activity.kind === 'message.delivered' || earlier.kind === 'message.delivered'
-          ? 'message.delivered'
-          : 'message.queued',
-      ...(senderName === undefined ? {} : { senderName }),
-      ...(delivery === undefined ? {} : { delivery }),
-      ...(content === undefined ? {} : { content }),
+  return withTeamTiming(
+    {
+      kind: 'team',
+      id,
+      activity: {
+        ...activity,
+        kind:
+          activity.kind === 'message.delivered' || earlier.kind === 'message.delivered'
+            ? 'message.delivered'
+            : 'message.queued',
+        ...(senderName === undefined ? {} : { senderName }),
+        ...(delivery === undefined ? {} : { delivery }),
+        ...(content === undefined ? {} : { content }),
+      },
     },
+    previous,
+    time,
+  )
+}
+
+function withTeamTiming(
+  node: Extract<TimelineNode, { readonly kind: 'team' }>,
+  previous: TimelineNode | undefined,
+  time: number | undefined,
+): TimelineNode {
+  const earlier = previous?.kind === 'team' ? previous : undefined
+  const startedAt = earlier?.startedAt ?? time
+  const updatedAt = time ?? earlier?.updatedAt
+  return {
+    ...node,
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(updatedAt === undefined ? {} : { updatedAt }),
   }
 }

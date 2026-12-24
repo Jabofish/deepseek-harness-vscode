@@ -13,6 +13,7 @@ import {
 } from '@dsh-vscode/domain'
 import type {
   BackendService,
+  AdvancedAgentUseCases,
   ChangeUseCases,
   CheckpointUseCases,
   EditorContextUseCases,
@@ -50,6 +51,7 @@ import { handleCheckpointFeatureRequest } from '../checkpoints/checkpoint-featur
 import { handleTaskFeatureRequest } from '../tasks/task-feature-handler.js'
 import { handlePromptTemplateFeatureRequest } from '../prompts/prompt-template-feature-handler.js'
 import { handleChangeFeatureRequest } from '../changes/change-feature-handler.js'
+import { handleFlowFeatureRequest } from '../flow/flow-feature-handler.js'
 import type { ChangeSetTracker } from '../changes/change-set-tracker.js'
 import type { TaskCenterRegistry } from '../tasks/task-center-registry.js'
 import { workspaceFolderId } from '../editor/workspace-path-guard.js'
@@ -86,6 +88,7 @@ export interface FeatureRequestHandlerDependencies {
   readonly taskFocus: TaskFocusState
   readonly promptTemplateUseCases: PromptTemplateUseCases
   readonly currentWorkspaceFolders: () => readonly vscode.WorkspaceFolder[]
+  readonly advancedUseCases: AdvancedAgentUseCases
 }
 
 export interface FeatureRequestHandler {
@@ -116,6 +119,7 @@ export function createFeatureRequestHandler(deps: FeatureRequestHandlerDependenc
     taskFocus,
     promptTemplateUseCases,
     currentWorkspaceFolders,
+    advancedUseCases,
   } = deps
   const requireTrustedWorkspace = (message: string): void => {
     if (!vscode.workspace.isTrusted)
@@ -666,6 +670,15 @@ export function createFeatureRequestHandler(deps: FeatureRequestHandlerDependenc
             abortSignal,
           ),
       })
+    if (request.type === 'flow.read' || request.type === 'flow.payload') {
+      if (request.type === 'flow.payload')
+        requireTrustedWorkspace('Trust the workspace before reading flow payloads.')
+      return handleFlowFeatureRequest(request, signal, {
+        advancedUseCases,
+        requireBackend: () => backendService.requireBackend(),
+        requireCurrentWorkspaceSession,
+      })
+    }
     throw new AppError({
       code: 'FEATURE_DISABLED',
       message: `The staged feature route ${request.type} is not enabled yet.`,

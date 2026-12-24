@@ -22,6 +22,7 @@ import { ExportDialog } from './features/export/ExportDialog.js'
 import { GoalsTasksStrip } from './features/goals/GoalsTasksStrip.js'
 import { Timeline } from './features/chat/Timeline.js'
 import { TrajectoryView } from './features/trajectory/TrajectoryView.js'
+import { FlowView } from './features/flow/FlowView.js'
 import { QueuePanel } from './features/input/QueuePanel.js'
 import { ApprovalCard } from './features/interactions/ApprovalCard.js'
 import { UserQuestionCard } from './features/interactions/UserQuestionCard.js'
@@ -349,6 +350,23 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
       },
     })
   }
+  const loadAgentFlow = useCallback(
+    (sessionId: string, signal?: AbortSignal) => store.readAgentFlow(sessionId, signal),
+    [store],
+  )
+  const loadAgentChildren = useCallback(
+    (sessionId: string, signal?: AbortSignal) => store.loadSubagentChildren(sessionId, signal),
+    [store],
+  )
+  const loadAgentPayload = useCallback(
+    (sessionId: string, sourceId: string, signal?: AbortSignal) =>
+      store.readAgentFlowPayload(sessionId, sourceId, signal),
+    [store],
+  )
+  const loadFullNode = useCallback(
+    (nodeId: string, signal?: AbortSignal) => store.loadTranscriptNode(nodeId, signal),
+    [store],
+  )
   return (
     <AppErrorBoundary>
       <main
@@ -589,6 +607,24 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
                           {t('app.trajectory')}
                         </button>
                       ) : null}
+                      {codingToolsEnabled ? (
+                        <button
+                          id={CONVERSATION_VIEW_IDS.flow.tab}
+                          data-conversation-view="flow"
+                          className={`dsh-conversation__view-tab${
+                            conversationView === 'flow' ? ' dsh-conversation__view-tab--active' : ''
+                          }`}
+                          type="button"
+                          role="tab"
+                          aria-selected={conversationView === 'flow'}
+                          aria-controls={CONVERSATION_VIEW_IDS.flow.panel}
+                          tabIndex={conversationView === 'flow' ? 0 : -1}
+                          onKeyDown={onConversationTabKeyDown}
+                          onClick={() => setConversationView('flow')}
+                        >
+                          {t('app.flow')}
+                        </button>
+                      ) : null}
                     </div>
                     <SessionTitlePicker
                       active={active}
@@ -719,7 +755,7 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
                       }
                     />
                   )}
-                  {conversationView === 'chat' ? (
+                  {conversationView === 'chat' || (conversationView === 'flow' && !codingToolsEnabled) ? (
                     <AnswerableQuestionsProvider questions={pendingQuestions}>
                       <Timeline
                         sessionId={active.id}
@@ -824,7 +860,7 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
                         }}
                       />
                     </AnswerableQuestionsProvider>
-                  ) : (
+                  ) : conversationView === 'trajectory' ? (
                     <TrajectoryView
                       sessionId={active.id}
                       contentScope={`${state.connectionEpoch}:${state.timeline.sessionId ?? active.id}`}
@@ -850,7 +886,33 @@ export function AppView(props: ReturnType<typeof useAppController>): ReactElemen
                       loadingOlderHistory={state.historyLoading}
                       onLoadOlderHistory={timelineOnLoadOlderHistory}
                     />
-                  )}
+                  ) : conversationView === 'flow' && codingToolsEnabled ? (
+                    <FlowView
+                      sessionId={active.id}
+                      timeline={state.timeline}
+                      subagents={state.subagents.entries}
+                      parentSessionId={state.surface?.parentSessionId ?? active.parentSessionId}
+                      sessionTitle={active.title}
+                      sessionPreset={state.configuration?.preset ?? active.agentPreset}
+                      presets={state.presets}
+                      omittedNodeIds={state.transcript?.omittedNodeIds}
+                      panelId={CONVERSATION_VIEW_IDS.flow.panel}
+                      panelLabelledBy={CONVERSATION_VIEW_IDS.flow.tab}
+                      loadAgentFlow={loadAgentFlow}
+                      loadAgentChildren={loadAgentChildren}
+                      loadAgentPayload={loadAgentPayload}
+                      loadFullNode={loadFullNode}
+                      onShowInConversation={(nodeId) => {
+                        if (!state.timeline.nodes.some((node) => node.id === nodeId)) return
+                        setConversationView('chat')
+                        setInspectorReveal({
+                          sessionKey: `${state.connectionEpoch}:${active.id}`,
+                          nodeId,
+                          requestId: crypto.randomUUID(),
+                        })
+                      }}
+                    />
+                  ) : null}
                   <SubagentActivityStrip
                     key={`subagent-strip-${state.connectionEpoch}:${active.id}`}
                     parentSessionId={active.id}

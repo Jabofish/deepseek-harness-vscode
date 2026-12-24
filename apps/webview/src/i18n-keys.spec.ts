@@ -28,6 +28,12 @@ import type {
   WorkflowSummary,
 } from '@dsh-vscode/domain'
 import type { FeedbackCategory, RunningInputMode, SubagentDiagnosticView } from '@dsh-vscode/domain'
+import type {
+  AgentFlowEdgeKind,
+  AgentFlowNodeKind,
+  AgentFlowRole,
+  AgentFlowStatus,
+} from '@dsh-vscode/timeline'
 import {
   CONNECTION_PHASES,
   CONNECTION_LOG_PHASES,
@@ -206,6 +212,68 @@ const TEAM_STATUS_VALUE: Record<TeamMemberPhase | TeamTaskStatus | 'queued' | 'd
 const TEAM_DELIVERY_MODE: Record<'quiet' | 'wakeup', true> = {
   quiet: true,
   wakeup: true,
+}
+const FLOW_ROLE: Record<AgentFlowRole, true> = {
+  agent: true,
+  model: true,
+  tool: true,
+  subagent: true,
+  workflow: true,
+  team: true,
+}
+const FLOW_KIND: Record<AgentFlowNodeKind, true> = {
+  agent: true,
+  turn: true,
+  user: true,
+  model: true,
+  tool: true,
+  subagent: true,
+  workflow: true,
+  'workflow-member': true,
+  team: true,
+  'team-member': true,
+  'team-task': true,
+  'team-message': true,
+}
+const FLOW_STATUS: Record<AgentFlowStatus, true> = {
+  unknown: true,
+  running: true,
+  inactive: true,
+  completed: true,
+  failed: true,
+  cancelled: true,
+  interrupted: true,
+  blocked: true,
+  aborted: true,
+  error: true,
+  'max-tokens': true,
+  queued: true,
+  pending: true,
+  in_progress: true,
+  provisioning: true,
+  active: true,
+  deleted: true,
+  delivered: true,
+  unavailable: true,
+}
+const FLOW_RELATION: Record<AgentFlowEdgeKind, true> = {
+  'agent-turn': true,
+  'agent-user': true,
+  'agent-workflow': true,
+  'agent-team': true,
+  'agent-subagent': true,
+  'parent-session': true,
+  'turn-model': true,
+  'turn-tool': true,
+  'model-tool': true,
+  'tool-subcall': true,
+  'workflow-member': true,
+  'member-child': true,
+  'team-member': true,
+  'team-task': true,
+  'team-message': true,
+  'task-owner': true,
+  'message-target': true,
 }
 /**
  * The `settings.value.` family is fed by several option sets; the ones with an
@@ -429,6 +497,10 @@ describe('webview translation keys', () => {
       ['runtime.connectionProgress.phase.', CONNECTION_PHASES.map((phase) => `${phase}.title`)],
       ['timeline.teamStatus.', Object.keys(TEAM_STATUS_VALUE)],
       ['timeline.teamDelivery.', Object.keys(TEAM_DELIVERY_MODE)],
+      ['flow.role.', Object.keys(FLOW_ROLE)],
+      ['flow.kind.', Object.keys(FLOW_KIND)],
+      ['flow.status.', Object.keys(FLOW_STATUS)],
+      ['flow.relation.', Object.keys(FLOW_RELATION)],
       ['presets.', Object.keys(PRESET_COPY_BLOCKER)],
       [
         'settings.value.',

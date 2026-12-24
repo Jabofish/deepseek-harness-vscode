@@ -1,6 +1,6 @@
 import type { TodoView } from '@dsh-vscode/domain'
 import { z } from 'zod'
-import type { TimelineNode } from '@dsh-vscode/timeline'
+import { TURN_TIMINGS_LIMIT, type TimelineNode, type TurnTiming } from '@dsh-vscode/timeline'
 import type { TokenUsage } from '@dsh-vscode/domain'
 import { id, boundedUnknown } from './request-common.js'
 
@@ -200,6 +200,15 @@ const goal = z
   })
   .strict()
 const status = z.enum(['running', 'completed', 'failed', 'cancelled', 'interrupted'])
+const turnTiming = z
+  .object({
+    startedAt: count.optional(),
+    endedAt: count.optional(),
+    endReason: z
+      .enum(['completed', 'aborted', 'blocked', 'error', 'max-tokens', 'interrupted', 'unknown'])
+      .optional(),
+  })
+  .strict()
 const transient = {
   liveAttemptId: opt,
   liveLastIndex: count.optional(),
@@ -305,6 +314,19 @@ export const transcriptNodeSchema = z.discriminatedUnion('kind', [
     .object({
       kind: z.literal('workflow'),
       ...base,
+      startedAt: count.optional(),
+      endedAt: count.optional(),
+      memberTimings: z
+        .array(
+          z
+            .object({
+              seq: count,
+              startedAt: count.optional(),
+              endedAt: count.optional(),
+            })
+            .strict(),
+        )
+        .optional(),
       workflow: z
         .object({
           id,
@@ -328,6 +350,8 @@ export const transcriptNodeSchema = z.discriminatedUnion('kind', [
     .object({
       kind: z.literal('team'),
       ...base,
+      startedAt: count.optional(),
+      updatedAt: count.optional(),
       activity: z.discriminatedUnion('kind', [
         z
           .object({
@@ -418,6 +442,7 @@ export interface TranscriptWindow {
   readonly contentVersions?: Readonly<Record<string, string>>
   readonly tokenUsage?: TokenUsage
   readonly activeTurn?: number
+  readonly turnTimings?: Readonly<Record<string, TurnTiming>>
   readonly eventFacts: readonly TranscriptEventFact[]
   /** Current preview for older DSH without a native Todo projection; independent of the displayed page. */
   readonly currentTodos?: readonly TodoView[]
@@ -493,6 +518,10 @@ const transcriptWindowFields = {
     .optional(),
   tokenUsage: usage.optional(),
   activeTurn: count.optional(),
+  turnTimings: z
+    .record(z.string().regex(/^(?:0|[1-9]\d*)$/u), turnTiming)
+    .refine((value) => Object.keys(value).length <= TURN_TIMINGS_LIMIT)
+    .optional(),
 }
 
 export const transcriptWindowSchema = z
@@ -539,6 +568,7 @@ export const transcriptPatchSchema = z
         contentVersions: transcriptWindowFields.contentVersions,
         tokenUsage: transcriptWindowFields.tokenUsage,
         activeTurn: transcriptWindowFields.activeTurn,
+        turnTimings: transcriptWindowFields.turnTimings,
       })
       .strict()
       .optional(),

@@ -48,6 +48,14 @@ html[data-dsh-theme='system'] {
   --dsh-chart-red: var(--vscode-charts-red, var(--dsh-danger));
   --dsh-chart-yellow: var(--vscode-charts-yellow, var(--dsh-warning));
   --dsh-chart-blue: var(--vscode-charts-blue, var(--dsh-info));
+  --dsh-flow-agent: var(--vscode-charts-purple, var(--dsh-chart-blue));
+  --dsh-flow-model: var(--vscode-charts-blue, var(--dsh-info));
+  --dsh-flow-tool: var(--vscode-charts-yellow, var(--dsh-warning));
+  --dsh-flow-subagent: var(--vscode-charts-green, var(--dsh-success));
+  --dsh-flow-workflow: var(--vscode-charts-red, var(--dsh-danger));
+  --dsh-flow-team: var(--vscode-charts-orange, var(--dsh-warning));
+  --dsh-flow-group-bg: color-mix(in srgb, var(--dsh-info) 8%, transparent);
+  --dsh-flow-group-border: var(--dsh-border-color);
 }
 
 :root[data-dsh-theme='light'],
@@ -91,6 +99,12 @@ html[data-dsh-theme='system'] {
   --dsh-theme-chart-red: #b42318;
   --dsh-theme-chart-yellow: #a15c00;
   --dsh-theme-chart-blue: #2563eb;
+  --dsh-theme-flow-agent: #6d28d9;
+  --dsh-theme-flow-model: #1d4ed8;
+  --dsh-theme-flow-tool: #8a4f00;
+  --dsh-theme-flow-subagent: #0f766e;
+  --dsh-theme-flow-workflow: #b42318;
+  --dsh-theme-flow-team: #166534;
   --dsh-theme-scrollbar-thumb: #b7bec9;
   --dsh-theme-scrollbar-thumb-hover: #929baa;
   --dsh-theme-scrollbar-thumb-active: #737e90;
@@ -137,6 +151,12 @@ html[data-dsh-theme='system'] {
   --dsh-theme-chart-red: #f48771;
   --dsh-theme-chart-yellow: #e6b450;
   --dsh-theme-chart-blue: #6cb6ff;
+  --dsh-theme-flow-agent: #c4a7ff;
+  --dsh-theme-flow-model: #6cb6ff;
+  --dsh-theme-flow-tool: #e6b450;
+  --dsh-theme-flow-subagent: #5fd4c4;
+  --dsh-theme-flow-workflow: #f48771;
+  --dsh-theme-flow-team: #56d364;
   --dsh-theme-scrollbar-thumb: #626975;
   --dsh-theme-scrollbar-thumb-hover: #7a8391;
   --dsh-theme-scrollbar-thumb-active: #929cab;
@@ -201,6 +221,14 @@ html[data-dsh-theme='system'] {
   --dsh-chart-red: var(--dsh-theme-chart-red);
   --dsh-chart-yellow: var(--dsh-theme-chart-yellow);
   --dsh-chart-blue: var(--dsh-theme-chart-blue);
+  --dsh-flow-agent: var(--dsh-theme-flow-agent);
+  --dsh-flow-model: var(--dsh-theme-flow-model);
+  --dsh-flow-tool: var(--dsh-theme-flow-tool);
+  --dsh-flow-subagent: var(--dsh-theme-flow-subagent);
+  --dsh-flow-workflow: var(--dsh-theme-flow-workflow);
+  --dsh-flow-team: var(--dsh-theme-flow-team);
+  --dsh-flow-group-bg: color-mix(in srgb, var(--dsh-theme-info) 8%, transparent);
+  --dsh-flow-group-border: var(--dsh-theme-border);
   --dsh-scrollbar-thumb: var(--dsh-theme-scrollbar-thumb);
   --dsh-scrollbar-thumb-hover: var(--dsh-theme-scrollbar-thumb-hover);
   --dsh-scrollbar-thumb-active: var(--dsh-theme-scrollbar-thumb-active);

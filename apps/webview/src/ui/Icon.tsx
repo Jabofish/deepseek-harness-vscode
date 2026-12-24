@@ -29,6 +29,7 @@ export type IconName =
   | 'person'
   | 'play'
   | 'refresh'
+  | 'remove'
   | 'search'
   | 'send'
   | 'settings'
@@ -78,6 +79,8 @@ function renderIcon(name: IconName): ReactElement {
           <path d="M5 12h14" />
         </>
       )
+    case 'remove':
+      return <path d="M5 12h14" />
     case 'alert':
       return (
         <>

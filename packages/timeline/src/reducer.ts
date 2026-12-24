@@ -21,7 +21,7 @@ import { mergeCompaction, mergeTool, teamActivityNode } from './node-merge.js'
 import { completeTiming, noteFirstToken, timingKey } from './step-timings.js'
 import { closeLateTool, closeTurn, hasTurnFailureWithText, invalidateTurnTail } from './turn-closure.js'
 import { completeTurnUsage } from './usage-tracking.js'
-import { addWorkflowMember, settleWorkflowMember, updateWorkflow } from './workflow-projection.js'
+import { addWorkflowMemberNode, settleWorkflowMemberNode, updateWorkflowNode } from './workflow-projection.js'
 
 const EMPTY_COMMAND_MODES: Readonly<Record<string, 'plan' | 'permission'>> = Object.freeze({})
 
@@ -114,6 +114,7 @@ export function reduceTimeline(
     hasClosedTurn,
     readTurnUsage,
     trackTurnStart,
+    trackTurnEnd,
     trackStepStart,
     settleUsageAttempt,
     scheduleUsageRetry,
@@ -152,7 +153,7 @@ export function reduceTimeline(
         const wasClosed = hasClosedTurn(event.turn)
         if (wasClosed) reopenTurn(event.turn)
         invalidateTurnTail(nodes, event.turn)
-        trackTurnStart(event.turn, wasClosed)
+        trackTurnStart(event.turn, wasClosed, event.time)
       }
       turnTracking.activeTurn = event.turn
       break
@@ -168,6 +169,7 @@ export function reduceTimeline(
       forgetTurnUsage(event.turn)
       if (turnTracking.activeTurn === event.turn) turnTracking.activeTurn = undefined
       if (!hasClosedTurn(event.turn)) recordClosedTurn(event.turn)
+      trackTurnEnd(event.turn, event.time, event.reason)
       deleteStepTimingsForTurn(event.turn)
       break
     case 'message.user':
@@ -783,29 +785,40 @@ export function reduceTimeline(
       // timeline cards.
       break
     case 'workflow.started':
-      upsert(nodes, { kind: 'workflow', id: `workflow:${event.workflow.id}`, workflow: event.workflow })
+      upsert(nodes, {
+        kind: 'workflow',
+        id: `workflow:${event.workflow.id}`,
+        workflow: event.workflow,
+        ...(event.time === undefined ? {} : { startedAt: event.time }),
+      })
       break
     case 'workflow.member.started':
-      updateWorkflow(nodes, event.runId, (workflow) => addWorkflowMember(workflow, event.phase, event.member))
+      updateWorkflowNode(nodes, event.runId, (node) =>
+        addWorkflowMemberNode(node, event.phase, event.member, event.time),
+      )
       break
     case 'workflow.member.ended':
-      updateWorkflow(nodes, event.runId, (workflow) =>
-        settleWorkflowMember(workflow, event.seq, event.outcome),
+      updateWorkflowNode(nodes, event.runId, (node) =>
+        settleWorkflowMemberNode(node, event.seq, event.outcome, event.time),
       )
       break
     case 'workflow.ended':
-      updateWorkflow(nodes, event.runId, (workflow) => ({
-        ...workflow,
-        status:
-          event.stopReason === 'completed'
-            ? 'completed'
-            : event.stopReason === 'cancelled'
-              ? 'cancelled'
-              : 'failed',
+      updateWorkflowNode(nodes, event.runId, (node) => ({
+        ...node,
+        workflow: {
+          ...node.workflow,
+          status:
+            event.stopReason === 'completed'
+              ? 'completed'
+              : event.stopReason === 'cancelled'
+                ? 'cancelled'
+                : 'failed',
+        },
+        ...(event.time === undefined ? {} : { endedAt: event.time }),
       }))
       break
     case 'team.updated':
-      upsert(nodes, teamActivityNode(nodes, event.activity))
+      upsert(nodes, teamActivityNode(nodes, event.activity, event.time))
       break
     // Requests are rendered as live interaction cards by the Webview App.
     // Projecting them into the durable timeline as notices creates a second

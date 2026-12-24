@@ -74,7 +74,7 @@ import type {
   UserQuestion,
   WorkspaceSummary,
 } from '@dsh-vscode/domain'
-import type { TimelineState, TimelineNode } from '@dsh-vscode/timeline'
+import type { AgentFlowPayload, AgentFlowProjection, TimelineState, TimelineNode } from '@dsh-vscode/timeline'
 import type { JobFollowState } from './job-follow.js'
 import type { PluginInstallInput, PluginInstallRecoveryState } from '../plugin-install-recovery.js'
 import type { SessionModelDirectoryState } from './model-directory-state.js'
@@ -506,7 +506,15 @@ export interface AppActions {
   /** Recover the active install result using its original request id. */
   recoverPluginInstall(): Promise<void>
   /** Lazily load one parent's subagent catalog level (`subagent.list`). */
-  loadSubagentChildren(sessionId: string): Promise<SubagentCatalog | undefined>
+  loadSubagentChildren(sessionId: string, signal?: AbortSignal): Promise<SubagentCatalog | undefined>
+  /** Read one catalogued child agent's bounded sanitised flow projection (`flow.read`). */
+  readAgentFlow(sessionId: string, signal?: AbortSignal): Promise<AgentFlowProjection | undefined>
+  /** Read one selected flow node's bounded redacted payload from a child session (`flow.payload`). */
+  readAgentFlowPayload(
+    sessionId: string,
+    sourceId: string,
+    signal?: AbortSignal,
+  ): Promise<AgentFlowPayload | undefined>
   /** Run the host-mediated save flow for one session (`session.export`). */
   exportSession(options: SessionExportOptions): Promise<void>
   /** Ask the Host to close every editor chat tab and make the side bar live again. */

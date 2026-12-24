@@ -37,6 +37,7 @@ describe('feature route workspace trust', () => {
     ['editor.context.list', {}],
     ['editor.context.preview', { contextRef: 'dsh-context:one' }],
     ['editor.context.release', { contextRefs: [] }],
+    ['flow.payload', { sessionId: 'child-1', sourceId: 'user-1' }],
     ['navigation.open', { workspaceFolderId: 'workspace-1', relativePath: 'src/main.ts' }],
   ] as const)('refuses %s in an untrusted workspace', async (type, payload) => {
     trust.isTrusted = false

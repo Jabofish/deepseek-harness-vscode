@@ -11,6 +11,8 @@ import {
 } from './editor-context.js'
 import {
   mergeTask,
+  parseFeatureAgentFlowResult,
+  parseFeatureAgentFlowPayloadResult,
   parseFeatureChangeDetail,
   parseFeatureChangesResult,
   parseFeatureCheckpointPreviewResult,
@@ -59,6 +61,8 @@ export type FeatureActionMethods = Pick<
   | 'createPromptTemplate'
   | 'updatePromptTemplate'
   | 'deletePromptTemplate'
+  | 'readAgentFlow'
+  | 'readAgentFlowPayload'
 >
 
 export interface FeatureActions {
@@ -552,6 +556,44 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
         ...current,
         editorContext: current.editorContext.filter((item) => !released.has(item.ref.contextRef)),
       }))
+    },
+    readAgentFlow: async (sessionId, signal) => {
+      if (typeof client.featureRequest !== 'function') return undefined
+      const expected = readState()
+      const result = await client.featureRequest<unknown>(
+        {
+          type: 'flow.read',
+          requestId: requestId(),
+          payload: { sessionId },
+        },
+        signal,
+      )
+      const current = readState()
+      if (
+        current.connectionEpoch !== expected.connectionEpoch ||
+        current.activeSessionId !== expected.activeSessionId
+      )
+        return undefined
+      return parseFeatureAgentFlowResult(result)
+    },
+    readAgentFlowPayload: async (sessionId, sourceId, signal) => {
+      if (typeof client.featureRequest !== 'function') return undefined
+      const expected = readState()
+      const result = await client.featureRequest<unknown>(
+        {
+          type: 'flow.payload',
+          requestId: requestId(),
+          payload: { sessionId, sourceId },
+        },
+        signal,
+      )
+      const current = readState()
+      if (
+        current.connectionEpoch !== expected.connectionEpoch ||
+        current.activeSessionId !== expected.activeSessionId
+      )
+        return undefined
+      return parseFeatureAgentFlowPayloadResult(result)
     },
     refreshChanges: refreshChangesState,
     getChangeDetail: async (changeId) => {

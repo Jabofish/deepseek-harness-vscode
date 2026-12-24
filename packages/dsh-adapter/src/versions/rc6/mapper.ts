@@ -238,7 +238,9 @@ export const rc6Mapper = {
             name,
             payload: safePayload(value),
           }
-        if (name === 'turn/start') return { type: 'turn.started', sessionId, turn }
+        const time = eventTimestamp(envelope.time ?? data.time)
+        if (name === 'turn/start')
+          return { type: 'turn.started', sessionId, turn, ...(time === undefined ? {} : { time }) }
         const failure = turnEndFailure(data.reason)
         return {
           type: 'turn.ended',
@@ -246,6 +248,7 @@ export const rc6Mapper = {
           turn,
           reason: turnEndReason(data.reason),
           ...(failure === undefined ? {} : { failure }),
+          ...(time === undefined ? {} : { time }),
         }
       }
       case 'step/start':
@@ -656,11 +659,25 @@ export const rc6Mapper = {
       }
       case 'tool/code-dispatch-start':
       case 'tool/ptc-dispatch-start':
-        return { type: 'tool.updated', sessionId, tool: tool({ ...data, status: 'running' }, 'call') }
       case 'tool/code-dispatch':
-      case 'tool/ptc-dispatch':
-        return { type: 'tool.updated', sessionId, tool: tool({ ...data, status: 'completed' }, 'result') }
-      case 'tool-workflow/run-start':
+      case 'tool/ptc-dispatch': {
+        const start = name === 'tool/code-dispatch-start' || name === 'tool/ptc-dispatch-start'
+        const time = eventTimestamp(envelope.time ?? data.time)
+        return {
+          type: 'tool.updated',
+          sessionId,
+          tool: tool(
+            {
+              ...data,
+              status: start ? 'running' : 'completed',
+              ...(time === undefined ? {} : start ? { startedAt: time } : { completedAt: time }),
+            },
+            start ? 'call' : 'result',
+          ),
+        }
+      }
+      case 'tool-workflow/run-start': {
+        const time = eventTimestamp(envelope.time ?? data.time)
         return {
           type: 'workflow.started',
           sessionId,
@@ -671,13 +688,16 @@ export const rc6Mapper = {
             status: 'running',
             stages: [],
           },
+          ...(time === undefined ? {} : { time }),
         }
+      }
       case 'tool-workflow/agent-start': {
         const phase = data.phase
         if (phase !== undefined && typeof phase !== 'string') throw new Error('Malformed workflow phase')
         const seq = positiveSafeNumber(data.seq)
         if (seq === undefined) throw new Error('Malformed workflow member seq')
         if (typeof data.label !== 'string') throw new Error('Malformed workflow member label')
+        const time = eventTimestamp(envelope.time ?? data.time)
         return {
           type: 'workflow.member.started',
           sessionId,
@@ -689,32 +709,39 @@ export const rc6Mapper = {
             childId: string(data.childId, 'workflow childId'),
             status: 'running',
           },
+          ...(time === undefined ? {} : { time }),
         }
       }
       case 'tool-workflow/agent-end': {
         const seq = positiveSafeNumber(data.seq)
         if (seq === undefined) throw new Error('Malformed workflow member seq')
         const outcome = workflowMemberOutcome(data.outcome)
+        const time = eventTimestamp(envelope.time ?? data.time)
         return {
           type: 'workflow.member.ended',
           sessionId,
           runId: string(data.runId, 'workflow runId'),
           seq,
           outcome,
+          ...(time === undefined ? {} : { time }),
         }
       }
-      case 'tool-workflow/run-end':
+      case 'tool-workflow/run-end': {
+        const time = eventTimestamp(envelope.time ?? data.time)
         return {
           type: 'workflow.ended',
           sessionId,
           runId: string(data.runId, 'workflow runId'),
           stopReason: workflowStopReason(data.stopReason),
+          ...(time === undefined ? {} : { time }),
         }
+      }
       case 'team/member':
       case 'team/task':
       case 'team/message/queued':
       case 'team/message/delivered': {
         const activity = teamActivity(name, data)
+        const time = eventTimestamp(envelope.time ?? data.time)
         return activity === undefined
           ? {
               type: 'unknown',
@@ -722,7 +749,7 @@ export const rc6Mapper = {
               name,
               payload: safePayload(value),
             }
-          : { type: 'team.updated', sessionId, activity }
+          : { type: 'team.updated', sessionId, activity, ...(time === undefined ? {} : { time }) }
       }
       case 'session/queue':
         // A malformed frame must fail closed like session/jobs: mapping it to
@@ -959,6 +986,7 @@ function mapHistoryEntry(value: unknown, index: number, sessionId: string): Sess
     })
     const mapped = rc6Mapper.event(type, {
       ...(rawEvent ?? {}),
+      ...(rawEvent?.time === undefined && parsedTime !== undefined ? { time: parsedTime } : {}),
       sessionId,
       ...(historyEntry?.event === undefined || historyEntry.view === undefined
         ? {}
