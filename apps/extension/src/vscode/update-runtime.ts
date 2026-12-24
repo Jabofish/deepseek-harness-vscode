@@ -1,3 +1,4 @@
+import type { Evidence } from '../backend/runtime-integrity.js'
 import type {
   DshRuntime,
   DshRuntimeUpdateProgress,
@@ -35,6 +36,7 @@ export interface RuntimeCommandOptions {
 }
 
 export interface RuntimeCommandResult {
+  readonly integrity?: Evidence
   readonly stdout: string
   readonly stderr: string
 }
@@ -48,7 +50,11 @@ export type ExecuteRuntimeCommand = (
 export interface DshRuntimeUpdaterDependencies {
   readonly npmExecutable: () => string
   readonly locateRuntime: (signal?: AbortSignal) => Promise<DshRuntime | undefined>
-  readonly verifyGlobalRuntime: (version: string, signal?: AbortSignal) => Promise<boolean>
+  readonly verifyGlobalRuntime: (
+    version: string,
+    signal?: AbortSignal,
+    expected?: Evidence,
+  ) => Promise<boolean>
   readonly execute: ExecuteRuntimeCommand
   /** Safe, phase-only progress; never include npm output, paths, or secrets. */
   readonly onProgress?: (progress: DshRuntimeUpdateProgress) => void
@@ -183,8 +189,9 @@ export class DshRuntimeUpdater {
     let resumeManagedRuntime: (() => Promise<void>) | undefined
     this.emitProgress({ phase: 'downloading', version: requested, startedAt })
     let installError: unknown
+    let installed: RuntimeCommandResult | undefined
     try {
-      await this.dependencies.execute(
+      installed = await this.dependencies.execute(
         this.dependencies.npmExecutable(),
         [
           'install',
@@ -265,7 +272,10 @@ export class DshRuntimeUpdater {
 
     this.emitProgress({ phase: 'verifying', version: requested, startedAt })
     const globalVersion = await this.readGlobalVersion()
-    if (globalVersion !== requested || !(await this.dependencies.verifyGlobalRuntime(requested))) {
+    if (
+      globalVersion !== requested ||
+      !(await this.dependencies.verifyGlobalRuntime(requested, undefined, installed?.integrity))
+    ) {
       throw updateError(
         'verify-failed',
         'DSH installation finished, but the selected global executable could not be verified.',

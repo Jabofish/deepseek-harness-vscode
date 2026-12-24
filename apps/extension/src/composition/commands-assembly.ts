@@ -6,6 +6,7 @@ import {
   type EditorContextOwner,
 } from '@dsh-vscode/domain'
 import type { BackendService, DshConnectionCoordinator, EditorContextUseCases } from '@dsh-vscode/application'
+import { manageTrustedPackages } from '../vscode/runtime-trust.js'
 import { registerCommands } from '../commands/register-commands.js'
 import { runCleanupSequence } from '../backend/cleanup-sequence.js'
 import type { RedactedDiagnostics } from '../backend/diagnostics.js'
@@ -255,6 +256,12 @@ export function createCommandsAssembly(deps: CommandsAssemblyDependencies): Comm
           runtimeLocator.invalidate()
           if (retriesWithNewRuntime(coordinator.getState().kind)) await reconnect()
         },
+        'dsh.manageRuntimeTrust': () =>
+          manageTrustedPackages(
+            context.globalState,
+            vscode.window,
+            vscode.env.language?.startsWith('zh') === true,
+          ),
         'dsh.selectExecutable': () => runtimeInstaller.selectExecutable(),
         'dsh.copyInstallCommand': () => runtimeInstaller.copyInstallCommand(),
         'dsh.openDocumentation': () => vscode.env.openExternal(vscode.Uri.parse(DSH_DOCUMENTATION_URL)),

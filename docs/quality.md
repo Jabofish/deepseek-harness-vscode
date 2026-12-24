@@ -76,6 +76,19 @@ Cover the paths affected by the change: missing/unsupported DSH and failed candi
 
 Test user controls from the real Store through the protocol client and Host router to the handler. Advisory model/catalogue failures must not block sending, stopping or answering. Preserve exact model/permission selections; stale generations and identical request IDs in different windows must not cross ownership boundaries. After trust is revoked, stop/refusal/cancel remain available while actions that execute files/tools stay guarded.
 
+## Review a DSH runtime pin
+
+When changing the default install or latest published version, review the exact npm archive against the upstream contract. Check the package identity, entry point, install scripts and file changes. Cross-check the archive digest against independently obtained release evidence where available. Record provenance and limitations in the PR. Never generate pins from the user's registry during installation.
+
+To reproduce the candidate values locally, use an already downloaded tarball. From the repository root, replace the last two arguments with its path and exact version.
+
+```sh
+pnpm exec esbuild apps/extension/src/backend/runtime-integrity.ts --bundle --platform=node --outfile=node_modules/.cache/inspect-dsh.cjs
+node -e "require('./node_modules/.cache/inspect-dsh.cjs').inspectArchive(process.argv[1], process.argv[2]).then(console.log)" archive.tgz VERSION
+```
+
+Review both values before editing `apps/extension/src/backend/runtime-pins.json`. The archive hash covers compressed bytes. The tree hash covers the UTF-8 JSON array of main-package file paths and SHA-256 hex digests, sorted by slash-separated path in JavaScript string order. Run the integrity tests and isolated installation check. A pin records reviewed bytes and does not establish the safety of runtime dependencies.
+
 ## Isolated native DSH
 
 These tests are opt-in. Start with the connection smoke below. Choose an installed exact supported runtime from the [contract](dsh-contract.en.md); replace both placeholders. The harness owns its temporary workspace/home and only its own process handles. Do not point tests at a production profile or install/update a global DSH merely to run the default suite.

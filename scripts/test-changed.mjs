@@ -8,6 +8,7 @@ import {
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const contracts = [
+  'apps/extension/src/vscode/runtime-integrity.spec.ts',
   'tests/marketplace-retry.spec.ts',
   'tests/publish-marketplace.spec.ts',
   'apps/webview/src/app/store-realtime-delivery.spec.ts',

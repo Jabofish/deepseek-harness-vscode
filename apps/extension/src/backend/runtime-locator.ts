@@ -3,6 +3,7 @@ import type { DshRuntime, OperatingSystem } from '@dsh-vscode/domain'
 import { AppError } from '@dsh-vscode/domain'
 import { isDshPackageVersion, isKnownDshVersion } from '@dsh-vscode/dsh-adapter/contracts'
 import path from 'node:path'
+import { isIntegrityError, type Evidence } from './runtime-integrity.js'
 
 import { isAbsoluteFilePath, isLocalRuntimePath } from './runtime-paths.js'
 
@@ -12,6 +13,12 @@ export interface RuntimeLocatorDependencies {
   readonly pathEntries: () => readonly string[]
   readonly npmGlobalPrefix: (signal?: AbortSignal) => Promise<string | undefined>
   readonly fileExists: (path: string) => Promise<boolean>
+  readonly authorizeProbe?: (
+    path: string,
+    signal: AbortSignal | undefined,
+    interactive: boolean,
+    expected?: Evidence,
+  ) => Promise<((runtime: DshRuntime) => void) | undefined>
   readonly executeVersion: (executable: string, signal?: AbortSignal) => Promise<string>
   /**
    * Last executable path that produced a supported runtime, persisted by the
@@ -27,7 +34,7 @@ export interface RuntimeLocatorDependencies {
    * ordinary scan never executes an unconfirmed path. Absent for tests and for
    * embedders that do not expose a UI.
    */
-  readonly confirmRuntimePath?: (path: string) => Promise<boolean>
+  readonly confirmRuntimePath?: (path: string, interactive: boolean) => Promise<boolean>
   /**
    * Reports a candidate that exists but cannot report a version, so a broken
    * install stays diagnosable once its failure is classified instead of thrown.
@@ -78,7 +85,7 @@ export class DshRuntimeLocator implements RuntimeLocator {
     this.cached = undefined
   }
 
-  public async locate(signal?: AbortSignal): Promise<RuntimeLookupResult> {
+  public async locate(signal?: AbortSignal, interactive = true): Promise<RuntimeLookupResult> {
     if (this.cached !== undefined) return this.cached
     if (signal?.aborted === true) throw runtimeDetectionCancelled(signal)
     const locations: string[] = []
@@ -91,11 +98,11 @@ export class DshRuntimeLocator implements RuntimeLocator {
       const approved =
         this.dependencies.confirmRuntimePath === undefined
           ? true
-          : await this.dependencies.confirmRuntimePath(configured.path)
+          : await this.dependencies.confirmRuntimePath(configured.path, interactive)
       if (approved) {
         this.rememberLocation(locations, configured.path)
         const result = {
-          runtime: await this.inspect(configured, signal),
+          runtime: await this.inspect(configured, signal, interactive),
           searchedLocations: [...locations],
         }
         if (result.runtime.supported) this.memoize(result, configured.path, 'configured')
@@ -119,10 +126,10 @@ export class DshRuntimeLocator implements RuntimeLocator {
         this.rememberLocation(locations, hintPath)
         let hinted: DshRuntime | undefined
         try {
-          hinted = await this.inspect({ path: hintPath, source: hint.source }, signal)
+          hinted = await this.inspect({ path: hintPath, source: hint.source }, signal, interactive)
         } catch (error) {
           if (signal?.aborted) throw error
-          if (isRuntimeProbeTimeout(error)) throw error
+          if (isRuntimeProbeTimeout(error) || isIntegrityError(error)) throw error
           // The hint only caches an earlier success. One that can no longer run
           // must fall through to the ordinary scan, exactly like a vanished
           // one; `inspect` already reported the reason to diagnostics.
@@ -140,6 +147,7 @@ export class DshRuntimeLocator implements RuntimeLocator {
       candidates.filter((candidate) => candidate !== configured),
       locations,
       signal,
+      interactive,
     )
     if (initial.runtime?.supported === true) {
       const result = { runtime: initial.runtime, searchedLocations: [...locations] }
@@ -165,7 +173,7 @@ export class DshRuntimeLocator implements RuntimeLocator {
             runtimePathKey(candidate.path, this.dependencies.os),
         ),
     )
-    const npmRuntime = await this.findSupported(npmCandidates, locations, signal)
+    const npmRuntime = await this.findSupported(npmCandidates, locations, signal, interactive)
     const runtime =
       npmRuntime.runtime?.supported === true ? npmRuntime.runtime : (initial.runtime ?? npmRuntime.runtime)
     if (runtime === undefined) {
@@ -181,7 +189,8 @@ export class DshRuntimeLocator implements RuntimeLocator {
   }
 
   private memoize(result: RuntimeLookupResult, executablePath: string, source: DshRuntime['source']): void {
-    this.cached = result
+    // A one-use authorization belongs to this lookup, never to later cache hits.
+    this.cached = result.runtime ? { ...result, runtime: { ...result.runtime } } : result
     if (source === 'configured' || source === 'bundled') return
     // A configured path is re-read from settings on every cold locate, so
     // persisting it would keep a removed setting alive; only discovered
@@ -209,7 +218,11 @@ export class DshRuntimeLocator implements RuntimeLocator {
   }
 
   /** Verify the launcher npm installed, even if discovery prefers another executable. */
-  public async verifyNpmGlobalRuntime(version: string, signal?: AbortSignal): Promise<boolean> {
+  public async verifyNpmGlobalRuntime(
+    version: string,
+    signal?: AbortSignal,
+    expected?: Evidence,
+  ): Promise<boolean> {
     if (signal?.aborted === true) throw runtimeDetectionCancelled(signal)
     const prefix = await this.dependencies.npmGlobalPrefix(signal)
     if (signal?.aborted) throw runtimeDetectionCancelled(signal)
@@ -219,6 +232,8 @@ export class DshRuntimeLocator implements RuntimeLocator {
       os === 'windows' ? path.win32.join(prefix, 'dsh.cmd') : path.posix.join(prefix, 'bin', 'dsh')
     if (!(await this.dependencies.fileExists(launcher))) return false
     try {
+      await this.dependencies.authorizeProbe?.(launcher, signal, false, expected)
+      signal?.throwIfAborted()
       const output = await this.dependencies.executeVersion(launcher, signal)
       if (signal?.aborted) throw runtimeDetectionCancelled(signal)
       return reportedDshVersion(output) === version
@@ -236,6 +251,7 @@ export class DshRuntimeLocator implements RuntimeLocator {
     candidates: readonly Candidate[],
     locations: string[],
     signal?: AbortSignal,
+    interactive = true,
   ): Promise<RuntimeSearchResult> {
     let incompatible: DshRuntime | undefined
     let timeout: AppError | undefined
@@ -247,11 +263,12 @@ export class DshRuntimeLocator implements RuntimeLocator {
       // successful search while hiding the one path that matters.
       this.rememberLocation(locations, candidate.path)
       try {
-        const runtime = await this.inspect(candidate, signal)
+        const runtime = await this.inspect(candidate, signal, interactive)
         if (runtime.supported) return { runtime, timeout }
         incompatible ??= runtime
       } catch (error) {
         if (signal?.aborted) throw error
+        if (isIntegrityError(error)) throw error
         if (isRuntimeProbeTimeout(error)) timeout = error
       }
     }
@@ -272,7 +289,7 @@ export class DshRuntimeLocator implements RuntimeLocator {
     locations.push(normalized)
   }
 
-  private async inspect(candidate: Candidate, signal?: AbortSignal): Promise<DshRuntime> {
+  private async inspect(candidate: Candidate, signal?: AbortSignal, interactive = true): Promise<DshRuntime> {
     if (signal?.aborted === true)
       throw signal.reason instanceof AppError
         ? signal.reason
@@ -281,6 +298,9 @@ export class DshRuntimeLocator implements RuntimeLocator {
             message: 'Runtime detection was cancelled.',
             retryable: true,
           })
+    // Native user decisions are not part of the process probe timeout.
+    const grant = await this.dependencies.authorizeProbe?.(candidate.path, signal, interactive)
+    signal?.throwIfAborted()
     const timeoutAbort = new AbortController()
     const probeSignal =
       signal === undefined ? timeoutAbort.signal : AbortSignal.any([signal, timeoutAbort.signal])
@@ -292,13 +312,15 @@ export class DshRuntimeLocator implements RuntimeLocator {
         () => timeoutAbort.abort(new Error('runtime version detection cancelled')),
       )
       const version = reportedDshVersion(output)
-      return {
+      const runtime: DshRuntime = {
         executable: candidate.path,
         version: version ?? firstVersionLine(output).slice(0, 128),
         supported: version !== undefined,
         compatibility: version !== undefined && isKnownDshVersion(version) ? 'known' : 'unknown',
         source: candidate.source,
       }
+      grant?.(runtime)
+      return runtime
     } catch (error) {
       // A candidate the host cannot even ask for its version — a broken npm
       // shim, a removed package, a permission error — is a fact about that

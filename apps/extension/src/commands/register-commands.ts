@@ -25,6 +25,7 @@ export const COMMANDS = [
   'dsh.openSettings',
   'dsh.openWebUi',
   'dsh.installRuntime',
+  'dsh.manageRuntimeTrust',
   'dsh.selectExecutable',
   'dsh.copyInstallCommand',
   'dsh.openDocumentation',
