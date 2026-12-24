@@ -117,7 +117,7 @@ Choose `dsh.runtime.integrityPolicy` in VS Code User Settings on the Extension H
 - **permissive** shows a notification for unpinned versions and still asks about mismatches or unverifiable launchers.
 - **strict** requires a matching project pin even if you previously trusted the package.
 
-Use **View details** to compare hashes, **Allow once** for this operation or **Trust this package** to remember its content. Close the prompt to cancel. A changed digest requires a new decision. Unverifiable launchers cannot be remembered. Open **JaboDSH: Manage Trusted DSH Packages** in the Command Palette to revoke a saved decision. Background update checks skip probes requiring consent. Malformed archives, wrong package identities and files changed during installation require a fresh download.
+Use **View details** to compare hashes, **Allow once** for this operation or **Trust this package** to remember its content. Close the prompt to cancel. If you cancel the operation elsewhere, the native prompt may stay visible. Any later response is ignored. A changed digest requires a new decision. Unverifiable launchers cannot be remembered. Open **JaboDSH: Manage Trusted DSH Packages** in the Command Palette to revoke a saved decision. Background update checks skip probes requiring consent. Malformed archives, wrong package identities and files changed during installation require a fresh download.
 
 ## Connect to an external instance
 

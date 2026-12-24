@@ -98,6 +98,21 @@ describe('DSH runtime integrity', () => {
     await writeFile(path.join(root, 'lib/logic.js'), 'replacement')
     await expect(verifyInstalledPackage(target, evidence)).rejects.toThrow(/do not match/)
   })
+  it('rejects ambiguous archive paths, wrong identities and oversized version labels', async () => {
+    const { file } = await fixture()
+    await writeFile(file, archive({ ...data, 'lib/BIN.js': 'another entry' }))
+    await expect(inspectArchive(file, version)).rejects.toThrow()
+    for (const [name, label] of [
+      ['other-package', version],
+      ['@deepseek-ai/dsh', '1.0.0-' + 'x'.repeat(128)],
+    ] as const) {
+      await writeFile(
+        file,
+        archive({ ...data, 'package.json': JSON.stringify({ name, version: label, bin: 'lib/bin.js' }) }),
+      )
+      await expect(inspectArchive(file, label)).rejects.toThrow()
+    }
+  })
   it('asks before the first probe and stops discovery on refusal, including cached hints', async () => {
     const { trust, warning } = setup()
     const executeVersion = vi.fn(() => Promise.resolve(version))
@@ -116,6 +131,100 @@ describe('DSH runtime integrity', () => {
     expect(await locator.verifyNpmGlobalRuntime(version)).toBe(false)
     expect(executeVersion).not.toHaveBeenCalled()
   })
+  it('skips aliases of a declined executable in hints, PATH and npm while allowing other targets', async () => {
+    const executeVersion = vi.fn(() => Promise.resolve(version))
+    const locator = new DshRuntimeLocator({
+      os: 'linux',
+      configuredPath: () => '/configured/dsh',
+      pathEntries: () => ['/alias'],
+      lastKnownRuntimePath: () => ({ path: '/hint/dsh', source: 'path' }),
+      fileExists: () => Promise.resolve(true),
+      npmGlobalPrefix: () => Promise.resolve('/global'),
+      canonicalTarget: (file) =>
+        Promise.resolve(file === '/global/node_modules/.bin/dsh' ? '/different/dsh' : '/declined/dsh'),
+      confirmRuntimePath: () => Promise.resolve(false),
+      executeVersion,
+    })
+    await expect(locator.locate()).resolves.toMatchObject({
+      runtime: { executable: '/global/node_modules/.bin/dsh' },
+    })
+    expect(executeVersion).toHaveBeenCalledExactlyOnceWith(
+      '/global/node_modules/.bin/dsh',
+      expect.any(AbortSignal),
+    )
+  })
+  it('discards a late configured path approval after the lookup is cancelled', async () => {
+    const { trust, warning } = setup()
+    const controller = new AbortController()
+    const remember = vi.fn(() => Promise.resolve())
+    const executeVersion = vi.fn(() => Promise.resolve(version))
+    let answer!: (choice: string) => void
+    warning.mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        answer = resolve
+      }),
+    )
+    const locator = new DshRuntimeLocator({
+      os: 'linux',
+      configuredPath: () => '/configured/dsh',
+      pathEntries: () => [],
+      fileExists: () => Promise.resolve(true),
+      npmGlobalPrefix: () => Promise.resolve(undefined),
+      confirmRuntimePath: (file, _interactive, signal) => trust.confirmPath(file, remember, signal),
+      executeVersion,
+    })
+    const pending = locator.locate(controller.signal)
+    await Promise.resolve()
+    expect(warning).toHaveBeenCalledOnce()
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    answer('Run DSH executable')
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(remember).not.toHaveBeenCalled()
+    expect(executeVersion).not.toHaveBeenCalled()
+  })
+  it.each(['unknown', 'mismatch'])(
+    'cancels a pending %s prompt before a late trust decision',
+    async (status) => {
+      const { trust, warning, error, state } = setup()
+      const controller = new AbortController()
+      const { signal } = controller
+      const remove = vi.spyOn(signal, 'removeEventListener')
+      const dialog = status === 'unknown' ? warning : error
+      let answer!: (value: string) => void
+      dialog.mockReturnValueOnce(
+        new Promise<string>((resolve) => {
+          answer = resolve
+        }),
+      )
+      const reason = new Error('Disconnected')
+      const proceed = vi.fn<() => void>()
+      const operation = trust
+        .authorize(
+          assess({
+            version: status === 'unknown' ? version : DEFAULT_INSTALL_DSH_VERSION,
+            tree: '0'.repeat(64),
+            entry: 'lib/bin.js',
+          }),
+          true,
+          signal,
+        )
+        .then(proceed, (err: unknown) => err)
+      expect(dialog).toHaveBeenCalledOnce()
+      controller.abort(reason)
+      const outcome = await Promise.race([
+        operation,
+        new Promise((resolve) => setImmediate(() => resolve('pending'))),
+      ])
+      answer('Trust this package')
+      await operation
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(outcome).toBe(reason)
+      expect(proceed).not.toHaveBeenCalled()
+      expect(state.size).toBe(0)
+      expect(remove).toHaveBeenCalledWith('abort', expect.any(Function))
+    },
+  )
   it('rejects a replacement while the native prompt is open', async () => {
     const { target } = await fixture()
     const { trust, warning } = setup()

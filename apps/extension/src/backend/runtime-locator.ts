@@ -13,6 +13,7 @@ export interface RuntimeLocatorDependencies {
   readonly pathEntries: () => readonly string[]
   readonly npmGlobalPrefix: (signal?: AbortSignal) => Promise<string | undefined>
   readonly fileExists: (path: string) => Promise<boolean>
+  readonly canonicalTarget?: (executable: string) => Promise<string | undefined>
   readonly authorizeProbe?: (
     path: string,
     signal: AbortSignal | undefined,
@@ -34,7 +35,7 @@ export interface RuntimeLocatorDependencies {
    * ordinary scan never executes an unconfirmed path. Absent for tests and for
    * embedders that do not expose a UI.
    */
-  readonly confirmRuntimePath?: (path: string, interactive: boolean) => Promise<boolean>
+  readonly confirmRuntimePath?: (path: string, interactive: boolean, signal?: AbortSignal) => Promise<boolean>
   /**
    * Reports a candidate that exists but cannot report a version, so a broken
    * install stays diagnosable once its failure is classified instead of thrown.
@@ -90,6 +91,7 @@ export class DshRuntimeLocator implements RuntimeLocator {
     if (signal?.aborted === true) throw runtimeDetectionCancelled(signal)
     const locations: string[] = []
     const candidates = this.candidates(undefined)
+    let available = this.dependencies.fileExists
     const configured = candidates.find((candidate) => candidate.source === 'configured')
     // An explicit executable is an operator decision.  If it exists but is
     // an incompatible version, surface that fact instead of silently falling
@@ -98,7 +100,7 @@ export class DshRuntimeLocator implements RuntimeLocator {
       const approved =
         this.dependencies.confirmRuntimePath === undefined
           ? true
-          : await this.dependencies.confirmRuntimePath(configured.path, interactive)
+          : await this.dependencies.confirmRuntimePath(configured.path, interactive, signal)
       if (approved) {
         this.rememberLocation(locations, configured.path)
         const result = {
@@ -107,6 +109,20 @@ export class DshRuntimeLocator implements RuntimeLocator {
         }
         if (result.runtime.supported) this.memoize(result, configured.path, 'configured')
         return result
+      }
+      // A declined launcher may also appear under another shim or symlink.
+      // Keep unrelated PATH fallbacks available without probing that target.
+      const canonical = this.dependencies.canonicalTarget
+      if (canonical) {
+        const rejected = await canonical(configured.path)
+        if (rejected) {
+          const key = runtimePathKey(rejected, this.dependencies.os)
+          available = async (file) => {
+            if (!(await this.dependencies.fileExists(file))) return false
+            const target = await canonical(file)
+            return !!target && runtimePathKey(target, this.dependencies.os) !== key
+          }
+        }
       }
     }
 
@@ -122,7 +138,7 @@ export class DshRuntimeLocator implements RuntimeLocator {
           runtimePathKey(configured.path, this.dependencies.os))
     ) {
       const hintPath = pathApi(this.dependencies.os).normalize(hint.path)
-      if (await this.dependencies.fileExists(hintPath)) {
+      if (await available(hintPath)) {
         this.rememberLocation(locations, hintPath)
         let hinted: DshRuntime | undefined
         try {
@@ -145,6 +161,7 @@ export class DshRuntimeLocator implements RuntimeLocator {
 
     const initial = await this.findSupported(
       candidates.filter((candidate) => candidate !== configured),
+      available,
       locations,
       signal,
       interactive,
@@ -173,7 +190,7 @@ export class DshRuntimeLocator implements RuntimeLocator {
             runtimePathKey(candidate.path, this.dependencies.os),
         ),
     )
-    const npmRuntime = await this.findSupported(npmCandidates, locations, signal, interactive)
+    const npmRuntime = await this.findSupported(npmCandidates, available, locations, signal, interactive)
     const runtime =
       npmRuntime.runtime?.supported === true ? npmRuntime.runtime : (initial.runtime ?? npmRuntime.runtime)
     if (runtime === undefined) {
@@ -249,6 +266,7 @@ export class DshRuntimeLocator implements RuntimeLocator {
 
   private async findSupported(
     candidates: readonly Candidate[],
+    available: RuntimeLocatorDependencies['fileExists'],
     locations: string[],
     signal?: AbortSignal,
     interactive = true,
@@ -257,7 +275,7 @@ export class DshRuntimeLocator implements RuntimeLocator {
     let timeout: AppError | undefined
     for (const candidate of candidates) {
       if (signal?.aborted === true) throw runtimeDetectionCancelled(signal)
-      if (!(await this.dependencies.fileExists(candidate.path))) continue
+      if (!(await available(candidate.path))) continue
       // Report only runtime candidates that actually exist. Listing every
       // derived candidate from PATH makes the diagnostic look like a
       // successful search while hiding the one path that matters.

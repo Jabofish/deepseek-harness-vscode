@@ -89,6 +89,26 @@ async function inspectTarget(
   return { result: assess(evidence), fingerprint }
 }
 
+// VS Code cannot dismiss an open message dialog programmatically. Stop
+// waiting on cancellation and ignore any later choice from that dialog.
+async function waitForChoice(
+  dialog: Thenable<string | undefined>,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  if (!signal) return dialog
+  let onAbort!: () => void
+  const cancelled = new Promise<undefined>((resolve) => {
+    onAbort = () => resolve(undefined)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    return await Promise.race([dialog, cancelled])
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+  }
+}
+
 export class RuntimeTrust {
   private readonly launches = new WeakMap<
     DshRuntime,
@@ -100,6 +120,29 @@ export class RuntimeTrust {
     private readonly policy: () => IntegrityPolicy,
     private readonly zh: boolean,
   ) {}
+
+  public async confirmPath(
+    candidate: string,
+    remember: (file: string) => Promise<void>,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    signal?.throwIfAborted()
+    const action = this.zh ? '运行 DSH 可执行文件' : 'Run DSH executable'
+    const choice = await waitForChoice(
+      this.window.showWarningMessage(
+        this.zh
+          ? `JaboDSH 将运行 ${candidate} 来检测 DSH。请仅在你本人设置了此路径时继续。`
+          : `JaboDSH will run ${candidate} to detect the DSH runtime. Only continue if you set this path yourself.`,
+        { modal: true },
+        action,
+      ),
+      signal,
+    )
+    signal?.throwIfAborted()
+    if (choice !== action) return false
+    await remember(candidate)
+    return true
+  }
 
   public async authorize(result: Assessment, interactive: boolean, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted()
@@ -163,12 +206,15 @@ export class RuntimeTrust {
             .filter(Boolean)
             .join('\n')
         : description
-      const choice = await show(
-        message,
-        { modal: true, detail },
-        once,
-        ...(evidence ? [trust] : []),
-        ...(expanded ? [] : [details]),
+      const choice = await waitForChoice(
+        show(
+          message,
+          { modal: true, detail },
+          once,
+          ...(evidence ? [trust] : []),
+          ...(expanded ? [] : [details]),
+        ),
+        signal,
       )
       signal?.throwIfAborted()
       if (choice === details) {

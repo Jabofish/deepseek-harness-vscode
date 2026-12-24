@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstat, open, readdir, realpath } from 'node:fs/promises'
+import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
@@ -61,6 +61,7 @@ function metadata(data: Uint8Array): { version: string; entry: string } {
     pkg.name !== DSH_PACKAGE_NAME ||
     !('version' in pkg) ||
     typeof pkg.version !== 'string' ||
+    pkg.version.length > 128 ||
     !isDshPackageVersion(pkg.version) ||
     !('bin' in pkg)
   )
@@ -159,18 +160,20 @@ export async function inspectInstalled(target: string, signal?: AbortSignal): Pr
         const names: string[] = []
         let remaining = limit
         let count = 0
-        const walk = async (directory: string): Promise<void> => {
+        // Bound enumeration itself, including directories with many non-package files.
+        const directories = [root]
+        for (const directory of directories) {
           signal?.throwIfAborted()
-          for (const item of await readdir(directory, { withFileTypes: true })) {
+          for await (const item of await opendir(directory)) {
+            signal?.throwIfAborted()
             if (directory === root && item.name === 'node_modules') continue
             if (++count > maxFiles) throw new Error('Too many files.')
             const file = path.join(directory, item.name)
-            if (item.isDirectory()) await walk(file)
+            if (item.isDirectory()) directories.push(file)
             else if (item.isFile()) names.push(file)
             else throw new Error('Unexpected runtime file.')
           }
         }
-        await walk(root)
         const files = new Map<string, string>()
         for (let i = 0; i < names.length; i += 12) {
           signal?.throwIfAborted()

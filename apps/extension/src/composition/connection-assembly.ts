@@ -40,7 +40,7 @@ import { WindowsProcessDiscoveryProvider } from '../backend/discovery/windows-pr
 import { DshProcessSupervisor } from '../backend/process-supervisor.js'
 import type { RedactedDiagnostics } from '../backend/diagnostics.js'
 import { DshRuntimeLocator, readStoredRuntimePath, runtimePathKey } from '../backend/runtime-locator.js'
-import { resolveNpmExecutable } from '../backend/runtime-paths.js'
+import { isLocalRuntimePath, resolveNpmExecutable } from '../backend/runtime-paths.js'
 import { resolveWindowsShim, type ResolvedExecutable } from '../backend/windows-shim.js'
 import type { VsCodeConfigurationSource } from '../config/configuration-source.js'
 import { normalizeServerUrl } from '../config/configuration-source.js'
@@ -156,7 +156,11 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
   ): Promise<T> => {
     const resolved = resolveRuntime(executable)
     const target = resolved.prefixArgs[0] ?? resolved.executable
+    if (!isLocalRuntimePath(target, platform()))
+      throw integrityError('The DSH launcher must point to a local file.')
     const actual = await realpath(target)
+    if (!isLocalRuntimePath(actual, platform()))
+      throw integrityError('The DSH launcher must resolve to a local file.')
     const result = await check(actual)
     const current = resolveRuntime(executable)
     if (
@@ -168,6 +172,13 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
     return result
   }
   const runtimeLocator = new DshRuntimeLocator({
+    canonicalTarget: async (executable) => {
+      const resolved = resolveRuntime(executable)
+      const target = resolved.prefixArgs[0] ?? resolved.executable
+      if (!isLocalRuntimePath(target, platform())) return undefined
+      const actual = await realpath(target).catch(() => undefined)
+      return actual && isLocalRuntimePath(actual, platform()) ? actual : undefined
+    },
     authorizeProbe: (executable, signal, interactive, expected) =>
       checkRuntimeTarget(executable, async (target) => {
         if (expected) {
@@ -184,7 +195,7 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
     rememberRuntimePath: (hint) => {
       void context.globalState.update(RUNTIME_PATH_STATE_KEY, hint)
     },
-    confirmRuntimePath: async (candidate, interactive) => {
+    confirmRuntimePath: async (candidate, interactive, signal) => {
       const key = runtimePathKey(candidate, platform())
       const approved = readApprovedRuntimePaths(
         context.globalState.get<unknown>(APPROVED_RUNTIME_PATHS_STATE_KEY),
@@ -192,15 +203,7 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
       if (approved.includes(key)) return true
       if (!interactive) throw integrityError('The configured DSH path requires approval.')
       // Approve the configured path separately from the package contents.
-      const action = 'Run DSH executable'
-      const confirmed =
-        (await vscode.window.showWarningMessage(
-          `JaboDSH will run ${candidate} to detect the DSH runtime. Only continue if you set this path yourself.`,
-          { modal: true },
-          action,
-        )) === action
-      if (confirmed) await rememberApprovedExecutable(candidate)
-      return confirmed
+      return trust.confirmPath(candidate, rememberApprovedExecutable, signal)
     },
     logProbeFailure: (failure) =>
       diagnostics.log('warn', 'runtime-probe-failed', {
@@ -582,8 +585,9 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
         ) {
           appendInstallStatus('The installed DSH executable could not be verified.')
           throw new AppError({
-            code: 'PROCESS_FAILED',
-            message: 'DSH installation finished, but verification failed. Retry installation.',
+            code: 'DSH_NOT_FOUND',
+            context: { operation: 'runtime.install', reason: 'verify-failed' },
+            message: 'DSH installation finished, but the installed executable could not be verified.',
             retryable: true,
           })
         }
