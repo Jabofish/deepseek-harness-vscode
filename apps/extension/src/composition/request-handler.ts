@@ -1155,12 +1155,23 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     const isCurrent = (): boolean => !signal.aborted && surfaces.get(surfaceId) === surface
     // Send the existing connection before the assignment starts session.open.
     // A new editor should immediately show its chat instead of startup UI.
-    await postEventTo(
+    let snapshotDelivered = await postEventTo(
       surfaceId,
       'connection.snapshot',
       publicState(coordinator.getState(), diagnostics.connectionOutput?.()),
       isCurrent,
     )
+    // The surface just completed its ready handshake, so a dropped control frame
+    // must not silently strand the indicator: retry the authoritative snapshot
+    // once before giving up, re-reading state so the payload stays fresh.
+    if (!snapshotDelivered) {
+      snapshotDelivered = await postEventTo(
+        surfaceId,
+        'connection.snapshot',
+        publicState(coordinator.getState(), diagnostics.connectionOutput?.()),
+        isCurrent,
+      )
+    }
     if (kind === 'editor' && isCurrent()) await publishEditorVisibility(surface)
     const { sessionId } = surface
     const parentSessionId =
