@@ -511,7 +511,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
     const child = entry.kind === 'child' ? entry : undefined
     const diagnostic = entry.kind === 'diagnostic' ? entry : undefined
     const status: AgentFlowStatus =
-      diagnostic !== undefined
+      diagnostic !== undefined || child?.mode === 'external'
         ? 'unavailable'
         : child?.activity === 'running' || child?.activity === 'inactive'
           ? child.activity
@@ -526,7 +526,7 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
       child === undefined
         ? undefined
         : childLabels.length > 0
-          ? childLabels.join(' · ')
+          ? sanitizeLabel(childLabels.join(' · '))
           : sanitizeLabel(child.id)
     const name = child === undefined ? undefined : sanitizeLabel(child.name)
     const taskLabel = child === undefined ? undefined : sanitizeLabel(child.label)
@@ -967,7 +967,32 @@ export function buildAgentFlow(source: AgentFlowSource): AgentFlowProjection {
   }
 
   if (timelineCapacity > 0) {
-    for (const node of nodes) processNode(node)
+    // Timing records can outlive their messages. Flush older boundaries before
+    // the request, while keeping the request ahead of its own turn.
+    let lookahead = 0
+    for (const [index, node] of nodes.entries()) {
+      if (isRecord(node) && node.kind === 'user-message' && pendingTurnIndex < pendingTurns.length) {
+        lookahead = Math.max(index + 1, lookahead)
+        while (lookahead < nodes.length) {
+          const next = nodes[lookahead]
+          const turn = !isRecord(next)
+            ? undefined
+            : nonNegativeInt(
+                next.kind === 'tool' && isRecord(next.tool)
+                  ? next.tool.turn
+                  : next?.kind === 'assistant-message' || next?.kind === 'turn-terminal'
+                    ? next.turn
+                    : undefined,
+              )
+          if (turn !== undefined) {
+            emitPendingTurnsBefore(turn)
+            break
+          }
+          lookahead++
+        }
+      }
+      processNode(node)
+    }
     emitPendingTurnsBefore()
   } else if (nodes.length > 0 || pendingTurns.length > 0) {
     truncated = true
@@ -1355,7 +1380,7 @@ function nonNegativeInt(value: unknown): number | undefined {
 }
 
 function epochMs(value: unknown): number | undefined {
-  return nonNegativeInt(value)
+  return typeof value === 'number' && value <= 8_640_000_000_000_000 ? nonNegativeInt(value) : undefined
 }
 
 function isoTime(value: unknown): number | undefined {
@@ -1424,6 +1449,8 @@ const SENSITIVE_TEXT_PATTERN =
   /\b((?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|auth[_ -]?token|authorization|password|secret(?:[_ -]?key)?|private[_ -]?key|token|prompt|body|response)\b["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&]+)/giu
 
 /** Bounded single-line label; removes control characters, absolute paths and credential-shaped text. */
+export { sanitizeLabel as sanitizeAgentFlowLabel }
+
 function sanitizeLabel(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const sanitized = sanitizeLabelText(value.slice(0, AGENT_FLOW_MAX_INPUT_LABEL_LENGTH))

@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SubagentCatalog, SubagentView } from '@dsh-vscode/domain'
 import type { AgentFlowPayload, AgentFlowProjection, TimelineNode, TimelineState } from '@dsh-vscode/timeline'
+import { buildAgentFlow } from '@dsh-vscode/timeline'
 import { FlowView, type FlowViewProps } from './FlowView.js'
 
 type LoadAgentFlow = NonNullable<FlowViewProps['loadAgentFlow']>
@@ -399,9 +400,9 @@ async function renderLoadedView(overrides: Partial<FlowViewProps> = {}): Promise
     ...overrides,
   })
   await waitFor(() => {
-    expect(view.container.querySelector('[data-flow-node-id="model:s0"]')).not.toBeNull()
-    expect(view.container.querySelector('[data-flow-node-id="model:admin"]')).not.toBeNull()
-    expect(view.container.querySelector('[data-flow-node-id="model:s1"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-flow-node-id="model:s0~agent:superadmin0"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-flow-node-id="model:admin~agent:admin"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-flow-node-id="model:s1~agent:superadmin1"]')).not.toBeNull()
   })
   return { view, ...loaders }
 }
@@ -556,7 +557,7 @@ describe('FlowView causal agent graph', () => {
     expect(tool1.dataset.flowRole).toBe('tool')
     expect(tool1.textContent).toContain('Tool')
     expect(tool1.textContent).toContain('shell · t1')
-    expect(tool1.textContent).toContain('0s')
+    expect(tool1.textContent).toContain('500ms')
     expect(tool1.querySelector('.dsh-icon')).not.toBeNull()
     const userCard = card(container, 'user:u1')
     expect(userCard.dataset.flowRole).toBe('user')
@@ -936,24 +937,32 @@ describe('FlowView causal agent graph', () => {
   it('clears a selected hidden descendant, keeps the nested list full, and resets collapse state on session change', async () => {
     const { view } = await renderLoadedView()
     const { container } = view
-    fireEvent.click(card(container, 'model:s0'))
+    fireEvent.click(card(container, 'model:s0~agent:superadmin0'))
     expect(screen.getByRole('region', { name: 'Details for deepseek-chat' })).toBeDefined()
     fireEvent.click(toggle(container, 'subagent:superadmin0'))
     expect(screen.queryByRole('region')).toBeNull()
-    expect(container.querySelector('[data-flow-card="true"][data-flow-node-id="model:s0"]')).toBeNull()
+    expect(
+      container.querySelector('[data-flow-card="true"][data-flow-node-id="model:s0~agent:superadmin0"]'),
+    ).toBeNull()
     expect(containerShell(container, 'subagent:superadmin0')).toBeDefined()
 
     fireEvent.click(screen.getByRole('button', { name: 'List' }))
     const list = screen.getByRole('group', { name: 'Agent flow list' })
     expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(21)
-    expect(list.querySelector('[data-flow-node-id="model:s0"]')).not.toBeNull()
-    expect(list.querySelector('[data-flow-node-id="model:admin"]')).not.toBeNull()
+    expect(list.querySelector('[data-flow-node-id="model:s0~agent:superadmin0"]')).not.toBeNull()
+    expect(list.querySelector('[data-flow-node-id="model:admin~agent:admin"]')).not.toBeNull()
     expect(list.querySelectorAll('[data-flow-node-toggle]')).toHaveLength(0)
     expect(
-      list.querySelector('[data-flow-node-id="model:s0"]')?.closest('li')?.getAttribute('data-flow-depth'),
+      list
+        .querySelector('[data-flow-node-id="model:s0~agent:superadmin0"]')
+        ?.closest('li')
+        ?.getAttribute('data-flow-depth'),
     ).toBe('2')
     expect(
-      list.querySelector('[data-flow-node-id="model:admin"]')?.closest('li')?.getAttribute('data-flow-depth'),
+      list
+        .querySelector('[data-flow-node-id="model:admin~agent:admin"]')
+        ?.closest('li')
+        ?.getAttribute('data-flow-depth'),
     ).toBe('3')
     fireEvent.click(screen.getByRole('button', { name: 'Diagram' }))
     expect(toggle(container, 'subagent:superadmin0').getAttribute('aria-expanded')).toBe('false')
@@ -991,7 +1000,7 @@ describe('FlowView causal agent graph', () => {
     fireEvent.click(card(container, 'tool:t1'))
     const toolDetails = screen.getByRole('region', { name: 'Details for shell · t1' })
     expect(factValue(toolDetails, 'Step model')).toBe('deepseek-chat')
-    expect(factValue(toolDetails, 'Duration')).toBe('0s')
+    expect(factValue(toolDetails, 'Duration')).toBe('500ms')
     expect(within(toolDetails).queryByText('Usage', { selector: 'dt' })).toBeNull()
     expect(within(toolDetails).getByText(/Tool subcall/u)).toBeDefined()
 
@@ -1044,12 +1053,12 @@ describe('FlowView causal agent graph', () => {
     const s0Shell = containerShell(container, 'subagent:superadmin0')
     expect(s0Shell.dataset.flowDepth).toBe('2')
     expect(s0Shell.dataset.flowParentContainer).toBe('workflow:wf-1:member:1')
-    expect(card(container, 'turn:s0').dataset.flowContainerId).toBe('subagent:superadmin0')
-    expect(card(container, 'turn:s0').dataset.flowDepth).toBe('3')
-    expect(card(container, 'model:s0').dataset.flowContainerId).toBe('subagent:superadmin0')
-    expect(card(container, 'tool:s0').dataset.flowContainerId).toBe('subagent:superadmin0')
-    expect(parseFloat(card(container, 'model:s0').style.top)).toBeGreaterThan(
-      parseFloat(card(container, 'turn:s0').style.top),
+    expect(card(container, 'turn:s0~agent:superadmin0').dataset.flowContainerId).toBe('subagent:superadmin0')
+    expect(card(container, 'turn:s0~agent:superadmin0').dataset.flowDepth).toBe('3')
+    expect(card(container, 'model:s0~agent:superadmin0').dataset.flowContainerId).toBe('subagent:superadmin0')
+    expect(card(container, 'tool:s0~agent:superadmin0').dataset.flowContainerId).toBe('subagent:superadmin0')
+    expect(parseFloat(card(container, 'model:s0~agent:superadmin0').style.top)).toBeGreaterThan(
+      parseFloat(card(container, 'turn:s0~agent:superadmin0').style.top),
     )
 
     const adminShell = containerShell(container, 'spawn:agent:admin')
@@ -1057,14 +1066,14 @@ describe('FlowView causal agent graph', () => {
     expect(adminShell.dataset.flowParentContainer).toBe('subagent:superadmin0')
     expect(adminShell.getAttribute('data-synthetic')).toBe('true')
     expect(nodeButton(container, 'spawn:agent:admin').textContent).toContain('admin · Check patch')
-    expect(card(container, 'turn:admin').dataset.flowContainerId).toBe('spawn:agent:admin')
-    expect(card(container, 'model:admin').dataset.flowContainerId).toBe('spawn:agent:admin')
+    expect(card(container, 'turn:admin~agent:admin').dataset.flowContainerId).toBe('spawn:agent:admin')
+    expect(card(container, 'model:admin~agent:admin').dataset.flowContainerId).toBe('spawn:agent:admin')
 
     expect(containerShell(container, 'subagent:superadmin1').dataset.flowParentContainer).toBe(
       'agent:session-1',
     )
-    expect(card(container, 'turn:s1').dataset.flowContainerId).toBe('subagent:superadmin1')
-    expect(card(container, 'model:s1').dataset.flowContainerId).toBe('subagent:superadmin1')
+    expect(card(container, 'turn:s1~agent:superadmin1').dataset.flowContainerId).toBe('subagent:superadmin1')
+    expect(card(container, 'model:s1~agent:superadmin1').dataset.flowContainerId).toBe('subagent:superadmin1')
     for (const id of ['subagent:superadmin0', 'subagent:superadmin1', 'spawn:agent:admin']) {
       expect(container.querySelector(`[data-flow-card="true"][data-flow-node-id="${id}"]`)).toBeNull()
     }
@@ -1096,7 +1105,7 @@ describe('FlowView causal agent graph', () => {
       />,
     )
     await waitFor(() => expect(container.querySelector('[data-flow-node-id="user:u2"]')).not.toBeNull())
-    expect(container.querySelector('[data-flow-node-id="model:admin"]')).not.toBeNull()
+    expect(container.querySelector('[data-flow-node-id="model:admin~agent:admin"]')).not.toBeNull()
     expect(loadAgentFlow.mock.calls.length).toBe(callsBefore)
     expectNoDeepContent(container)
   })
@@ -1118,14 +1127,14 @@ describe('FlowView causal agent graph', () => {
         '[data-flow-child-status="agent:superadmin0"]',
       )?.textContent,
     ).toContain('Loading child agent')
-    expect(container.querySelector('[data-flow-node-id="model:s0"]')).toBeNull()
+    expect(container.querySelector('[data-flow-node-id="model:s0~agent:superadmin0"]')).toBeNull()
     await act(async () => {
       s0.resolve(superadmin0Projection)
       await s0.promise
     })
     await waitFor(() => {
-      expect(card(container, 'model:s0')).toBeDefined()
-      expect(container.querySelector('[data-flow-node-id="model:admin"]')).not.toBeNull()
+      expect(card(container, 'model:s0~agent:superadmin0')).toBeDefined()
+      expect(container.querySelector('[data-flow-node-id="model:admin~agent:admin"]')).not.toBeNull()
     })
     expect(
       containerHeader(container, 'subagent:superadmin0').querySelector('[data-flow-child-status]')
@@ -1166,8 +1175,8 @@ describe('FlowView causal agent graph', () => {
     expect(retry?.getAttribute('aria-label')).toBe('Retry superadmin0 · Prepare parser')
     fireEvent.click(retry!)
     await waitFor(() => {
-      expect(card(container, 'model:s0')).toBeDefined()
-      expect(container.querySelector('[data-flow-node-id="model:admin"]')).not.toBeNull()
+      expect(card(container, 'model:s0~agent:superadmin0')).toBeDefined()
+      expect(container.querySelector('[data-flow-node-id="model:admin~agent:admin"]')).not.toBeNull()
     })
     expect(
       containerHeader(container, 'subagent:superadmin0').querySelector('[data-flow-child-retry]'),
@@ -1192,8 +1201,8 @@ describe('FlowView causal agent graph', () => {
     expect(screen.queryByRole('region')).toBeNull()
     await waitFor(() => expect(loadAgentFlow.mock.calls.length).toBeGreaterThan(before))
     expect(loadAgentChildren).toHaveBeenCalledWith('session-1', expect.any(AbortSignal))
-    await waitFor(() => expect(card(container, 'model:s0')).toBeDefined())
-    expect(card(container, 'model:admin')).toBeDefined()
+    await waitFor(() => expect(card(container, 'model:s0~agent:superadmin0')).toBeDefined())
+    expect(card(container, 'model:admin~agent:admin')).toBeDefined()
   })
 
   it('aborts child reads on unmount and ignores stale results after a session switch', async () => {
@@ -1250,7 +1259,7 @@ describe('FlowView causal agent graph', () => {
       await switchPending.promise
     })
     expect(switched.container.querySelector('[data-flow-container-header="subagent:superadmin0"]')).toBeNull()
-    expect(switched.container.querySelector('[data-flow-node-id="model:s0"]')).toBeNull()
+    expect(switched.container.querySelector('[data-flow-node-id="model:s0~agent:superadmin0"]')).toBeNull()
     switched.unmount()
   })
 
@@ -1258,7 +1267,7 @@ describe('FlowView causal agent graph', () => {
     const onShowInConversation = vi.fn()
     const { view } = await renderLoadedView({ onShowInConversation })
     const { container } = view
-    fireEvent.click(card(container, 'model:s0'))
+    fireEvent.click(card(container, 'model:s0~agent:superadmin0'))
     const childDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
     expect(factValue(childDetails, 'Agent')).toBe('orchestrator · superadmin0 · Prepare parser')
     const childLink = within(childDetails).getByRole('button', { name: 'Show in conversation' })
@@ -1296,14 +1305,16 @@ describe('FlowView causal agent graph', () => {
     fireEvent.click(screen.getByRole('button', { name: 'List' }))
     const list = screen.getByRole('group', { name: 'Agent flow list' })
     expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(21)
-    const modelRow = list.querySelector('[data-flow-node-id="model:s0"]')?.closest('li')
+    const modelRow = list.querySelector('[data-flow-node-id="model:s0~agent:superadmin0"]')?.closest('li')
     expect(modelRow?.textContent).toContain('Agent: orchestrator · superadmin0 · Prepare parser')
     expect(modelRow?.getAttribute('data-flow-depth')).toBe('2')
-    const adminRow = list.querySelector('[data-flow-node-id="model:admin"]')?.closest('li')
+    const adminRow = list.querySelector('[data-flow-node-id="model:admin~agent:admin"]')?.closest('li')
     expect(adminRow?.textContent).toContain('Agent: admin · Check patch')
     expect(adminRow?.getAttribute('data-flow-depth')).toBe('3')
     expect(list.querySelector('[data-flow-node-toggle]')).toBeNull()
-    fireEvent.click(list.querySelector<HTMLButtonElement>('[data-flow-node-id="model:s0"]')!)
+    fireEvent.click(
+      list.querySelector<HTMLButtonElement>('[data-flow-node-id="model:s0~agent:superadmin0"]')!,
+    )
     const listDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
     expect(
       within(listDetails).getByRole('button', { name: 'Show in conversation' }).hasAttribute('disabled'),
@@ -1364,7 +1375,7 @@ describe('FlowView causal agent graph', () => {
 
     let keyEvent = keyboardEvent({ key: '+', code: 'Equal', ctrlKey: true, shiftKey: true })
     act(() => {
-      document.body.dispatchEvent(keyEvent)
+      buttonByName('Zoom in').dispatchEvent(keyEvent)
     })
     expect(keyEvent.defaultPrevented).toBe(true)
     expect(zoomValue(container).textContent).toBe('120%')
@@ -1376,7 +1387,7 @@ describe('FlowView causal agent graph', () => {
     expect(zoomValue(container).textContent).toBe('130%')
     keyEvent = keyboardEvent({ key: '0', code: 'Digit0', ctrlKey: true })
     act(() => {
-      document.body.dispatchEvent(keyEvent)
+      buttonByName('Zoom in').dispatchEvent(keyEvent)
     })
     expect(keyEvent.defaultPrevented).toBe(true)
     expect(zoomValue(container).textContent).toBe('100%')
@@ -1414,7 +1425,12 @@ describe('FlowView causal agent graph', () => {
 
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(screen.getByText('8 nodes')).toBeDefined()
-    for (const id of ['model:a1', 'model:s0', 'model:admin', 'model:s1'])
+    for (const id of [
+      'model:a1',
+      'model:s0~agent:superadmin0',
+      'model:admin~agent:admin',
+      'model:s1~agent:superadmin1',
+    ])
       expect(card(container, id)).toBeDefined()
     for (const id of [
       'user:u1',
@@ -1431,17 +1447,20 @@ describe('FlowView causal agent graph', () => {
       'spawn:agent:admin',
     ])
       expect(containerShell(container, id)).toBeDefined()
-    expect(edgesInto(container, 'model:s0')).toHaveLength(0)
+    expect(edgesInto(container, 'model:s0~agent:superadmin0')).toHaveLength(0)
 
     fireEvent.click(screen.getByRole('button', { name: 'List' }))
     expect(screen.getByRole('searchbox', { name: 'Search node titles' })).toBe(input)
     const list = screen.getByRole('group', { name: 'Agent flow list' })
     expect(list.querySelectorAll('[data-flow-node-id]')).toHaveLength(8)
-    expect(list.querySelector('[data-flow-node-id="model:s0"]')).not.toBeNull()
-    expect(list.querySelector('[data-flow-node-id="model:admin"]')).not.toBeNull()
+    expect(list.querySelector('[data-flow-node-id="model:s0~agent:superadmin0"]')).not.toBeNull()
+    expect(list.querySelector('[data-flow-node-id="model:admin~agent:admin"]')).not.toBeNull()
     expect(list.querySelector('[data-flow-node-id="user:u1"]')).toBeNull()
     expect(
-      list.querySelector('[data-flow-node-id="model:s0"]')?.closest('li')?.getAttribute('data-flow-depth'),
+      list
+        .querySelector('[data-flow-node-id="model:s0~agent:superadmin0"]')
+        ?.closest('li')
+        ?.getAttribute('data-flow-depth'),
     ).toBe('2')
 
     // Resolved preset/runtime/task container titles match; non-matching leaves hide.
@@ -1451,7 +1470,7 @@ describe('FlowView causal agent graph', () => {
     const presetList = screen.getByRole('group', { name: 'Agent flow list' })
     expect(presetList.querySelector('[data-flow-node-id="workflow:wf-1:member:1"]')).not.toBeNull()
     expect(presetList.querySelector('[data-flow-node-id="subagent:superadmin0"]')).not.toBeNull()
-    expect(presetList.querySelector('[data-flow-node-id="model:s0"]')).toBeNull()
+    expect(presetList.querySelector('[data-flow-node-id="model:s0~agent:superadmin0"]')).toBeNull()
 
     // Clearing the text and pressing Enter restores every node.
     fireEvent.change(input, { target: { value: '' } })
@@ -1462,7 +1481,7 @@ describe('FlowView causal agent graph', () => {
     ).toHaveLength(21)
     fireEvent.click(screen.getByRole('button', { name: 'Diagram' }))
     expect(card(container, 'user:u1')).toBeDefined()
-    expect(card(container, 'model:s1')).toBeDefined()
+    expect(card(container, 'model:s1~agent:superadmin1')).toBeDefined()
   })
 
   it('keeps matches inside collapsed contexts, clears hidden selection and restores state', async () => {
@@ -1470,7 +1489,7 @@ describe('FlowView causal agent graph', () => {
     const { container } = view
     const input = screen.getByRole('searchbox', { name: 'Search node titles' })
     fireEvent.click(toggle(container, 'workflow:wf-1:member:1'))
-    expect(container.querySelector('[data-flow-node-id="model:s0"]')).toBeNull()
+    expect(container.querySelector('[data-flow-node-id="model:s0~agent:superadmin0"]')).toBeNull()
     fireEvent.click(card(container, 'tool:t1'))
     expect(screen.getByRole('region', { name: 'Details for shell · t1' })).toBeDefined()
 
@@ -1478,7 +1497,7 @@ describe('FlowView causal agent graph', () => {
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(toggle(container, 'workflow:wf-1:member:1').getAttribute('aria-expanded')).toBe('true')
     expect(containerShell(container, 'workflow:wf-1:member:1').dataset.flowCollapsed).toBe('false')
-    expect(card(container, 'model:s0')).toBeDefined()
+    expect(card(container, 'model:s0~agent:superadmin0')).toBeDefined()
     // The selected node is hidden by the filter, so selection and details clear.
     expect(screen.queryByRole('region')).toBeNull()
     expect(container.querySelector('[data-flow-node-id="tool:t1"]')).toBeNull()
@@ -1488,10 +1507,10 @@ describe('FlowView causal agent graph', () => {
     expect(toggle(container, 'workflow:wf-1:member:1').getAttribute('aria-expanded')).toBe('false')
     expect(container.querySelector('[data-flow-container="subagent:superadmin0"]')).toBeNull()
     fireEvent.click(toggle(container, 'workflow:wf-1:member:1'))
-    expect(card(container, 'model:s0')).toBeDefined()
+    expect(card(container, 'model:s0~agent:superadmin0')).toBeDefined()
 
     // A still-visible selection survives applying another search.
-    fireEvent.click(card(container, 'model:s0'))
+    fireEvent.click(card(container, 'model:s0~agent:superadmin0'))
     expect(screen.getByRole('region', { name: 'Details for deepseek-chat' })).toBeDefined()
     fireEvent.change(input, { target: { value: 'deepseek-chat' } })
     fireEvent.keyDown(input, { key: 'Enter' })
@@ -1504,7 +1523,7 @@ describe('FlowView causal agent graph', () => {
     fireEvent.change(input, { target: { value: '' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(toggle(container, 'workflow:wf-1:member:1').getAttribute('aria-expanded')).toBe('false')
-    expect(container.querySelector('[data-flow-node-id="model:s0"]')).toBeNull()
+    expect(container.querySelector('[data-flow-node-id="model:s0~agent:superadmin0"]')).toBeNull()
     expect(screen.getByText('21 nodes')).toBeDefined()
 
     // A session switch resets the draft and applied query while keeping collapse defaults.
@@ -1692,7 +1711,7 @@ describe('FlowView causal agent graph', () => {
       'Orchestrator · superadmin0 · Prepare parser',
     )
     expect(memberRow?.textContent).toContain('Agent: Orchestrator · superadmin0 · Prepare parser')
-    const modelRow = list.querySelector('[data-flow-node-id="model:s0"]')?.closest('li')
+    const modelRow = list.querySelector('[data-flow-node-id="model:s0~agent:superadmin0"]')?.closest('li')
     expect(modelRow?.textContent).toContain('Agent: Orchestrator · superadmin0 · Prepare parser')
   })
 
@@ -1996,7 +2015,7 @@ describe('FlowView causal agent graph', () => {
     const { view } = await renderLoadedView({ loadAgentPayload })
     const { container } = view
     expect(loadAgentPayload).not.toHaveBeenCalled()
-    fireEvent.click(card(container, 'model:s0'))
+    fireEvent.click(card(container, 'model:s0~agent:superadmin0'))
     expect(loadAgentPayload).toHaveBeenCalledWith('superadmin0', 's0-model-row', expect.any(AbortSignal))
     const loadingDetails = screen.getByRole('region', { name: 'Details for deepseek-chat' })
     expect(within(loadingDetails).getByRole('status').textContent).toContain('Loading content')
@@ -2023,10 +2042,10 @@ describe('FlowView causal agent graph', () => {
     expect(details.querySelector('[data-flow-payload]')?.getAttribute('data-flow-payload')).toBe('truncated')
 
     fireEvent.click(card(container, 'model:a1'))
-    fireEvent.click(card(container, 'model:s0'))
+    fireEvent.click(card(container, 'model:s0~agent:superadmin0'))
     expect(loadAgentPayload.mock.calls.filter(([sessionId]) => sessionId === 'superadmin0')).toHaveLength(1)
 
-    fireEvent.click(card(container, 'tool:s0'))
+    fireEvent.click(card(container, 'tool:s0~agent:superadmin0'))
     await waitFor(() =>
       expect(
         screen
@@ -2061,7 +2080,7 @@ describe('FlowView causal agent graph', () => {
     })
     const { view } = await renderLoadedView({ loadAgentPayload })
     const { container } = view
-    fireEvent.click(card(container, 'model:s0'))
+    fireEvent.click(card(container, 'model:s0~agent:superadmin0'))
     const details = screen.getByRole('region', { name: 'Details for deepseek-chat' })
     await waitFor(() => expect(within(details).getByRole('alert')).toBeDefined())
     expect(details.querySelector('[data-flow-payload]')?.getAttribute('data-flow-payload')).toBe('error')
@@ -2085,7 +2104,7 @@ describe('FlowView causal agent graph', () => {
     })
     const { view } = await renderLoadedView({ loadAgentPayload })
     const { container } = view
-    fireEvent.click(card(container, 'model:s0'))
+    fireEvent.click(card(container, 'model:s0~agent:superadmin0'))
     expect(signal?.aborted).toBe(false)
     fireEvent.click(card(container, 'model:a1'))
     expect(signal?.aborted).toBe(true)
@@ -2111,7 +2130,7 @@ describe('FlowView causal agent graph', () => {
       return unmountPending.promise
     })
     const unmounted = await renderLoadedView({ loadAgentPayload: unmountLoad })
-    fireEvent.click(card(unmounted.view.container, 'model:s0'))
+    fireEvent.click(card(unmounted.view.container, 'model:s0~agent:superadmin0'))
     expect(unmountSignal?.aborted).toBe(false)
     unmounted.view.unmount()
     expect(unmountSignal?.aborted).toBe(true)
@@ -2125,7 +2144,7 @@ describe('FlowView causal agent graph', () => {
       return switchPending.promise
     })
     const switched = await renderLoadedView({ loadAgentPayload: switchLoad })
-    fireEvent.click(card(switched.view.container, 'model:s0'))
+    fireEvent.click(card(switched.view.container, 'model:s0~agent:superadmin0'))
     expect(switchSignal?.aborted).toBe(false)
     switched.view.rerender(
       <FlowView
@@ -2149,5 +2168,170 @@ describe('FlowView causal agent graph', () => {
     })
     expect(switched.view.container.textContent).not.toContain('STALE_AFTER_SWITCH')
     switched.view.unmount()
+  })
+})
+
+describe('Flow across session boundaries', () => {
+  const child = subagents[0]!
+  const response = nodes[1]!
+  const projectChild = (
+    sessionId: string,
+    messages: readonly TimelineNode[] = [],
+  ): Promise<AgentFlowProjection> =>
+    Promise.resolve(
+      buildAgentFlow({ sessionId, ownerAgentId: sessionId, parentSessionId: 'session-1', nodes: messages }),
+    )
+
+  it('keeps identical turns, edges and payload sources separate', async () => {
+    const load = vi
+      .fn<LoadAgentPayload>()
+      .mockResolvedValue({ kind: 'message', role: 'assistant', markdown: 'child reply', truncated: false })
+    const { container } = renderView({
+      subagents: [child],
+      loadAgentFlow: (id) => projectChild(id, [response]),
+      loadAgentPayload: load,
+    })
+    const copy = await waitFor(() => card(container, 'model:a1~agent:superadmin0'))
+    expect(card(container, 'turn:1~agent:superadmin0').dataset.flowContainerId).toBe('subagent:superadmin0')
+    expect(
+      container.querySelector(
+        '[data-flow-edge-from="turn:1~agent:superadmin0"][data-flow-edge-to="model:a1~agent:superadmin0"]',
+      ),
+    ).not.toBeNull()
+    fireEvent.click(card(container, 'model:a1'))
+    expect(container.querySelector('pre')?.textContent).toBe('RESPONSE_BODY_SECRET')
+    fireEvent.click(copy)
+    await screen.findByText('child reply')
+    expect(load).toHaveBeenCalledWith(child.id, 'a1', expect.any(AbortSignal))
+    load.mockResolvedValue({
+      kind: 'message',
+      role: 'assistant',
+      markdown: 'updated reply',
+      truncated: false,
+    })
+    fireEvent.click(buttonByName('Refresh'))
+    fireEvent.click(await waitFor(() => card(container, 'model:a1~agent:superadmin0')))
+    await screen.findByText('updated reply')
+  })
+  it('invalidates a full read when a clipped message changes', async () => {
+    const answer = (markdown: string): TimelineNode => ({
+      kind: 'assistant-message',
+      id: 'a1',
+      markdown,
+      streaming: false,
+    })
+    const load = vi.fn<LoadFullNode>().mockResolvedValue(answer('old'))
+    const props = {
+      sessionId: 'session-1',
+      timeline,
+      subagents: [],
+      loadFullNode: load,
+      omittedNodeIds: ['a1'],
+    }
+    const view = renderView(props)
+    fireEvent.click(card(view.container, 'model:a1'))
+    await screen.findByText('old')
+    load.mockResolvedValue(answer('new'))
+    view.rerender(<FlowView {...props} timeline={{ ...timeline, nodes: [answer('changed')] }} />)
+    await screen.findByText('new')
+  })
+  it('redacts nested titles and reports known descendants beyond the depth limit', async () => {
+    const item = (i: number): SubagentView => ({
+      ...child,
+      id: 'd' + i,
+      parentSessionId: i === 1 ? 'session-1' : 'd' + (i - 1),
+      label: 'scan /private/fixture.txt password=FAKE_TEST',
+      hasChildren: true,
+    })
+    const { container } = renderView({
+      subagents: [item(1)],
+      loadAgentFlow: (id) => projectChild(id),
+      loadAgentChildren: (id) =>
+        Promise.resolve({ entries: [item(Number(id.slice(1)) + 1)], parentAvailable: true }),
+    })
+    await screen.findByText(/omitted at depth/)
+    expect(container.textContent).not.toMatch(/FAKE_TEST|fixture.txt/)
+    expect(container.querySelector('[data-flow-agent-id="agent:d4"]')).not.toBeNull()
+  })
+  it('keeps list retry available and excludes external sessions from the read budget', async () => {
+    const load = vi.fn<LoadAgentFlow>().mockRejectedValue(new Error('unavailable'))
+    const { container } = renderView({
+      subagents: [
+        ...Array.from({ length: 23 }, (_, i) => ({ ...child, id: 'x' + i, mode: 'external' as const })),
+        child,
+      ],
+      loadAgentFlow: load,
+    })
+    await screen.findByRole('alert')
+    expect(load.mock.calls.map(([id]) => id)).toEqual([child.id])
+    fireEvent.click(buttonByName('List'))
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button'))
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2))
+    expect(container.querySelector('[data-flow-child-retry]')).not.toBeNull()
+  })
+  it('allocates the final child slot in catalogue order even when the first catalogue is slow', async () => {
+    const gate = deferred<void>()
+    const load = vi.fn<LoadAgentFlow>((id) => projectChild(id))
+    const read = vi.fn<LoadAgentChildren>(async (id) => {
+      if (id === 'A') await gate.promise
+      return {
+        parentAvailable: true,
+        entries:
+          id.length === 1
+            ? Array.from({ length: 11 }, (_, i) => ({
+                ...child,
+                id: id + i,
+                parentSessionId: id,
+                hasChildren: false,
+              }))
+            : [],
+      }
+    })
+    renderView({
+      timeline: { ...timeline, nodes: [] },
+      subagents: ['A', 'B'].map((id) => ({ ...child, id })),
+      loadAgentFlow: load,
+      loadAgentChildren: read,
+    })
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    await act(async () => {
+      gate.resolve()
+      await gate.promise
+    })
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(23))
+    expect(load.mock.calls.map(([id]) => id)).toContain('A10')
+    expect(load.mock.calls.map(([id]) => id)).not.toContain('B10')
+  })
+  it('bounds the merged graph and announces clipping', async () => {
+    const children = Array.from({ length: 3 }, (_, i) => ({ ...child, id: 'child' + i }))
+    const { container } = renderView({
+      subagents: children,
+      loadAgentFlow: (id) =>
+        projectChild(
+          id,
+          Array.from({ length: 175 }, (_, i) => ({ ...response, id: 'm' + i })),
+        ),
+    })
+    await waitFor(() => expect(container.querySelector('.dsh-flow__truncated')).not.toBeNull(), {
+      timeout: 4000,
+    })
+    expect(container.querySelectorAll('[data-flow-node-id]').length).toBeLessThanOrEqual(512)
+  })
+  it('leaves shortcuts outside Flow alone and distinguishes same-name calls despite invalid timestamps', () => {
+    const { container } = renderView({
+      subagents: [],
+      timeline: {
+        ...timeline,
+        turnTimings: { '1': { startedAt: Number.MAX_SAFE_INTEGER } },
+        nodes: [response, { ...response, id: 'a2' }],
+      },
+    })
+    const event = keyboardEvent({ key: '=', ctrlKey: true })
+    document.body.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+    fireEvent.click(card(container, 'turn:1'))
+    const lines = Array.from(container.querySelectorAll('.dsh-flow__relations li'), (el) => el.textContent)
+    expect(lines.some((line) => line?.includes('model:a1'))).toBe(true)
+    expect(lines.some((line) => line?.includes('model:a2'))).toBe(true)
   })
 })

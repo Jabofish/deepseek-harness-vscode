@@ -20,9 +20,11 @@ import type {
   TokenUsage,
 } from '@dsh-vscode/domain'
 import {
+  AGENT_FLOW_MAX_AGENTS,
   AGENT_FLOW_MAX_EDGES,
   AGENT_FLOW_MAX_NODES,
   agentFlowId,
+  sanitizeAgentFlowLabel,
   buildAgentFlowPayload,
   createAgentFlowProjector,
   type AgentFlowAgent,
@@ -86,13 +88,14 @@ interface ChildDiscoveryState {
   readonly loading: ReadonlySet<string>
   readonly errors: ReadonlyMap<string, ChildError>
   readonly truncated: boolean
+  readonly depthLimited?: boolean
 }
 
 interface DiscoveryTask {
   readonly agentId: string
   readonly rawId: string
   readonly depth: number
-  readonly parentAgentId: string
+  readonly hasChildren: boolean
 }
 
 interface DiscoveryRun {
@@ -150,7 +153,11 @@ interface FlowPayloadTarget {
   readonly node?: TimelineNode
 }
 
-const EMPTY_PAYLOAD_CACHE: ReadonlyMap<string, AgentFlowPayload | undefined> = new Map()
+interface CachedPayload {
+  readonly version: TimelineNode | AgentFlowProjection | undefined
+  readonly payload: AgentFlowPayload | undefined
+}
+const EMPTY_PAYLOAD_CACHE: ReadonlyMap<string, CachedPayload> = new Map()
 const AGENT_CONTEXT_NODE_KINDS: ReadonlySet<AgentFlowNode['kind']> = new Set([
   'agent',
   'subagent',
@@ -208,10 +215,10 @@ function nodeDisplayName(node: AgentFlowNode | undefined, t: Translate): string 
   return label
 }
 
-function formatFlowTime(value: number | undefined, locale: Locale, t: Translate): string {
-  if (value === undefined || !Number.isFinite(value)) return t('flow.unknown')
+function formatFlowTime(value: number | undefined, locale: Locale, t: Translate, compact = false): string {
+  if (value === undefined || !Number.isFinite(new Date(value).getTime())) return t('flow.unknown')
   return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', {
-    dateStyle: 'medium',
+    ...(compact ? { hourCycle: 'h23' as const } : { dateStyle: 'medium' as const }),
     timeStyle: 'medium',
   }).format(new Date(value))
 }
@@ -238,6 +245,12 @@ function usageText(usage: TokenUsage | undefined, locale: Locale, t: Translate):
 
 function finiteTime(value: number | undefined): value is number {
   return typeof value === 'number' && Number.isFinite(value)
+}
+
+function formatFlowDuration(duration: number, t: Translate): string {
+  return duration > 0 && duration < 1000
+    ? t('flow.durationMs', { ms: duration })
+    : formatSubagentDuration(duration, t)
 }
 
 function flowDurationMs(node: AgentFlowNode): number | undefined {
@@ -276,7 +289,7 @@ function flowFacts(
   if (finiteTime(node.updatedAt) && node.updatedAt !== node.startedAt && node.updatedAt !== node.endedAt)
     add('updated', 'flow.fact.updated', formatFlowTime(node.updatedAt, locale, t))
   const duration = flowDurationMs(node)
-  if (duration !== undefined) add('duration', 'flow.fact.duration', formatSubagentDuration(duration, t))
+  if (duration !== undefined) add('duration', 'flow.fact.duration', formatFlowDuration(duration, t))
   if (node.kind === 'model' && finiteTime(node.firstTokenAt))
     add('firstToken', 'flow.fact.firstToken', formatFlowTime(node.firstTokenAt, locale, t))
   if (node.usage !== undefined && node.kind !== 'tool')
@@ -295,7 +308,7 @@ function peerLabel(
   labelForNode: (node: AgentFlowNode) => string,
 ): string {
   if (peer === undefined) return t('flow.unknown')
-  return `${roleLabel(presentationRoleForNode(peer), t)} · ${labelForNode(peer)}`
+  return `${roleLabel(presentationRoleForNode(peer), t)} · ${labelForNode(peer)} [${peer.id}]`
 }
 
 function relationLines(
@@ -378,9 +391,10 @@ function agentDisplayLabel(
     if (value === undefined || value === '' || parts.includes(value)) continue
     parts.push(value)
   }
-  if (parts.length > 0) return parts.join(' · ')
+  const label = sanitizeAgentFlowLabel(parts.join(' · '))
+  if (label !== undefined) return label
   if (root) return t('flow.label.rootAgent')
-  return agent.sourceId ?? t('flow.label.childAgent')
+  return sanitizeAgentFlowLabel(agent.sourceId) ?? t('flow.label.childAgent')
 }
 
 function subagentAgentDescriptor(
@@ -392,12 +406,14 @@ function subagentAgentDescriptor(
   if (entry.kind === 'diagnostic') {
     return { id: agentId, parentId, status: 'unavailable', depth, sourceId: entry.id }
   }
+  const name = sanitizeAgentFlowLabel(entry.name)
+  const label = sanitizeAgentFlowLabel(entry.label)
   return {
     id: agentId,
     parentId,
-    ...(entry.name === undefined || entry.name.trim() === '' ? {} : { name: entry.name }),
-    ...(entry.label === undefined || entry.label.trim() === '' ? {} : { label: entry.label }),
-    status: entry.activity === 'running' ? 'running' : 'inactive',
+    ...(name === undefined ? {} : { name }),
+    ...(label === undefined ? {} : { label }),
+    status: entry.mode === 'external' ? 'unavailable' : entry.activity === 'running' ? 'running' : 'inactive',
     depth,
     sourceId: entry.id,
   }
@@ -465,6 +481,10 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError'
 }
 
+function isReadableChild(entry: SubagentView | SubagentDiagnosticView): entry is SubagentView {
+  return entry.kind === 'child' && entry.mode !== 'external'
+}
+
 function directAgentDescriptors(
   entries: readonly (SubagentView | SubagentDiagnosticView)[],
   rootAgentId: string,
@@ -509,9 +529,9 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     truncated: false,
   }))
   const [payloadCache, setPayloadCache] = useState<{
-    readonly sessionKey: string | undefined
-    readonly entries: ReadonlyMap<string, AgentFlowPayload | undefined>
-  }>(() => ({ sessionKey: props.sessionId ?? props.timeline.sessionId, entries: new Map() }))
+    readonly discoveryKey: string | undefined
+    readonly entries: ReadonlyMap<string, CachedPayload>
+  }>(() => ({ discoveryKey: undefined, entries: EMPTY_PAYLOAD_CACHE }))
   const [payloadErrorKey, setPayloadErrorKey] = useState<string | undefined>()
   const [payloadRetryVersion, setPayloadRetryVersion] = useState(0)
   const previousSessionRef = useRef(props.sessionId)
@@ -553,9 +573,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
 
   const sessionKey = props.sessionId ?? props.timeline.sessionId
   useEffect(() => {
-    setPayloadCache((previous) =>
-      previous.sessionKey === sessionKey ? previous : { sessionKey, entries: new Map() },
-    )
+    setPayloadCache({ discoveryKey: undefined, entries: EMPTY_PAYLOAD_CACHE })
     setPayloadErrorKey(undefined)
   }, [sessionKey])
 
@@ -601,7 +619,13 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     agentFlowId(props.sessionId ?? props.timeline.sessionId ?? '') ??
     'agent:unscoped'
   const directChildKey = useMemo(
-    () => props.subagents.map((entry) => `${entry.kind}:${entry.id}`).join('|'),
+    () =>
+      JSON.stringify(
+        props.subagents.map((entry) => [
+          entry.id,
+          entry.kind === 'child' ? [entry.mode, entry.hasChildren] : entry.kind,
+        ]),
+      ),
     [props.subagents],
   )
   const hasFlowLoader = props.loadAgentFlow !== undefined
@@ -615,7 +639,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     const loading = new Set<string>()
     if (props.loadAgentFlow === undefined) return loading
     for (const entry of props.subagents) {
-      if (entry.kind !== 'child' || loading.size >= FLOW_CHILD_AGENT_LIMIT) continue
+      if (!isReadableChild(entry) || loading.size >= FLOW_CHILD_AGENT_LIMIT) continue
       const agentId = agentFlowId(entry.id)
       if (agentId !== undefined) loading.add(agentId)
     }
@@ -628,31 +652,61 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
       projections: new Map(),
       loading: initialLoading,
       errors: new Map(),
-      truncated: directAgents.length > FLOW_CHILD_AGENT_LIMIT,
+      truncated: props.subagents.filter(isReadableChild).length > FLOW_CHILD_AGENT_LIMIT,
     }),
-    [directAgents, discoveryKey, initialLoading],
+    [directAgents, discoveryKey, initialLoading, props.subagents],
   )
   const activeChildState = childState.key === discoveryKey ? childState : initialChildState
 
-  const mergedAgents = useMemo(
-    () => mergeAgentList(projection.agents, activeChildState.agents),
-    [activeChildState.agents, projection.agents],
-  )
-  const mergedEdgesAndNodes = useMemo(() => {
+  const graph = useMemo(() => {
+    const agents = mergeAgentList(projection.agents, activeChildState.agents)
+    const merged = agents.slice(0, AGENT_FLOW_MAX_AGENTS)
+    const agentIds = new Set(merged.map((agent) => agent.id))
+    // Reserve a visible spawn per child, including synthetic containers.
+    const pending = new Set(agentIds)
+    pending.delete(rootAgentId)
     const nodes = new Map<string, AgentFlowNode>()
     const edges = new Map<string, AgentFlowEdge>()
-    for (const node of projection.nodes) nodes.set(node.id, node)
-    for (const edge of projection.edges) edges.set(edge.id, edge)
-    for (const agent of mergedAgents) {
-      const child = activeChildState.projections.get(agent.id)
-      if (child === undefined) continue
-      for (const node of child.nodes) if (!nodes.has(node.id)) nodes.set(node.id, node)
-      for (const edge of child.edges) if (!edges.has(edge.id)) edges.set(edge.id, edge)
+    const childNodeIds = new Set<string>()
+    let truncated = agents.length !== merged.length
+    const include = (part: AgentFlowProjection, owner?: string): void => {
+      // Agent and spawn references link sessions. Other ids are session-local.
+      const ids = new Map<string, string>()
+      for (const node of part.nodes) {
+        const id =
+          owner === undefined || node.kind === 'agent' || node.kind === 'subagent'
+            ? node.id
+            : `${node.id}~${owner}`
+        ids.set(node.id, id)
+        if (nodes.has(id)) continue
+        if (node.kind === 'subagent' || node.kind === 'workflow-member') pending.delete(node.agentId)
+        if (!agentIds.has(node.agentId) || nodes.size + pending.size >= AGENT_FLOW_MAX_NODES) {
+          truncated = true
+          continue
+        }
+        nodes.set(id, id === node.id ? node : { ...node, id })
+        if (owner !== undefined) childNodeIds.add(id)
+      }
+      for (const edge of part.edges) {
+        const from = ids.get(edge.from) ?? edge.from
+        const to = ids.get(edge.to) ?? edge.to
+        if (!nodes.has(from) || !nodes.has(to)) continue
+        const id = owner === undefined ? edge.id : `${edge.id}~${owner}`
+        if (edges.size >= AGENT_FLOW_MAX_EDGES) {
+          truncated = true
+          break
+        }
+        edges.set(id, { ...edge, id, from, to })
+      }
     }
-    return { nodes: [...nodes.values()], edges: [...edges.values()] }
-  }, [activeChildState.projections, mergedAgents, projection.edges, projection.nodes])
-  const mergedNodes = mergedEdgesAndNodes.nodes
-  const mergedEdges = mergedEdgesAndNodes.edges
+    include(projection)
+    for (const agent of merged) {
+      const child = activeChildState.projections.get(agent.id)
+      if (child !== undefined) include(child, agent.id)
+    }
+    return { agents: merged, nodes: [...nodes.values()], edges: [...edges.values()], childNodeIds, truncated }
+  }, [projection, activeChildState.agents, activeChildState.projections, rootAgentId])
+  const { agents: mergedAgents, nodes: mergedNodes, edges: mergedEdges, childNodeIds } = graph
   const agentById = useMemo(() => new Map(mergedAgents.map((agent) => [agent.id, agent])), [mergedAgents])
   const displayLabelForNode = useCallback(
     (node: AgentFlowNode): string => {
@@ -691,10 +745,25 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     () => (searchQuery === '' ? undefined : computeSearchMatchIds(searchQuery)),
     [computeSearchMatchIds, searchQuery],
   )
+  const statusHeightByAgent = useMemo(() => {
+    const heights = new Map<string, number>()
+    for (const agent of mergedAgents) {
+      const id = agent.id
+      const title = agentDisplayLabel(agent, id === rootAgentId, props.presets, t)
+      const height =
+        (title.replace(/[^\x20-\x7e]/gu, 'xx').length > 26 ? 12 : 0) +
+        (activeChildState.loading.has(id) ? 14 : 0) +
+        (activeChildState.errors.has(id) ? 32 : 0) +
+        (activeChildState.projections.get(id)?.truncated ? 22 : 0)
+      if (height > 0) heights.set(id, height)
+    }
+    return heights
+  }, [activeChildState, mergedAgents, props.presets, rootAgentId, t])
   const graphLayout = useMemo(
     () =>
       layoutFlowGraph(mergedNodes, mergedEdges, {
         agents: mergedAgents,
+        statusHeightByAgent,
         rootAgentId,
         collapsedIds,
         ...(searchMatchIds === undefined ? {} : { searchMatchIds }),
@@ -702,6 +771,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
       }),
     [
       collapsedIds,
+      statusHeightByAgent,
       mergedAgents,
       mergedEdges,
       mergedNodes,
@@ -736,12 +806,6 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     return byId
   }, [props.timeline.nodes])
   const presentSourceIds = useMemo(() => new Set(timelineNodeById.keys()), [timelineNodeById])
-  const childNodeIds = useMemo(() => {
-    const ids = new Set<string>()
-    for (const child of activeChildState.projections.values())
-      for (const node of child.nodes) ids.add(node.id)
-    return ids
-  }, [activeChildState.projections])
   const omittedSourceIds = useMemo(() => new Set(props.omittedNodeIds ?? []), [props.omittedNodeIds])
   const searchHasMatches = searchMatchIds === undefined || searchMatchIds.size > 0
   const listPlacementIds = useMemo(
@@ -782,8 +846,8 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
   const rootAgentLabel =
     rootAgent === undefined ? t('flow.label.rootAgent') : agentDisplayLabel(rootAgent, true, props.presets, t)
   const activePayloadCache = useMemo(
-    () => (payloadCache.sessionKey === sessionKey ? payloadCache.entries : EMPTY_PAYLOAD_CACHE),
-    [payloadCache, sessionKey],
+    () => (payloadCache.discoveryKey === discoveryKey ? payloadCache.entries : EMPTY_PAYLOAD_CACHE),
+    [payloadCache, discoveryKey],
   )
   const hasFullNodeLoader = props.loadFullNode !== undefined
   const hasAgentPayloadLoader = props.loadAgentPayload !== undefined
@@ -825,13 +889,20 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     () => (payloadTarget?.mode === 'local' ? buildAgentFlowPayload(payloadTarget.node) : undefined),
     [payloadTarget],
   )
+  const payloadVersion =
+    payloadTarget?.mode === 'child' && selected !== undefined
+      ? activeChildState.projections.get(selected.agentId)
+      : payloadTarget === undefined
+        ? undefined
+        : timelineNodeById.get(payloadTarget.sourceId)
   const payloadKey = payloadTarget?.key
   const payloadMode = payloadTarget?.mode
   const payloadSourceId = payloadTarget?.sourceId
   const payloadChildSessionId = payloadTarget?.childSessionId
   useEffect(() => {
     if (payloadKey === undefined || payloadMode === 'local' || payloadMode === 'unavailable') return
-    if (activePayloadCache.has(payloadKey)) return
+    if (activePayloadCache.has(payloadKey) && activePayloadCache.get(payloadKey)?.version === payloadVersion)
+      return
     const loadFull = loadFullNodeRef.current
     const loadChild = loadAgentPayloadRef.current
     if (payloadMode === 'full' && loadFull === undefined) return
@@ -862,14 +933,14 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
         )
           return
         setPayloadCache((previous) => {
-          const base =
-            previous.sessionKey === sessionKey
-              ? previous.entries
-              : new Map<string, AgentFlowPayload | undefined>()
-          if (base.has(key)) return previous
-          const entries = new Map(base)
-          entries.set(key, payload)
-          return { sessionKey, entries }
+          const entries = new Map(
+            previous.discoveryKey === discoveryKey ? previous.entries : EMPTY_PAYLOAD_CACHE,
+          )
+          entries.delete(key)
+          // Each payload already has strict per-field length limits.
+          if (entries.size >= 8) entries.delete(entries.keys().next().value!)
+          entries.set(key, { version: payloadVersion, payload })
+          return { discoveryKey, entries }
         })
         setPayloadErrorKey((previous) => (previous === key ? undefined : previous))
       } catch (error) {
@@ -894,17 +965,19 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     payloadMode,
     payloadRetryVersion,
     payloadSourceId,
-    sessionKey,
+    payloadVersion,
+    discoveryKey,
   ])
   const payloadView = useMemo<FlowPayloadView | undefined>(() => {
     if (payloadTarget === undefined) return undefined
     if (payloadTarget.mode === 'local') return { status: 'ready', payload: localPayload }
     if (payloadTarget.mode === 'unavailable') return { status: 'ready', payload: undefined }
-    if (activePayloadCache.has(payloadTarget.key))
-      return { status: 'ready', payload: activePayloadCache.get(payloadTarget.key) }
+    const cached = activePayloadCache.get(payloadTarget.key)
+    if (cached !== undefined && cached.version === payloadVersion)
+      return { status: 'ready', payload: cached.payload }
     if (payloadErrorKey === payloadTarget.key) return { status: 'error' }
     return { status: 'loading' }
-  }, [activePayloadCache, localPayload, payloadErrorKey, payloadTarget])
+  }, [activePayloadCache, localPayload, payloadErrorKey, payloadTarget, payloadVersion])
   const retryPayload = useCallback((): void => {
     setPayloadErrorKey(undefined)
     setPayloadRetryVersion((value) => value + 1)
@@ -1016,7 +1089,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     const initialLoadingForRun = new Set<string>()
     if (loadFlow !== undefined) {
       for (const entry of directEntriesRef.current) {
-        if (entry.kind !== 'child' || initialLoadingForRun.size >= FLOW_CHILD_AGENT_LIMIT) continue
+        if (!isReadableChild(entry) || initialLoadingForRun.size >= FLOW_CHILD_AGENT_LIMIT) continue
         const agentId = agentFlowId(entry.id)
         if (agentId !== undefined) initialLoadingForRun.add(agentId)
       }
@@ -1027,13 +1100,13 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
       projections: new Map(),
       loading: initialLoadingForRun,
       errors: new Map(),
-      truncated: directAgentsForRun.length > FLOW_CHILD_AGENT_LIMIT,
+      truncated: directEntriesRef.current.filter(isReadableChild).length > FLOW_CHILD_AGENT_LIMIT,
     }
     const tasks: DiscoveryTask[] = []
     const tasksByAgent = new Map<string, DiscoveryTask>()
     const seenAgents = new Set<string>()
     let nextIndex = 0
-    let active = 0
+    let active = false
     let addedChildren = 0
     let boundsTruncated = initialBase.truncated
     const update = (updateState: (previous: ChildDiscoveryState) => ChildDiscoveryState): void => {
@@ -1050,7 +1123,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
       next.add(value)
       return next
     }
-    const processTask = async (task: DiscoveryTask): Promise<void> => {
+    const processTask = async (task: DiscoveryTask): Promise<SubagentCatalog | undefined> => {
       if (controller.signal.aborted || generation !== discoveryGenerationRef.current) return
       if (loadFlow === undefined) return
       update((previous) => ({
@@ -1091,7 +1164,11 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
           errors: new Map([...previous.errors].filter(([id]) => id !== task.agentId)),
         }
       })
-      if (task.depth >= FLOW_MAX_AGENT_DEPTH || loadChildren === undefined) return
+      if (task.depth >= FLOW_MAX_AGENT_DEPTH) {
+        if (task.hasChildren) update((previous) => ({ ...previous, depthLimited: true }))
+        return
+      }
+      if (loadChildren === undefined) return
       let catalog: SubagentCatalog | undefined
       try {
         catalog = await loadChildren(task.rawId, controller.signal)
@@ -1112,11 +1189,14 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
         }))
         return
       }
+      return catalog
+    }
+    const scheduleChildren = (task: DiscoveryTask, catalog: SubagentCatalog): void => {
       const newDescriptors: AgentFlowAgent[] = []
       const newLoading = new Set<string>()
       for (const entry of catalog.entries) {
         if (entry.kind !== 'child' && entry.kind !== 'diagnostic') continue
-        if (addedChildren >= FLOW_CHILD_AGENT_LIMIT) {
+        if (isReadableChild(entry) && addedChildren >= FLOW_CHILD_AGENT_LIMIT) {
           boundsTruncated = true
           break
         }
@@ -1124,14 +1204,14 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
         const agentId = agentFlowId(rawId)
         if (agentId === undefined || seenAgents.has(agentId)) continue
         seenAgents.add(agentId)
-        addedChildren += 1
+        if (isReadableChild(entry)) addedChildren += 1
         newDescriptors.push(subagentAgentDescriptor(entry, agentId, task.agentId, task.depth + 1))
-        if (entry.kind === 'child' && loadFlow !== undefined) {
+        if (isReadableChild(entry) && loadFlow !== undefined) {
           const childTask: DiscoveryTask = {
             agentId,
             rawId,
             depth: task.depth + 1,
-            parentAgentId: task.agentId,
+            hasChildren: entry.hasChildren,
           }
           tasks.push(childTask)
           tasksByAgent.set(agentId, childTask)
@@ -1153,18 +1233,20 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     }
     const pump = (): void => {
       if (controller.signal.aborted || generation !== discoveryGenerationRef.current) return
-      while (active < FLOW_AGENT_DISCOVERY_CONCURRENCY && nextIndex < tasks.length) {
-        const task = tasks[nextIndex]
-        nextIndex += 1
-        if (task === undefined) continue
-        active += 1
-        void processTask(task)
-          .catch(() => undefined)
-          .finally(() => {
-            active -= 1
-            pump()
-          })
-      }
+      if (active || nextIndex >= tasks.length) return
+      const batch = tasks.slice(nextIndex, nextIndex + FLOW_AGENT_DISCOVERY_CONCURRENCY)
+      nextIndex += batch.length
+      active = true
+      // Fetch concurrently, then allocate the remaining slots in catalogue order.
+      void Promise.all(batch.map(processTask)).then((results) => {
+        if (controller.signal.aborted || generation !== discoveryGenerationRef.current) return
+        results.forEach((catalog, index) => {
+          const task = batch[index]
+          if (task !== undefined && catalog !== undefined) scheduleChildren(task, catalog)
+        })
+        active = false
+        pump()
+      })
     }
     const directEntries = directEntriesRef.current
     for (const entry of directEntries) {
@@ -1172,13 +1254,13 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
       const agentId = agentFlowId(entry.id)
       if (agentId === undefined || seenAgents.has(agentId)) continue
       seenAgents.add(agentId)
-      addedChildren = seenAgents.size
-      if (entry.kind === 'child' && loadFlow !== undefined && tasks.length < FLOW_CHILD_AGENT_LIMIT) {
+      if (isReadableChild(entry)) addedChildren += 1
+      if (isReadableChild(entry) && loadFlow !== undefined && tasks.length < FLOW_CHILD_AGENT_LIMIT) {
         const task: DiscoveryTask = {
           agentId,
           rawId: entry.id,
           depth: 1,
-          parentAgentId: rootAgentId,
+          hasChildren: entry.hasChildren,
         }
         tasks.push(task)
         tasksByAgent.set(agentId, task)
@@ -1236,7 +1318,12 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
     if (mode !== 'diagram' || empty) return
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return
-      if (isEditableTarget(event.target)) return
+      if (
+        !(event.target instanceof Node) ||
+        !shellRef.current?.contains(event.target) ||
+        isEditableTarget(event.target)
+      )
+        return
       let delta: number | undefined
       let reset = false
       if (event.key === '+' || event.key === '=' || event.code === 'NumpadAdd') {
@@ -1455,9 +1542,14 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
         </button>
         <span className="dsh-flow__count">{nodeCountLabel(visibleNodeCount, t)}</span>
       </div>
-      {projection.truncated ? (
+      {projection.truncated || graph.truncated ? (
         <p className="dsh-flow__truncated" role="status">
           {t('flow.truncated', { nodes: AGENT_FLOW_MAX_NODES, edges: AGENT_FLOW_MAX_EDGES })}
+        </p>
+      ) : null}
+      {activeChildState.depthLimited ? (
+        <p className="dsh-flow__truncated" role="status">
+          {t('flow.child.depthLimit', { depth: FLOW_MAX_AGENT_DEPTH })}
         </p>
       ) : null}
       {activeChildState.truncated ? (
@@ -1479,7 +1571,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
                 <div
                   className="dsh-flow__canvas"
                   style={{
-                    width: layoutRem(graphLayout.widthUnits),
+                    width: `calc(${graphLayout.widthUnits} * var(--dsh-flow-unit-x, 0.1rem))`,
                     height: layoutRem(graphLayout.heightUnits),
                   }}
                 >
@@ -1497,9 +1589,9 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
                         data-flow-collapsed={container.collapsed ? 'true' : 'false'}
                         {...(container.synthetic ? { 'data-synthetic': 'true' } : {})}
                         style={{
-                          left: layoutRem(container.x),
+                          left: horizontal(container.x, graphLayout.widthUnits),
                           top: layoutRem(container.y),
-                          width: layoutRem(container.width),
+                          width: horizontal(container.width, graphLayout.widthUnits),
                           height: layoutRem(container.height),
                         }}
                       />
@@ -1507,6 +1599,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
                   </div>
                   <svg
                     className="dsh-flow__edges"
+                    preserveAspectRatio="none"
                     viewBox={`0 0 ${graphLayout.widthUnits} ${graphLayout.heightUnits}`}
                     width={layoutRem(graphLayout.widthUnits)}
                     height={layoutRem(graphLayout.heightUnits)}
@@ -1562,6 +1655,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
                   </svg>
                   {graphLayout.cards.map((placement) => (
                     <FlowCard
+                      graphWidth={graphLayout.widthUnits}
                       key={placement.node.id}
                       placement={placement}
                       selected={selectedId === placement.node.id}
@@ -1575,6 +1669,7 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
                   <div className="dsh-flow__container-headers">
                     {graphLayout.containers.map((container) => (
                       <FlowContainerHeader
+                        graphWidth={graphLayout.widthUnits}
                         key={container.id}
                         container={container}
                         label={
@@ -1609,6 +1704,8 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
                       : agentDisplayLabel(agent, agent.id === rootAgentId, props.presets, t)
                   return (
                     <FlowListRow
+                      childStatus={childStatusByNodeId.get(placement.node.id)}
+                      onRetry={retryChild}
                       key={placement.node.id}
                       node={placement.node}
                       nodeLabel={displayLabelForNode(placement.node)}
@@ -1661,7 +1758,13 @@ export const FlowView = memo(function FlowView(props: FlowViewProps): ReactEleme
   )
 })
 
+// Use the same horizontal scale for SVG edges, headers and cards on narrow panels.
+function horizontal(value: number, width: number): string {
+  return `${(100 * value) / width}%`
+}
+
 const FlowContainerHeader = memo(function FlowContainerHeader(props: {
+  readonly graphWidth: number
   readonly container: FlowContainerPlacement
   readonly label: string
   readonly rootAgentStatus?: AgentFlowNode['status'] | undefined
@@ -1688,7 +1791,9 @@ const FlowContainerHeader = memo(function FlowContainerHeader(props: {
     <>
       <Icon name={ROLE_ICON[role]} />
       <span className="dsh-flow__context-role">{roleLabel(role, t)}</span>
-      <span className="dsh-flow__context-label">{label}</span>
+      <span className="dsh-flow__context-label" title={label}>
+        {label}
+      </span>
       <span className="dsh-flow__node-status">{statusLabel(status, t)}</span>
     </>
   )
@@ -1705,9 +1810,9 @@ const FlowContainerHeader = memo(function FlowContainerHeader(props: {
         : { 'data-flow-parent-container': container.parentContainerId })}
       {...(container.synthetic ? { 'data-synthetic': 'true' } : {})}
       style={{
-        left: layoutRem(container.x),
+        left: horizontal(container.x, props.graphWidth),
         top: layoutRem(container.y),
-        width: layoutRem(container.width),
+        width: horizontal(container.width, props.graphWidth),
         height: layoutRem(container.headerHeight),
       }}
     >
@@ -1746,38 +1851,48 @@ const FlowContainerHeader = memo(function FlowContainerHeader(props: {
           <Icon name={container.collapsed ? 'chevron-right' : 'chevron-down'} />
         </button>
       </div>
-      {childStatus === undefined ? null : (
-        <div className="dsh-flow__container-status" data-flow-child-status={childStatus.agentId}>
-          {childStatus.loading ? (
-            <p className="dsh-flow__child-state" role="status">
-              {t('flow.child.loading')}
-            </p>
-          ) : null}
-          {childStatus.error === undefined ? null : (
-            <p className="dsh-flow__child-error" role="alert">
-              {childErrorText(childStatus.error.kind, t)}{' '}
-              <button
-                type="button"
-                className="dsh-flow__child-retry"
-                data-flow-child-retry={childStatus.agentId}
-                aria-label={t('flow.child.retryAgent', { agent: childStatus.agentLabel })}
-                title={t('flow.child.retryAgent', { agent: childStatus.agentLabel })}
-                onClick={() => {
-                  props.onRetry(childStatus.agentId)
-                }}
-              >
-                {t('flow.child.retry')}
-              </button>
-            </p>
-          )}
-          {childStatus.truncated ? <p className="dsh-flow__child-note">{t('flow.child.truncated')}</p> : null}
-        </div>
-      )}
+      <FlowChildStatus childStatus={childStatus} t={t} onRetry={props.onRetry} />
     </div>
   )
 })
 
+function FlowChildStatus(props: {
+  readonly childStatus: ChildRowStatus | undefined
+  readonly t: Translate
+  readonly onRetry: (agentId: string) => void
+}): ReactElement | null {
+  const { childStatus, t } = props
+  return childStatus === undefined ? null : (
+    <div className="dsh-flow__container-status" data-flow-child-status={childStatus.agentId}>
+      {childStatus.loading ? (
+        <p className="dsh-flow__child-state" role="status">
+          {t('flow.child.loading')}
+        </p>
+      ) : null}
+      {childStatus.error === undefined ? null : (
+        <p className="dsh-flow__child-error" role="alert">
+          {childErrorText(childStatus.error.kind, t)}{' '}
+          <button
+            type="button"
+            className="dsh-flow__child-retry"
+            data-flow-child-retry={childStatus.agentId}
+            aria-label={t('flow.child.retryAgent', { agent: childStatus.agentLabel })}
+            title={t('flow.child.retryAgent', { agent: childStatus.agentLabel })}
+            onClick={() => {
+              props.onRetry(childStatus.agentId)
+            }}
+          >
+            {t('flow.child.retry')}
+          </button>
+        </p>
+      )}
+      {childStatus.truncated ? <p className="dsh-flow__child-note">{t('flow.child.truncated')}</p> : null}
+    </div>
+  )
+}
+
 const FlowCard = memo(function FlowCard(props: {
+  readonly graphWidth: number
   readonly placement: FlowCardPlacement
   readonly selected: boolean
   readonly related: boolean
@@ -1814,9 +1929,9 @@ const FlowCard = memo(function FlowCard(props: {
       {...(props.related ? { 'data-related': 'true' } : {})}
       aria-pressed={props.selected}
       style={{
-        left: layoutRem(placement.x),
+        left: horizontal(placement.x, props.graphWidth),
         top: layoutRem(placement.y),
-        width: layoutRem(placement.width),
+        width: horizontal(placement.width, props.graphWidth),
         height: layoutRem(placement.height),
       }}
       onClick={(event) => props.onSelect(node.id, event.currentTarget)}
@@ -1833,10 +1948,12 @@ const FlowCard = memo(function FlowCard(props: {
       <span className="dsh-flow__node-meta">
         <span className="dsh-flow__node-status">{statusLabel(node.status, t)}</span>
         {time === undefined ? null : (
-          <span className="dsh-flow__node-time">{formatFlowTime(time, locale, t)}</span>
+          <span className="dsh-flow__node-time" title={formatFlowTime(time, locale, t)}>
+            {formatFlowTime(time, locale, t, true)}
+          </span>
         )}
         {duration === undefined ? null : (
-          <span className="dsh-flow__node-duration">{formatSubagentDuration(duration, t)}</span>
+          <span className="dsh-flow__node-duration">{formatFlowDuration(duration, t)}</span>
         )}
         {node.usage === undefined || node.kind === 'tool' ? null : (
           <span className="dsh-flow__node-usage">{usageText(node.usage, locale, t)}</span>
@@ -1847,6 +1964,8 @@ const FlowCard = memo(function FlowCard(props: {
 })
 
 const FlowListRow = memo(function FlowListRow(props: {
+  readonly childStatus: ChildRowStatus | undefined
+  readonly onRetry: (agentId: string) => void
   readonly node: AgentFlowNode
   readonly nodeLabel: string
   readonly agentLabel: string
@@ -1899,6 +2018,7 @@ const FlowListRow = memo(function FlowListRow(props: {
           ))}
         </span>
       </button>
+      <FlowChildStatus childStatus={props.childStatus} t={t} onRetry={props.onRetry} />
       <p className="dsh-flow__list-relations">
         {t('flow.relations')}:{' '}
         {props.relationLines.length === 0 ? t('flow.noRelations') : props.relationLines.join(' · ')}

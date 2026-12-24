@@ -725,3 +725,26 @@ describe('causal agent flow graph layout', () => {
     expect(clampFlowZoom(500)).toBe(FLOW_ZOOM_MAX_PERCENT)
   })
 })
+
+it('routes a later model around intervening cards', () => {
+  const graph = layoutFlowGraph(
+    [node('t', 'agent', 'turn'), node('a', 'model', 'model'), node('b', 'model', 'model')],
+    [edge('t', 'a', 'turn-model'), edge('t', 'b', 'turn-model')],
+  )
+  const path = graph.edges.find((item) => item.toId === 'b')!.path
+  const lane = Number(/H ([\d.]+)/u.exec(path)?.[1])
+  expect(lane).toBeGreaterThan(0)
+  expect(lane).toBeLessThan(cardById(graph, 'a').x)
+})
+it('stacks workflow members with non-overlapping execution times', () => {
+  const graph = layoutFlowGraph(
+    [
+      node('w', 'workflow', 'workflow'),
+      node('a', 'workflow', 'workflow-member', 'agent:a', { startedAt: 10, endedAt: 20 }),
+      node('b', 'workflow', 'workflow-member', 'agent:b', { startedAt: 30, endedAt: 40 }),
+    ],
+    [edge('w', 'a', 'workflow-member'), edge('w', 'b', 'workflow-member')],
+    { agents: [agent('agent:root')] },
+  )
+  expect(containerById(graph, 'a').row).toBeLessThan(containerById(graph, 'b').row)
+})

@@ -475,7 +475,12 @@ export class TranscriptWindowService {
             : Object.fromEntries(
                 Object.entries({
                   ...older.timeline.turnTimings,
-                  ...previous.timeline.turnTimings,
+                  ...Object.fromEntries(
+                    Object.entries(previous.timeline.turnTimings).map(([turn, timing]) => [
+                      turn,
+                      { ...older.timeline.turnTimings?.[turn], ...timing },
+                    ]),
+                  ),
                 }).slice(-TURN_TIMINGS_LIMIT),
               )
       const merged: Resident = {

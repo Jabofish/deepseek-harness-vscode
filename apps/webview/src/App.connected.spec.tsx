@@ -705,10 +705,14 @@ describe('App connected rendering', () => {
     const view = render(<App />)
     fireEvent.click(await screen.findByRole('tab', { name: 'Flow' }))
     await waitFor(() =>
-      expect(view.container.querySelector('[data-flow-node-id="model:child-m1"]')).not.toBeNull(),
+      expect(
+        view.container.querySelector('[data-flow-node-id="model:child-m1~agent:child-1"]'),
+      ).not.toBeNull(),
     )
     expect(readAgentFlowPayload).not.toHaveBeenCalled()
-    fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-flow-node-id="model:child-m1"]')!)
+    fireEvent.click(
+      view.container.querySelector<HTMLButtonElement>('[data-flow-node-id="model:child-m1~agent:child-1"]')!,
+    )
     await waitFor(() =>
       expect(readAgentFlowPayload).toHaveBeenCalledWith('child-1', 'child-m1', expect.any(AbortSignal)),
     )

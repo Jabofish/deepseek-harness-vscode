@@ -29,15 +29,15 @@ export const FLOW_ZOOM_DEFAULT_PERCENT = 100
 
 const FLOW_LAYOUT_UNIT_REM = 0.1
 export const FLOW_CARD_WIDTH_UNITS = 170
-export const FLOW_CARD_HEIGHT_UNITS = 104
-export const FLOW_SECTION_HEIGHT_UNITS = 60
+export const FLOW_CARD_HEIGHT_UNITS = 48
+export const FLOW_SECTION_HEIGHT_UNITS = 34
 export const FLOW_CONTAINER_MIN_WIDTH_UNITS = 190
-export const FLOW_CONTAINER_HEADER_UNITS = 64
+export const FLOW_CONTAINER_HEADER_UNITS = 31
 export const FLOW_CONTAINER_HEADER_GAP_UNITS = 10
 export const FLOW_CONTAINER_PADDING_UNITS = 14
-export const FLOW_ROW_GAP_UNITS = 32
+export const FLOW_ROW_GAP_UNITS = 19
 export const FLOW_COLUMN_GAP_UNITS = 26
-const FLOW_ROUTE_GAP_UNITS = 14
+const FLOW_ROUTE_GAP_UNITS = 9
 const FLOW_ROUTE_OFFSET_UNITS = 7
 
 const FLOW_CONTAINER_KINDS: ReadonlySet<AgentFlowNode['kind']> = new Set([
@@ -138,6 +138,7 @@ export interface FlowGraphLayout {
 export interface FlowLayoutOptions {
   readonly agents?: readonly AgentFlowAgent[]
   readonly rootAgentId?: string
+  readonly statusHeightByAgent?: ReadonlyMap<string, number>
   readonly collapsedIds?: ReadonlySet<string>
   /**
    * Search filter: when present, only matching cards/containers and the
@@ -536,6 +537,10 @@ export function layoutFlowGraph(
   }
 
   const planCache = new Map<string, ContainerPlan>()
+  const headerHeight = (id: string): number => {
+    const node = containerNodeById.get(id)
+    return FLOW_CONTAINER_HEADER_UNITS + (options.statusHeightByAgent?.get(node?.agentId ?? rootAgentId) ?? 0)
+  }
   const planFor = (containerId: string): ContainerPlan => {
     const cached = planCache.get(containerId)
     if (cached !== undefined) return cached
@@ -569,6 +574,7 @@ export function layoutFlowGraph(
     }
     const units: LayoutUnit[] = []
     const unitByKey = new Map<string, LayoutUnit>()
+    const fanoutGroups = new Map<string, string>()
     const unitByItem = new Map<string, string>()
     for (const id of orderedIds) {
       const item = itemById.get(id)
@@ -579,7 +585,19 @@ export function layoutFlowGraph(
         const parentId = parents.values().next().value
         const parentItem = parentId === undefined ? undefined : itemById.get(parentId)
         if (parentItem !== undefined && FLOW_CONCURRENT_PARENT_KINDS.has(parentItem.node.kind)) {
-          unitKey = `fanout:${parentId}`
+          unitKey = fanoutGroups.get(parentItem.id) ?? `fanout:${parentItem.id}`
+          // Shared workflow ancestry does not imply concurrency across stages.
+          const start = item.node.startedAt
+          if (
+            item.node.kind === 'workflow-member' &&
+            start !== undefined &&
+            unitByKey
+              .get(unitKey)
+              ?.items.some((peer) => peer.node.endedAt !== undefined && peer.node.endedAt <= start)
+          ) {
+            unitKey = `fanout:${parentItem.id}:${id}`
+            fanoutGroups.set(parentItem.id, unitKey)
+          }
         }
       }
       let unit = unitByKey.get(unitKey)
@@ -679,7 +697,10 @@ export function layoutFlowGraph(
       if (item.node.kind === 'turn') {
         return { width: 0, height: FLOW_SECTION_HEIGHT_UNITS }
       }
-      return { width: FLOW_CARD_WIDTH_UNITS, height: FLOW_CARD_HEIGHT_UNITS }
+      const label = [item.node.label, item.node.shortId].join(' ')
+      const extraLine = label.replace(/[^\x20-\x7e]/gu, 'xx').length > 30 ? 12 : 0
+      const usageLine = item.node.usage !== undefined && item.node.kind !== 'tool' ? 13 : 0
+      return { width: FLOW_CARD_WIDTH_UNITS, height: FLOW_CARD_HEIGHT_UNITS + extraLine + usageLine }
     }
     const measuredRows = orderedUnits.map((unit) => ({
       unit,
@@ -723,7 +744,7 @@ export function layoutFlowGraph(
       (total, row, index) => total + row.height + (index > 0 ? FLOW_ROW_GAP_UNITS : 0),
       0,
     )
-    const topOffset = FLOW_CONTAINER_HEADER_UNITS + FLOW_CONTAINER_HEADER_GAP_UNITS
+    const topOffset = headerHeight(containerId) + FLOW_CONTAINER_HEADER_GAP_UNITS
     const plan: ContainerPlan = {
       width: Math.max(FLOW_CONTAINER_MIN_WIDTH_UNITS, FLOW_CONTAINER_PADDING_UNITS * 2 + bodyWidth),
       height: topOffset + bodyHeight + FLOW_CONTAINER_PADDING_UNITS,
@@ -758,13 +779,13 @@ export function layoutFlowGraph(
       y,
       width: plan.width,
       height: plan.height,
-      headerHeight: FLOW_CONTAINER_HEADER_UNITS,
+      headerHeight: headerHeight(containerId),
       collapsed: searchActive ? searchCollapsedIds.has(containerId) : collapsedIds.has(containerId),
       hasChildren: (childrenByContainer.get(containerId)?.length ?? 0) > 0,
       childNodeIds: plan.rows.flatMap((rowPlan) => rowPlan.items.map((item) => item.id)),
       synthetic: containerNode === undefined ? false : syntheticNodeIds.has(containerNode.id),
     })
-    let rowY = y + FLOW_CONTAINER_HEADER_UNITS + FLOW_CONTAINER_HEADER_GAP_UNITS
+    let rowY = y + headerHeight(containerId) + FLOW_CONTAINER_HEADER_GAP_UNITS
     for (const rowPlan of plan.rows) {
       let columnX = x + FLOW_CONTAINER_PADDING_UNITS
       for (const item of rowPlan.items) {
@@ -827,6 +848,7 @@ export function layoutFlowGraph(
     visibleEdges.push({ edge, fromId, toId })
   }
   const edgeOrdinals = new Map<string, number>()
+  const obstacles = [...cards.map(cardRect), ...containers.map(containerHeaderRect)]
   const graphEdges: FlowGraphEdge[] = []
   for (const entry of visibleEdges) {
     const key = `${entry.fromId}\u0000${entry.toId}`
@@ -835,7 +857,7 @@ export function layoutFlowGraph(
     const fromRect = visualRect(entry.fromId)
     const toRect = visualRect(entry.toId)
     if (fromRect === undefined || toRect === undefined) continue
-    const path = orthogonalEdgePath(fromRect, toRect, ordinal)
+    const path = orthogonalEdgePath(fromRect, toRect, ordinal, obstacles)
     if (path === undefined) continue
     graphEdges.push({
       edge: entry.edge,
@@ -884,13 +906,25 @@ function coordinate(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(2)
 }
 
-function orthogonalEdgePath(source: VisualRect, target: VisualRect, ordinal: number): string | undefined {
+function orthogonalEdgePath(
+  source: VisualRect,
+  target: VisualRect,
+  ordinal: number,
+  obstacles: readonly VisualRect[],
+): string | undefined {
   const offset = ordinal * FLOW_ROUTE_OFFSET_UNITS
   if (target.top >= source.bottom) {
     const x1 = source.cx
     const y1 = source.bottom
     const x2 = target.cx
     const y2 = target.top
+    // Skip-level arrows must not appear to originate at the last intervening card.
+    const between = obstacles.filter((box) => box.top >= y1 && box.bottom <= y2)
+    if (between.some((box) => box.left < x2 && x2 < box.right)) {
+      const lane = Math.min(...between.map((box) => box.left)) - FLOW_CONTAINER_PADDING_UNITS / 2
+      const bend = Math.min(FLOW_ROUTE_GAP_UNITS, FLOW_CONTAINER_HEADER_GAP_UNITS / 2)
+      return `M ${coordinate(x1)} ${coordinate(y1)} V ${coordinate(y1 + bend)} H ${coordinate(lane)} V ${coordinate(y2 - FLOW_ROUTE_GAP_UNITS)} H ${coordinate(x2)} V ${coordinate(y2)}`
+    }
     if (Math.abs(x2 - x1) < 0.5) return `M ${coordinate(x1)} ${coordinate(y1)} V ${coordinate(y2)}`
     const gap = Math.max(FLOW_ROUTE_GAP_UNITS, Math.min(60, (y2 - y1) / 2))
     const turnY = Math.min(y1 + gap + offset, y2 - 1)
