@@ -95,10 +95,8 @@ export const SUPPORTED_DSH_RANGE =
 
 export const DSH_PACKAGE_NAME = '@deepseek-ai/dsh' as const
 
-/** Newest exact DSH package published upstream; not automatically the installer default. */
+/** Latest upstream release recorded here. Use isKnownDshVersion() to check exact adapter support. */
 export const LATEST_PUBLISHED_DSH_VERSION = '0.4.0-alpha.1' as const
-
-export const LATEST_SUPPORTED_DSH_VERSION = LATEST_PUBLISHED_DSH_VERSION
 
 /** Latest verified release candidate for guided installs. */
 export const DEFAULT_INSTALL_DSH_VERSION = '0.3.0-rc.5' as const
