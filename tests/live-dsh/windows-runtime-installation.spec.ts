@@ -1,3 +1,4 @@
+import { withRuntimeArchive } from '../../apps/extension/src/vscode/runtime-archive.js'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -44,7 +45,7 @@ describe.skipIf(!enabled)('isolated Windows npm DSH update', () => {
       try {
         for (const version of [from, to]) {
           const started = Date.now()
-          await installWindowsRuntime(
+          await withRuntimeArchive(
             [
               'install',
               '--global',
@@ -55,11 +56,19 @@ describe.skipIf(!enabled)('isolated Windows npm DSH update', () => {
               '--offline',
               '--timing',
             ],
-            options,
             {
-              execute,
-              verify: (shim, expected) => verifyWindowsRuntime(shim, expected, environment),
+              authorize: (result) => {
+                expect(result.status).toBe('verified')
+                return Promise.resolve()
+              },
             },
+            (args) => execute([...args, '--offline'], options),
+            (args, evidence) =>
+              installWindowsRuntime(args, options, {
+                expectedVersion: version,
+                execute,
+                verify: (shim, expected) => verifyWindowsRuntime(shim, expected, environment, {}, evidence),
+              }),
           )
           const global = await execute(
             ['list', '--global', '@deepseek-ai/dsh', '--depth=0', '--json'],

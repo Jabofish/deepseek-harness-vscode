@@ -77,7 +77,7 @@ async function fixture(): Promise<{
   return { root, version, dependencies }
 }
 
-describe.concurrent('transactional Windows DSH installation', () => {
+describe.concurrent('transactional Windows DSH installation', { timeout: 15_000 }, () => {
   async function expectUpdateAfterOwnedLock(lockPackage: (directory: string) => ChildProcess): Promise<void> {
     const { root, version, dependencies } = await fixture()
     const packageDirectory = path.join(root, packagePath)

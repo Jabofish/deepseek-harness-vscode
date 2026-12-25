@@ -1,7 +1,7 @@
 import * as vscode from 'vscode'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { access } from 'node:fs/promises'
+import { access, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { stripVTControlCharacters } from 'node:util'
 import {
@@ -40,11 +40,14 @@ import { WindowsProcessDiscoveryProvider } from '../backend/discovery/windows-pr
 import { DshProcessSupervisor } from '../backend/process-supervisor.js'
 import type { RedactedDiagnostics } from '../backend/diagnostics.js'
 import { DshRuntimeLocator, readStoredRuntimePath, runtimePathKey } from '../backend/runtime-locator.js'
-import { resolveNpmExecutable } from '../backend/runtime-paths.js'
-import { resolveWindowsShim } from '../backend/windows-shim.js'
+import { isLocalRuntimePath, resolveNpmExecutable } from '../backend/runtime-paths.js'
+import { resolveWindowsShim, type ResolvedExecutable } from '../backend/windows-shim.js'
 import type { VsCodeConfigurationSource } from '../config/configuration-source.js'
 import { normalizeServerUrl } from '../config/configuration-source.js'
 import { INSTALL_ARGUMENTS } from '../constants.js'
+import { RuntimeTrust } from '../vscode/runtime-trust.js'
+import { integrityError } from '../backend/runtime-integrity.js'
+import { verifyInstalledPackage, withRuntimeArchive } from '../vscode/runtime-archive.js'
 import { RuntimeInstaller } from '../vscode/install-runtime.js'
 import {
   DshRuntimeUpdater,
@@ -132,7 +135,58 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
     const next = [key, ...existing.filter((entry) => entry !== key)].slice(0, MAX_APPROVED_RUNTIME_PATHS)
     await context.globalState.update(APPROVED_RUNTIME_PATHS_STATE_KEY, next)
   }
+  const trust = new RuntimeTrust(
+    context.globalState,
+    vscode.window,
+    () => {
+      const value = vscode.workspace.getConfiguration('dsh').get<unknown>('runtime.integrityPolicy')
+      return value === 'strict' || value === 'permissive' ? value : 'standard'
+    },
+    vscode.env.language?.startsWith('zh') === true,
+  )
+  const resolveRuntime = (executable: string): ResolvedExecutable =>
+    resolveWindowsShim(executable, platform(), readTextFile, windowsShimOptions(platform(), process.env)) ?? {
+      executable,
+      prefixArgs: [],
+    }
+  // A native prompt may stay open while npm replaces a shim or symlink.
+  const checkRuntimeTarget = async <T>(
+    executable: string,
+    check: (target: string) => Promise<T>,
+  ): Promise<T> => {
+    const resolved = resolveRuntime(executable)
+    const target = resolved.prefixArgs[0] ?? resolved.executable
+    if (!isLocalRuntimePath(target, platform()))
+      throw integrityError('The DSH launcher must point to a local file.')
+    const actual = await realpath(target)
+    if (!isLocalRuntimePath(actual, platform()))
+      throw integrityError('The DSH launcher must resolve to a local file.')
+    const result = await check(actual)
+    const current = resolveRuntime(executable)
+    if (
+      current.executable !== resolved.executable ||
+      current.prefixArgs[0] !== resolved.prefixArgs[0] ||
+      (await realpath(target)) !== actual
+    )
+      throw integrityError('The DSH launcher changed during verification. Retry detection.')
+    return result
+  }
   const runtimeLocator = new DshRuntimeLocator({
+    canonicalTarget: async (executable) => {
+      const resolved = resolveRuntime(executable)
+      const target = resolved.prefixArgs[0] ?? resolved.executable
+      if (!isLocalRuntimePath(target, platform())) return undefined
+      const actual = await realpath(target).catch(() => undefined)
+      return actual && isLocalRuntimePath(actual, platform()) ? actual : undefined
+    },
+    authorizeProbe: (executable, signal, interactive, expected) =>
+      checkRuntimeTarget(executable, async (target) => {
+        if (expected) {
+          await verifyInstalledPackage(target, expected)
+          return undefined
+        }
+        return trust.beforeProbe(target, signal, interactive)
+      }),
     os: platform(),
     configuredPath: () => configuration.read().runtime.executablePath,
     pathEntries: () => extensionRuntimePathEntries(platform(), process.env),
@@ -141,23 +195,15 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
     rememberRuntimePath: (hint) => {
       void context.globalState.update(RUNTIME_PATH_STATE_KEY, hint)
     },
-    confirmRuntimePath: async (candidate) => {
+    confirmRuntimePath: async (candidate, interactive, signal) => {
       const key = runtimePathKey(candidate, platform())
       const approved = readApprovedRuntimePaths(
         context.globalState.get<unknown>(APPROVED_RUNTIME_PATHS_STATE_KEY),
       )
       if (approved.includes(key)) return true
-      // A configured executable is run (`--version`) before any DSH identity
-      // check. Ask once per path and persist the user's explicit approval.
-      const action = 'Run DSH executable'
-      const confirmed =
-        (await vscode.window.showWarningMessage(
-          `JaboDSH will run ${candidate} to detect the DSH runtime. Only continue if you set this path yourself.`,
-          { modal: true },
-          action,
-        )) === action
-      if (confirmed) await rememberApprovedExecutable(candidate)
-      return confirmed
+      if (!interactive) throw integrityError('The configured DSH path requires approval.')
+      // Approve the configured path separately from the package contents.
+      return trust.confirmPath(candidate, rememberApprovedExecutable, signal)
     },
     logProbeFailure: (failure) =>
       diagnostics.log('warn', 'runtime-probe-failed', {
@@ -194,15 +240,7 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
         () => false,
       ),
     executeVersion: async (executable, signal) => {
-      const resolved = resolveWindowsShim(
-        executable,
-        platform(),
-        readTextFile,
-        windowsShimOptions(platform(), process.env),
-      ) ?? {
-        executable,
-        prefixArgs: [],
-      }
+      const resolved = resolveRuntime(executable)
       const result = await execFileAsync(resolved.executable, [...resolved.prefixArgs, '--version'], {
         timeout: 3_000,
         maxBuffer: 8 * 1024,
@@ -301,9 +339,10 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
   const supervisor = new DshProcessSupervisor({
     managedPort: () => (usesDevelopmentRuntime(context) ? 0 : configuration.read().connection.managedPort),
     workingDirectory: () => currentWorkspaceFolder()?.uri.fsPath ?? process.cwd(),
-    additionalArguments: async (_runtime, signal) => {
+    additionalArguments: async (runtime, signal) => {
       const manager = await resolveCompanionPackageManager(signal)
       companionPackageManagerDirectory = manager.directory
+      await checkRuntimeTarget(runtime.executable, (target) => trust.beforeLaunch(runtime, target, signal))
       return []
     },
     spawn: (executable, args, cwd, environment) =>
@@ -439,21 +478,38 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
               (flag) => !args.includes(flag),
             ),
           ]
-          if (platform() === 'windows')
-            return await installWindowsRuntime(installArgs, installOptions, {
-              execute: (commandArgs, commandOptions) =>
-                streamRuntimeCommand(resolvedExecutable, [...(resolved?.prefixArgs ?? []), ...commandArgs], {
-                  ...installOptions,
-                  ...commandOptions,
-                }),
-              verify: (shim, version) =>
-                verifyWindowsRuntime(shim, version, environment, windowsShimOptions('windows', environment)),
+          const runNpm = (
+            commandArgs: readonly string[],
+            commandOptions: typeof options,
+          ): Promise<RuntimeCommandResult> =>
+            streamRuntimeCommand(resolvedExecutable, [...(resolved?.prefixArgs ?? []), ...commandArgs], {
+              ...installOptions,
+              ...commandOptions,
             })
-          await options.beforeReplace?.()
-          return await streamRuntimeCommand(
-            resolvedExecutable,
-            [...(resolved?.prefixArgs ?? []), ...installArgs],
-            installOptions,
+          return await withRuntimeArchive(
+            installArgs,
+            trust,
+            (packArgs) => runNpm(packArgs, installOptions),
+            async (localArgs, integrity) => {
+              if (platform() === 'windows') {
+                const result = await installWindowsRuntime(localArgs, installOptions, {
+                  expectedVersion: integrity.version,
+                  execute: runNpm,
+                  verify: (shim, version) =>
+                    verifyWindowsRuntime(
+                      shim,
+                      version,
+                      environment,
+                      windowsShimOptions('windows', environment),
+                      integrity,
+                    ),
+                })
+                return { ...result, integrity }
+              }
+              await options.beforeReplace?.()
+              return { ...(await runNpm(localArgs, installOptions)), integrity }
+            },
+            options.signal,
           )
         } catch (error) {
           outcome =
@@ -512,32 +568,32 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
       const npm = resolveNpmExecutable(os, extensionRuntimePathEntries(os, process.env))
       let resume: (() => Promise<void>) | undefined
       try {
-        await executeRuntimeCommand(npm, INSTALL_ARGUMENTS, {
+        const result = await executeRuntimeCommand(npm, INSTALL_ARGUMENTS, {
           timeout: RUNTIME_INSTALL_TIMEOUT_MS,
           maxBuffer: RUNTIME_INSTALL_MAX_BUFFER,
           beforeReplace: async () => {
             resume = await prepareManagedUpdate()
           },
         })
+        runtimeLocator.invalidate()
+        if (
+          !(await runtimeLocator.verifyNpmGlobalRuntime(
+            DEFAULT_INSTALL_DSH_VERSION,
+            undefined,
+            result.integrity,
+          ))
+        ) {
+          appendInstallStatus('The installed DSH executable could not be verified.')
+          throw new AppError({
+            code: 'DSH_NOT_FOUND',
+            context: { operation: 'runtime.install', reason: 'verify-failed' },
+            message: 'DSH installation finished, but the installed executable could not be verified.',
+            retryable: true,
+          })
+        }
+        appendInstallStatus('DSH installation and version checks completed.')
       } finally {
         await resume?.()
-      }
-    },
-    verifyInstall: async () => {
-      runtimeLocator.invalidate()
-      try {
-        const verified = await runtimeLocator.verifyNpmGlobalRuntime(DEFAULT_INSTALL_DSH_VERSION)
-        appendInstallStatus(
-          verified
-            ? 'DSH installed and verified.'
-            : 'npm finished, but the installed DSH executable could not be verified. Refresh runtime status before retrying.',
-        )
-        return verified
-      } catch (error) {
-        appendInstallStatus(
-          'npm finished, but DSH executable verification failed. Refresh runtime status before retrying.',
-        )
-        throw error
       }
     },
     verifyExecutable: async (executable) => (await runtimeLocator.inspectExecutable(executable)).supported,
@@ -550,9 +606,10 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
     },
     locateRuntime: async (signal) => {
       runtimeLocator.invalidate()
-      return (await runtimeLocator.locate(signal)).runtime
+      return (await runtimeLocator.locate(signal, false)).runtime
     },
-    verifyGlobalRuntime: (version, signal) => runtimeLocator.verifyNpmGlobalRuntime(version, signal),
+    verifyGlobalRuntime: (version, signal, expected) =>
+      runtimeLocator.verifyNpmGlobalRuntime(version, signal, expected),
     activeVersion: () => {
       const state = coordinator.getState()
       return state.kind === 'connected' ? state.backend.capabilities.dshVersion : undefined

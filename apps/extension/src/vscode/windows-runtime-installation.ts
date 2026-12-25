@@ -8,6 +8,8 @@ import { DSH_PACKAGE_NAME, isDshPackageVersion } from '@dsh-vscode/dsh-adapter/c
 import type { RuntimeCommandOptions, RuntimeCommandResult } from './update-runtime.js'
 import { resolveWindowsShim, type WindowsShimResolutionOptions } from '../backend/windows-shim.js'
 import { reportedDshVersion } from '../backend/runtime-locator.js'
+import { verifyInstalledPackage } from './runtime-archive.js'
+import type { Evidence } from '../backend/runtime-integrity.js'
 import { streamRuntimeCommand } from './runtime-command.js'
 import { findWindowsLockOwners } from '../backend/windows-lock-owners.js'
 
@@ -20,6 +22,7 @@ interface Journal {
   readonly committed: boolean
 }
 interface Dependencies {
+  readonly expectedVersion?: string
   readonly execute: (args: readonly string[], options: RuntimeCommandOptions) => Promise<RuntimeCommandResult>
   readonly verify: (shim: string, version: string) => Promise<void>
 }
@@ -29,6 +32,7 @@ export async function verifyWindowsRuntime(
   version: string,
   environment: NodeJS.ProcessEnv,
   shimOptions: WindowsShimResolutionOptions = {},
+  expected?: Evidence,
 ): Promise<void> {
   const cli = resolveWindowsShim(shim, 'windows', (file) => readFileSync(file, 'utf8'), shimOptions)
   if (cli === undefined) throw installationError('The installed DSH launcher could not be verified.')
@@ -36,6 +40,7 @@ export async function verifyWindowsRuntime(
   const relative = path.relative(path.join(path.dirname(shim), packagePath), target)
   if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
     throw installationError('The installed DSH launcher points outside its package.')
+  if (expected) await verifyInstalledPackage(target, expected)
   const probe = await streamRuntimeCommand(cli.executable, [...cli.prefixArgs, '--version'], {
     cwd: homedir(),
     env: environment,
@@ -82,7 +87,7 @@ export async function installWindowsRuntime(
     await fs.mkdir(path.join(work, 'staging'), { recursive: true })
     report(options, 'Installing DSH in a separate directory; the current package is unchanged.\n', 'stdout')
     const installed = await dependencies.execute([...args, '--prefix', path.join(work, 'staging')], options)
-    const version = await validatePackage(stagedPackage, args)
+    const version = await validatePackage(stagedPackage, args, dependencies.expectedVersion)
     await dependencies.verify(path.join(work, 'staging', 'dsh.cmd'), version)
     await fs.mkdir(path.join(work, 'new-shims'))
     await fs.mkdir(path.join(work, 'old-shims'))
@@ -169,7 +174,11 @@ export async function installWindowsRuntime(
   }
 }
 
-async function validatePackage(directory: string, args: readonly string[]): Promise<string> {
+async function validatePackage(
+  directory: string,
+  args: readonly string[],
+  expectedVersion?: string,
+): Promise<string> {
   await assertFile(path.join(directory, 'package.json'))
   const metadata: unknown = JSON.parse(await fs.readFile(path.join(directory, 'package.json'), 'utf8'))
   if (
@@ -182,9 +191,9 @@ async function validatePackage(directory: string, args: readonly string[]): Prom
     !isDshPackageVersion(metadata.version)
   )
     throw installationError('The staged DSH package metadata is invalid.')
-  const requested = args
-    .find((arg) => arg.startsWith(`${DSH_PACKAGE_NAME}@`))
-    ?.slice(DSH_PACKAGE_NAME.length + 1)
+  const requested =
+    expectedVersion ??
+    args.find((arg) => arg.startsWith(`${DSH_PACKAGE_NAME}@`))?.slice(DSH_PACKAGE_NAME.length + 1)
   if (requested !== undefined && requested !== metadata.version)
     throw installationError('The staged DSH package does not match the requested version.')
   const bin: unknown = 'bin' in metadata ? metadata.bin : undefined

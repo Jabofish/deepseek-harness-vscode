@@ -107,6 +107,18 @@ Check for DSH updates in **Settings → General**. The update notice and version
 
 On Windows, the installer verifies the new CLI in a separate directory before switching the global package and launchers. If files are locked, check the installation output, close the listed applications and retry. A failed switch restores the previous version; an interrupted install is recovered on the next attempt. Allow enough temporary disk space for both versions during the update.
 
+### Check DSH package integrity
+
+Before a guided install or update, JaboDSH compares the npm archive with the SHA-256 records shipped in the extension. Before probing or starting DSH it checks the installed main package files. Compatibility warnings are separate. A matching digest identifies the recorded package contents. It does not certify the code, npm dependencies, Node.js or custom wrappers. A copied terminal command runs outside the installer.
+
+Choose `dsh.runtime.integrityPolicy` in VS Code User Settings on the Extension Host machine.
+
+- **standard** (default) asks about unpinned versions, digest mismatches and launchers that cannot be verified.
+- **permissive** shows a notification for unpinned versions and still asks about mismatches or unverifiable launchers.
+- **strict** requires a matching project pin even if you previously trusted the package.
+
+Use **View details** to compare hashes, **Allow once** for this operation or **Trust this package** to remember its content. Close the prompt to cancel. If you cancel the operation elsewhere, the native prompt may stay visible. Any later response is ignored. A changed digest requires a new decision. Unverifiable launchers cannot be remembered. Open **JaboDSH: Manage Trusted DSH Packages** in the Command Palette to revoke a saved decision. Background update checks skip probes requiring consent. Malformed archives, wrong package identities and files changed during installation require a fresh download.
+
 ## Connect to an external instance
 
 1. Select `custom` mode and set `dsh.connection.serverUrl` to the server's HTTP(S) origin, with no path, query, or embedded credentials.
