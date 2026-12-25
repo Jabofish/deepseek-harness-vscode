@@ -2,7 +2,7 @@ import { diagnosticsSnapshotSchema } from '@dsh-vscode/webview-protocol'
 import type { ProtocolClient } from '../protocol-client.js'
 import { requestId } from './ids.js'
 import type { createDshUpdateActions } from './dsh-update.js'
-import type { AppActions } from './types.js'
+import type { AppActions, AppState } from './types.js'
 
 type DshUpdateActions = ReturnType<typeof createDshUpdateActions>
 
@@ -10,6 +10,7 @@ export interface AppLifecycleActionDependencies {
   readonly attemptStartupRestore: () => Promise<void>
   readonly checkDshUpdates: DshUpdateActions['checkDshUpdates']
   readonly client: ProtocolClient
+  readonly getState: () => AppState
   /** True when the Host assigned this Webview the editor surface. */
   readonly isEditorSurface: () => boolean
   readonly invalidateFeedback: () => void
@@ -25,6 +26,7 @@ export function createAppLifecycleActions(
     attemptStartupRestore,
     checkDshUpdates,
     client,
+    getState,
     isEditorSurface,
     invalidateFeedback,
     markStartupRestoreArmed,
@@ -34,7 +36,20 @@ export function createAppLifecycleActions(
   return {
     initialize: async () => {
       try {
-        await client.request<unknown>({ type: 'app.ready', requestId: requestId() })
+        const ready = await client.request<{ connected?: boolean } | undefined>({
+          type: 'app.ready',
+          requestId: requestId(),
+        })
+        // The request/response channel is not subject to the control-frame drop
+        // that can strand `connection.snapshot`. If the Host already reports
+        // connected but the authoritative snapshot never arrived, re-ask for it
+        // so the indicator is not left on "Connecting…". `snapshotOnly` never
+        // starts or reconnects DSH.
+        if (ready?.connected === true && getState().backend.kind !== 'connected') {
+          await client
+            .request({ type: 'app.ready', requestId: requestId(), payload: { snapshotOnly: true } })
+            .catch(() => undefined)
+        }
         // The connected UI's settings read also applies busy Enter. Keep the
         // queue default until that read succeeds, without delaying restore.
         markStartupRestoreArmed()

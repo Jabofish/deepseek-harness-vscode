@@ -21,6 +21,7 @@ const host = vi.hoisted(() => {
     contexts: [] as { readonly key: unknown; readonly value: unknown }[],
     focusFails: false,
     deliveryFails: false,
+    snapshotDropsRemaining: 0,
     sessionGate: undefined as Promise<void> | undefined,
     sessionSignal: undefined as AbortSignal | undefined,
     readyGate: undefined as Promise<void> | undefined,
@@ -186,6 +187,7 @@ function buildGateway(): Harness {
   host.isTrusted = true
   host.focusFails = false
   host.deliveryFails = false
+  host.snapshotDropsRemaining = 0
   host.sessionGate = undefined
   host.sessionSignal = undefined
   host.readyGate = undefined
@@ -246,6 +248,10 @@ function buildGateway(): Harness {
     postEventTo: (surfaceId: string, name: string, payload: unknown, isCurrent?: () => boolean) => {
       if (isCurrent?.() === false) return Promise.resolve(false)
       events.push({ surfaceId, type: 'event', name, payload })
+      if (name === 'connection.snapshot' && host.snapshotDropsRemaining > 0) {
+        host.snapshotDropsRemaining -= 1
+        return Promise.resolve(false)
+      }
       if (name === 'connection.snapshot' && host.readyGate !== undefined)
         return host.readyGate.then(() => true)
       return Promise.resolve(!host.deliveryFails)
@@ -926,6 +932,18 @@ describe('request gateway editor surface routes', () => {
     expect(
       harness.events.filter((entry) => entry.name === 'ui.surface.assigned').map((entry) => entry.payload),
     ).toEqual([{ kind: 'editor', sessionId: 'session-2' }])
+  })
+
+  it('re-posts connection.snapshot once when the first announce delivery is dropped', async () => {
+    await harness.gateway.router.handle(
+      request('surface.openInEditor', 'initial', { sessionId: 'session-1' }),
+      'sidebar',
+    )
+    const surfaceId = 'editor:session-1'
+    host.snapshotDropsRemaining = 1
+    await harness.gateway.router.handle(request('app.ready', 'recover', { snapshotOnly: true }), surfaceId)
+
+    expect(harness.events.filter((entry) => entry.name === 'connection.snapshot')).toHaveLength(2)
   })
 
   it('announces parentSessionId when an editor tab is assigned to a known subagent', async () => {
