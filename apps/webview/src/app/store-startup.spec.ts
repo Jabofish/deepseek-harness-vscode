@@ -241,6 +241,22 @@ describe('AppStore startup session restoration', () => {
     }
   })
 
+  it('re-requests the snapshot when app.ready reports connected but the store is still connecting', async () => {
+    const client = new StartupClient((request) => {
+      if (request.type === 'app.ready') return { connected: true }
+      return startupResponse(request)
+    }, false)
+    const store = createAppStore(client as unknown as ProtocolClient)
+    try {
+      await store.initialize()
+      const readyRequests = client.requests.filter((request) => request.type === 'app.ready')
+      expect(readyRequests).toHaveLength(2)
+      expect(readyRequests[1]?.payload).toEqual({ snapshotOnly: true })
+    } finally {
+      store.dispose()
+    }
+  })
+
   afterEach(() => {
     persisted.state = undefined
     document.body.replaceChildren()

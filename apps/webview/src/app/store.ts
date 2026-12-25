@@ -886,6 +886,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     attemptStartupRestore,
     checkDshUpdates,
     client,
+    getState: () => state,
     isEditorSurface: () => state.surface?.kind === 'editor',
     invalidateFeedback,
     markStartupRestoreArmed: () => {
