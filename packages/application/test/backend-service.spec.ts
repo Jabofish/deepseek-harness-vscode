@@ -48,7 +48,9 @@ describe('BackendService event replay', () => {
       outcome: 'answered',
       settledCallId: 'call',
     })
-    expect(service.replayEvents().at(-1)).toMatchObject({
+    const terminal = service.replayEvents().at(-1)!
+    expect(service.currentReplayEvent(terminal)).toBe(terminal)
+    expect(terminal).toMatchObject({
       type: 'question.reply.status',
       callId: 'call',
       state: 'settled',
@@ -192,6 +194,35 @@ describe('BackendService event replay', () => {
 
     expect(replayed).toContainEqual({ type: 'permission.requested', request })
     expect(replayed).toContainEqual(requested(question('scope', 'rpc-2')))
+  })
+
+  it('does not restore a retired projection from a subscription older than the global baseline', () => {
+    const backend = new FakeBackend()
+    const service = new BackendService()
+    service.attach(backend as unknown as DshBackend, () => undefined)
+    const prior = {
+      type: 'session.subscribed',
+      sessionId: 'old',
+      lastSequence: 1,
+      controlBaseline: false,
+    } as const
+    const projection = { asOfSequence: 1, values: { plan: { active: true } } }
+    backend.emit({ ...prior, projection })
+    backend.emit({
+      type: 'session.projection.baseline',
+      projections: {
+        s: projection,
+        other: projection,
+      },
+    })
+    backend.emit({ type: 'session.removed', sessionId: 's' })
+    const latest = { ...prior, sessionId: 'new', projection }
+    backend.emit(latest)
+    expect(service.replayEvents()).toEqual([
+      { type: 'session.projection.baseline', projections: { other: projection } },
+      prior,
+      latest,
+    ])
   })
 
   it('replays the projection baseline a reloaded panel cannot recover otherwise', () => {

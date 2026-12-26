@@ -86,6 +86,7 @@ function scopeWith(overrides: {
   readonly open?: ReturnType<typeof vi.fn>
   readonly events?: DshBackend['events']
   readonly interactionOwner?: string
+  readonly goalOwner?: (id: string, sessionId?: string) => string | undefined
   readonly questionOwner?: (id: string, identity?: QuestionRequestIdentity) => string | undefined
   readonly reportTiming?: (timing: SessionOpenTimingRecord) => void
 }): {
@@ -118,6 +119,7 @@ function scopeWith(overrides: {
         overrides.listSessions ??
         vi.fn(() => Promise.resolve({ items: [{ id: 's1', workspaceId: 'ws-1' }] })),
     },
+    goals: { sessionForGoal: overrides.goalOwner },
     interactions: {
       sessionForPermission: () => overrides.interactionOwner,
       sessionForQuestion: overrides.questionOwner ?? (() => overrides.interactionOwner),
@@ -985,6 +987,24 @@ describe('session scope pending-load reuse', () => {
     expect(get).toHaveBeenCalledTimes(2)
     expect(open).not.toHaveBeenCalled()
   })
+  it('requires an exact or unambiguous goal owner before reading the workspace session', async () => {
+    const goalOwner = vi.fn((id: string, sessionId?: string) =>
+      id === 'unique' || sessionId === 's1' ? 's1' : undefined,
+    )
+    const { scope, get } = scopeWith({ archivedSessionIds: [], goalOwner })
+    const signal = new AbortController().signal
+    await expect(scope.requireOwnedGoal('shared', signal)).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+    })
+    await expect(scope.requireOwnedGoal('unique', signal, 'fork')).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+    })
+    expect(get).not.toHaveBeenCalled()
+    await expect(scope.requireOwnedGoal('shared', signal, 's1')).resolves.toBe('s1')
+    expect(goalOwner).toHaveBeenLastCalledWith('shared', 's1')
+    await expect(scope.requireOwnedGoal('unique', signal)).resolves.toBe('s1')
+  })
+
   it('resolves an exact question identity through the repository before applying workspace ownership', async () => {
     const questionOwner = vi.fn((id: string, identity?: QuestionRequestIdentity) =>
       id === 'same' && identity?.sessionId === 's1' && identity.rpcId === 'owned' ? 's1' : undefined,

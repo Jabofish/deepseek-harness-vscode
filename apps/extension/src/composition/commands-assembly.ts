@@ -164,8 +164,10 @@ export function createCommandsAssembly(deps: CommandsAssemblyDependencies): Comm
     provider,
     diagnostics,
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
-      deps.sessionNavigation.invalidate()
       invalidateCurrentWorkspaceSessionDetails()
+      // Retire rows and actions synchronously. The workspace.changed broadcast
+      // below already requests a directory read through the Host event pipeline.
+      deps.sessionNavigation.invalidate('workspace')
       taskRegistry.workspaceFoldersChanged()
       // This drops every captured context ref, so the availability keys have
       // to be recomputed in the same turn. They are what gates the "Add …
@@ -302,6 +304,9 @@ export function createCommandsAssembly(deps: CommandsAssemblyDependencies): Comm
           if (surface === undefined || sessionId === undefined || !deps.sessionNavigation.connected) return
           const operation = new AbortController()
           const panelClosed = surface.panel.onDidDispose(() => operation.abort())
+          const scopeChanged = deps.sessionNavigation.onDidChange((change) => {
+            if (change === 'workspace' || change === 'connection') operation.abort()
+          })
           const unsubscribe = coordinator.subscribe((state) => {
             if (state.kind !== 'connected') operation.abort()
           })
@@ -313,7 +318,7 @@ export function createCommandsAssembly(deps: CommandsAssemblyDependencies): Comm
               backendService.requireBackend() === backend
             const currentTitle = await deps.sessionNavigation.readTitle(sessionId, operation.signal)
             if (!current()) return
-            const title = await promptSessionTitle(currentTitle)
+            const title = await promptSessionTitle(currentTitle, operation.signal)
             if (title === undefined || title === currentTitle.trim() || !current()) return
             await deps.sessionNavigation.rename(sessionId, title, operation.signal)
           } catch (error) {
@@ -327,6 +332,7 @@ export function createCommandsAssembly(deps: CommandsAssemblyDependencies): Comm
               )
           } finally {
             unsubscribe()
+            scopeChanged.dispose()
             panelClosed.dispose()
           }
         },

@@ -143,6 +143,74 @@ describe('LoopbackApiClient rc.6 event transport', () => {
     expect(hung).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    { count: 256, terminal: 'close' },
+    { count: 256, terminal: 'error' },
+    { count: 257, terminal: 'close' },
+  ])(
+    'counts only incoming frames against the receive limit ($count, $terminal)',
+    async ({ count, terminal }) => {
+      FakeWebSocket.instances.length = 0
+      const client = createClient()
+      const reader = client.openMuxStream(new AbortController().signal)[Symbol.asyncIterator]()
+      try {
+        const first = reader.next()
+        const socket = FakeWebSocket.instances[0]!
+        socket.open()
+        const frames = Array.from({ length: count }, (_, index) => ({
+          type: 'server-request',
+          rpcId: 'mux-push',
+          method: 'mux',
+          payload: { type: 'future', index },
+        }))
+        for (const frame of frames) socket.message(JSON.stringify(frame))
+        if (terminal === 'error') socket.error()
+        socket.close()
+        if (count > 256) {
+          await expect(first).rejects.toMatchObject({ code: 'PROTOCOL_ERROR', retryable: true })
+          return
+        }
+        const delivered = [(await first).value]
+        for (let i = 1; i < count; i++) delivered.push((await reader.next()).value)
+        expect(delivered).toEqual(frames.map(({ rpcId, payload }) => ({ rpcId, payload })))
+        if (terminal === 'error')
+          await expect(reader.next()).rejects.toMatchObject({ code: 'BACKEND_UNREACHABLE', retryable: true })
+        else await expect(reader.next()).resolves.toMatchObject({ done: true })
+      } finally {
+        await client.close()
+        await reader.return?.()
+      }
+    },
+  )
+
+  it('reports an already queued protocol failure when a paused reader is cancelled', async () => {
+    FakeWebSocket.instances.length = 0
+    const client = createClient()
+    const controller = new AbortController()
+    const reader = client.openMuxStream(controller.signal)[Symbol.asyncIterator]()
+    try {
+      const first = reader.next()
+      const socket = FakeWebSocket.instances[0]!
+      socket.open()
+      socket.message(
+        JSON.stringify({
+          type: 'server-request',
+          rpcId: 'mux-push',
+          method: 'mux',
+          payload: { type: 'future' },
+        }),
+      )
+      await expect(first).resolves.toMatchObject({ done: false })
+      socket.message('{malformed')
+      expect(socket.readyState).toBe(3)
+      controller.abort()
+      await expect(reader.next()).rejects.toMatchObject({ code: 'PROTOCOL_ERROR' })
+    } finally {
+      await client.close()
+      await reader.return?.()
+    }
+  })
+
   it('fails closed on malformed WebSocket frames', async () => {
     FakeWebSocket.instances.length = 0
     const client = createClient()

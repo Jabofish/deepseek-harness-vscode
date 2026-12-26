@@ -16,7 +16,7 @@ import {
   type SessionOpenTimingReporter,
 } from './session-open-timing.js'
 
-type SessionRequest = Extract<WebviewRequest, { type: `session.${string}` }>
+type SessionRequest = Extract<WebviewRequest, { type: `session.${string}` | 'subagent.history' }>
 type SessionDependencies = Pick<
   RequestGatewayDependencies,
   | 'backendService'
@@ -36,9 +36,11 @@ type SessionDependencies = Pick<
   | 'requireCurrentWorkspaceSession'
   | 'requireCurrentWorkspaceId'
   | 'requireOwnedQueuedInput'
-  | 'prepareEditorSession'
 > & {
+  readonly prepareEditorSession?: (sessionId: string, signal: AbortSignal) => Promise<void>
+  readonly advancedUseCases: Pick<RequestGatewayDependencies['advancedUseCases'], 'listSubagentHistory'>
   readonly sessionWatch?: Pick<RequestGatewayDependencies['sessionWatch'], 'hasRunningJobs'>
+  readonly previewDemand?: (sessionId: string, opening: boolean) => boolean | undefined
   readonly transcript: TranscriptWindowService
   readonly publicValue: (value: unknown) => unknown
   /** Advisory per-phase timings for the explicit session.open route. */
@@ -46,7 +48,7 @@ type SessionDependencies = Pick<
 }
 
 export function isSessionRequest(request: WebviewRequest): request is SessionRequest {
-  return request.type.startsWith('session.')
+  return request.type.startsWith('session.') || request.type === 'subagent.history'
 }
 
 export function createSessionRequestHandler(
@@ -55,6 +57,7 @@ export function createSessionRequestHandler(
   request: SessionRequest,
   signal: AbortSignal,
   assertOpenCurrent: (sessionId: string) => void,
+  promptRead?: AbortSignal,
 ) => Promise<unknown> {
   const {
     backendService,
@@ -88,7 +91,7 @@ export function createSessionRequestHandler(
     const folderId = workspaceFolderIdForSession(session)
     return folderId === undefined ? session : { ...session, workspaceFolderId: folderId }
   }
-  return async (request, signal, assertOpenCurrent): Promise<unknown> => {
+  return async (request, signal, assertOpenCurrent, promptRead = signal): Promise<unknown> => {
     if (request.type === 'session.move') {
       await requireCurrentWorkspaceId(request.payload.workspaceId, signal)
       await requireCurrentWorkspaceSession(request.payload.sessionId, signal)
@@ -114,6 +117,25 @@ export function createSessionRequestHandler(
         signal,
       )
       return publicValue({ ...page, items: page.items.map(withSessionWorkspaceScope) })
+    }
+
+    if (request.type === 'subagent.history') {
+      const { sessionId } = request.payload
+      assertOpenCurrent(sessionId)
+      const detail = await requireCurrentWorkspaceSession(sessionId, signal)
+      assertOpenCurrent(sessionId)
+      const generation = deps.transcript.begin(sessionId, true)
+      try {
+        const page = await deps.advancedUseCases.listSubagentHistory(sessionId, {}, signal)
+        assertOpenCurrent(sessionId)
+        const transcript = deps.transcript.installPage(sessionId, page, generation, detail.cwd)
+        return publicValue({
+          transcript,
+          ...(page.projection === undefined ? {} : { projection: page.projection }),
+        })
+      } finally {
+        deps.transcript.cancel(generation)
+      }
     }
 
     if (request.type === 'session.open') {
@@ -203,12 +225,26 @@ export function createSessionRequestHandler(
           }
           if (events?.refreshSession !== undefined && selectionCurrent()) {
             const rebaselineStartedAt = timingNow()
+            // The previous panel may have left this stream in durable-only
+            // mode. Re-open with the expected demand in one pass; selection
+            // itself still belongs to the gateway after the open succeeds.
+            const updatePreview = (opening: boolean): void => {
+              if (events.setSessionPreview === undefined) return
+              try {
+                const enabled = deps.previewDemand?.(sessionId, opening)
+                if (enabled !== undefined) events.setSessionPreview(sessionId, enabled)
+              } catch {
+                // A transient preview is optional; the durable follow is not.
+              }
+            }
             try {
+              updatePreview(true)
               await events.refreshSession(sessionId)
             } catch {
               // The authoritative window is already installed; a failed
               // follow re-baseline is recovered by stream/connection lifecycle.
             } finally {
+              if (!selectionCurrent()) updatePreview(false)
               reportOpenTiming({
                 phase: 'session-open.rebaseline',
                 durationMs: elapsedTimingMs(rebaselineStartedAt),
@@ -341,6 +377,7 @@ export function createSessionRequestHandler(
 
     if (request.type === 'session.rename') {
       await requireCurrentWorkspaceSession(request.payload.sessionId, signal)
+      signal.throwIfAborted()
       // The host normalizes the stored title and returns what it accepted; the
       // Webview shows that value so the row never claims a title the session
       // log does not hold.
@@ -380,14 +417,17 @@ export function createSessionRequestHandler(
         signal,
         request.payload.archived === false ? { allowArchived: true } : {},
       )
+      signal.throwIfAborted()
       return sessionUseCases.setArchived(request.payload.sessionId, request.payload.archived, signal)
     }
 
     if (request.type === 'session.sendPrompt') {
-      const session = await requireCurrentWorkspaceSession(request.payload.sessionId, signal)
+      const session = await requireCurrentWorkspaceSession(request.payload.sessionId, promptRead)
+      promptRead.throwIfAborted()
       // A restored/editor-tab session may send before an open/selection event.
       // Prepare optional editor access before the model can issue its first tool.
-      await deps.prepareEditorSession?.(session.id, signal)
+      await deps.prepareEditorSession?.(session.id, promptRead)
+      promptRead.throwIfAborted()
       const attachments = attachmentTokens.resolve(request.payload.attachments)
       const contextRefs = request.payload.contextRefs ?? []
       const contextOwner = contextOwnerForSession(
@@ -404,8 +444,10 @@ export function createSessionRequestHandler(
                 ...currentFeatureSessionBinding(request.payload.sessionId),
                 contextRefs,
               },
-              signal,
+              promptRead,
             )
+      // Revocation blocks admission, but must not cancel an already dispatched turn.
+      promptRead.throwIfAborted()
       const result = await sessionUseCases.sendPrompt(
         {
           requestId: request.requestId,

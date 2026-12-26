@@ -1,4 +1,4 @@
-import type { BackendEvent, DshBackend } from '@dsh-vscode/domain'
+import { matchesQuestionResolution, type BackendEvent, type DshBackend } from '@dsh-vscode/domain'
 
 /**
  * How long a followed session survives its last follow reason. Reopening
@@ -13,11 +13,15 @@ const FOLLOWED_STATUSES = new Set(['running', 'awaiting-input'])
 /** Job row states that must keep publishing progress after the panel closes. */
 const ACTIVE_JOB_STATUSES = new Set(['running', 'stopping'])
 
-interface PendingInteraction {
-  readonly kind: 'permission' | 'question'
-  readonly requestId?: string
-  readonly rpcId?: string
-}
+type PendingInteraction =
+  | { readonly kind: 'permission'; readonly requestId: string }
+  | {
+      readonly kind: 'question'
+      readonly sessionId: string
+      readonly id: string
+      readonly rpcId?: string
+      readonly items?: readonly { readonly id: string }[]
+    }
 
 interface SessionWatchRecord {
   /** Surfaces whose panel currently displays this session. */
@@ -56,6 +60,8 @@ export interface SessionWatchController {
   /** A surface's panel started displaying this session. */
   surfaceDisplaysSession(this: void, surfaceId: string, sessionId: string, visible?: boolean): void
   surfaceCapacityChanged(this: void, surfaceId: string, ready: boolean): void
+  /** Prospective demand without granting display ownership; no hint for a retired session. */
+  wantsPreview(this: void, sessionId: string, joiningSurfaceId?: string): boolean | undefined
   surfaceVisibilityChanged(this: void, surfaceId: string, visible: boolean): void
   /** A surface closed or stopped displaying its session. */
   surfaceReleased(this: void, surfaceId: string): void
@@ -164,14 +170,18 @@ export function createSessionWatchController(
     entry.unwatchTimer = undefined
   }
 
+  const wantsPreview = (sessionId: string, joiningSurfaceId?: string): boolean => {
+    if (joiningSurfaceId !== undefined && !blockedSurfaces.has(joiningSurfaceId)) return true
+    for (const surfaceId of records.get(sessionId)?.displayedBy ?? [])
+      if (!blockedSurfaces.has(surfaceId)) return true
+    return false
+  }
+
   /** Re-evaluate only the session whose demand changed. */
   const evaluate = (sessionId: string): void => {
     const entry = records.get(sessionId)
     if (entry === undefined) return
-    backend?.events.setSessionPreview?.(
-      sessionId,
-      [...entry.displayedBy].some((surfaceId) => !blockedSurfaces.has(surfaceId)),
-    )
+    backend?.events.setSessionPreview?.(sessionId, wantsPreview(sessionId))
     if (isFollowed(sessionId)) {
       cancelTimer(entry)
       watch(sessionId)
@@ -235,15 +245,22 @@ export function createSessionWatchController(
           (pending) => pending.kind === 'permission' && pending.requestId === event.requestId,
         )
         return
-      case 'question.requested':
-        if (removed.has(event.question.sessionId) || archived.has(event.question.sessionId)) return
-        record(event.question.sessionId).pendingInteractions.set(`question:${event.question.id}`, {
+      case 'question.requested': {
+        const { sessionId, id, rpcId, items } = event.question
+        if (removed.has(sessionId) || archived.has(sessionId)) return
+        // A model can reuse an item id in two concurrent requests. Hold the
+        // follow per RPC, keeping only the identifiers needed for resolution.
+        const key = rpcId === undefined ? `question:${id}` : `rpc:${rpcId}`
+        record(sessionId).pendingInteractions.set(key, {
           kind: 'question',
-          requestId: event.question.id,
-          ...(event.question.rpcId === undefined ? {} : { rpcId: event.question.rpcId }),
+          sessionId,
+          id,
+          ...(rpcId === undefined ? {} : { rpcId }),
+          ...(items === undefined ? {} : { items: items.map((item) => ({ id: item.id })) }),
         })
-        evaluate(event.question.sessionId)
+        evaluate(sessionId)
         return
+      }
       case 'question.resolved':
         // A resolution naming neither the local id nor the rpc id is the only
         // form that may sweep the session's pending questions.
@@ -252,8 +269,7 @@ export function createSessionWatchController(
           (pending) =>
             pending.kind === 'question' &&
             ((event.questionId === undefined && event.questionRpcId === undefined) ||
-              (event.questionId !== undefined && pending.requestId === event.questionId) ||
-              (event.questionRpcId !== undefined && pending.rpcId === event.questionRpcId)),
+              matchesQuestionResolution(pending, event)),
         )
         return
       case 'jobs.updated': {
@@ -265,7 +281,14 @@ export function createSessionWatchController(
         const changed = entry.runningJobs !== running
         entry.runningJobs = running
         if (changed) deps.onRunningJobsChanged?.(event.sessionId, running)
-        if (running && !entry.followIntent) watch(event.sessionId)
+        if (running && !entry.followIntent) {
+          // The directory seed can discover jobs in an otherwise idle chat.
+          // A dedicated roster needs no history or assistant preview.
+          if (!isFollowed(event.sessionId) && backend?.events.watchJobRows?.(event.sessionId)) {
+            entry.followIntent = true
+            entry.jobRowsOnly = true
+          } else watch(event.sessionId)
+        }
         evaluate(event.sessionId)
         return
       }
@@ -389,7 +412,9 @@ export function createSessionWatchController(
             if (!current()) return
             const item = items[offset++]
             if (item === undefined) return
-            if (removed.has(item.id) || archived.has(item.id)) continue
+            // A live roster already won the race. On Job Controller backends
+            // even a single list read would open another remote stream.
+            if (removed.has(item.id) || archived.has(item.id) || changes.jobs.has(item.id)) continue
             try {
               const jobs = await attached.jobs.list(item.id, controller.signal)
               if (!current()) return
@@ -412,6 +437,10 @@ export function createSessionWatchController(
   }
 
   return {
+    wantsPreview: (sessionId, joiningSurfaceId) =>
+      removed.has(sessionId) || archived.has(sessionId)
+        ? undefined
+        : wantsPreview(sessionId, joiningSurfaceId),
     surfaceDisplaysSession: (surfaceId, sessionId, visible = true) => {
       removed.delete(sessionId)
       const previous = displayedBySurface.get(surfaceId)

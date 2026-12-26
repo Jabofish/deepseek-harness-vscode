@@ -5,6 +5,10 @@ export class BackendService {
   /** Re-deliver current DSH control facts after a Webview transport invalidation. */
   public replayEvents(): readonly BackendEvent[] {
     const replay = [...this.replay.values()]
+    // The Webview resets all projection watermarks when this frame arrives.
+    // Enqueue it before the first receipt can yield to a newer live delta.
+    const baseline = replay.findIndex((event) => event.type === 'session.projection.baseline')
+    if (baseline > 0) replay.unshift(...replay.splice(baseline, 1))
     const terminal = new Map<string, BackendEvent>()
     const overlay = (sessionId: string, value: unknown): void => {
       if (typeof value !== 'object' || value === null || !('active' in value) || !Array.isArray(value.active))
@@ -38,6 +42,19 @@ export class BackendService {
     }
     return [...replay, ...terminal.values()]
   }
+
+  /** Recheck after a receipt: live events may have retired or replaced this fact. */
+  public currentReplayEvent(event: BackendEvent): BackendEvent | undefined {
+    // Synthesised settlements overlay old projections; they have no cache slot.
+    if (event.type === 'question.reply.status' && event.state === 'settled' && event.asOfSequence === -1)
+      return this.questionSettlements.hasCall(event.sessionId, event.callId) ? event : undefined
+    const key = replayKey(event)
+    const current = key === undefined ? undefined : this.replay.get(key)
+    // A live patch or removal alone cannot reconstruct the remaining fields.
+    if (event.type === 'session.configuration' || event.type === 'session.projection.baseline') return current
+    return current === event ? event : undefined
+  }
+
   private backend: DshBackend | undefined
   private unsubscribe: (() => void) | undefined
   private readonly replay = new Map<string, BackendEvent>()
@@ -120,7 +137,8 @@ export class BackendService {
     }
     if (event.type === 'connection.lost') {
       for (const [key, remembered] of this.replay)
-        if (remembered.type === 'question.requested') this.replay.delete(key)
+        if (remembered.type === 'question.requested' || remembered.type === 'permission.requested')
+          this.replay.delete(key)
       return
     }
     if (event.type === 'session.removed') {
@@ -133,6 +151,20 @@ export class BackendService {
       }
       return
     }
+    if (event.type === 'session.subscribed' && event.controlBaseline !== false) {
+      // A control subscription replays only pending interactions and nonempty
+      // queue/job snapshots. A history-only follow does not replace any of them.
+      for (const [key, remembered] of this.replay) {
+        if (
+          (remembered.type === 'permission.requested' ||
+            remembered.type === 'question.requested' ||
+            remembered.type === 'queue.updated' ||
+            remembered.type === 'jobs.updated') &&
+          eventSessionId(remembered) === event.sessionId
+        )
+          this.replay.delete(key)
+      }
+    }
     if (event.type === 'session.projection.baseline') {
       // Whole-set replacement retires every preceding delta, including those
       // for sessions absent from this baseline. Otherwise replay resurrects
@@ -140,6 +172,12 @@ export class BackendService {
       for (const [key, remembered] of this.replay) {
         if (remembered.type === 'session.projection' || remembered.type === 'session.projection.baseline')
           this.replay.delete(key)
+        else if (remembered.type === 'session.subscribed' && remembered.projection !== undefined) {
+          // Keep the subscription boundary, but not its superseded projection.
+          const subscription = { ...remembered }
+          delete subscription.projection
+          this.replay.set(key, subscription)
+        }
       }
     }
     // Resolutions carry no replay key of their own; they are remembered by

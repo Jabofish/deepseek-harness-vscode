@@ -10,7 +10,6 @@ import type { EditorContextProvider } from '../editor/editor-context-provider.js
 import type { RedactedDiagnostics } from '../backend/diagnostics.js'
 import type { EventLoopLagMonitor } from '../backend/event-loop-lag.js'
 import type { PostFeatureEvent, PublishAccountError } from './host-event-pipeline.js'
-import type { TaskFocusState } from './change-checkpoint-task-assembly.js'
 import type { NonRevokingSessionChange } from './session-scope.js'
 
 export interface BackendAttachDependencies {
@@ -27,7 +26,6 @@ export interface BackendAttachDependencies {
   readonly sessionWatch: SessionWatchController
   readonly editorContextProvider: EditorContextProvider
   readonly currentWorkspaceFolderId: (this: void) => string | undefined
-  readonly taskFocus: TaskFocusState
   readonly postFeatureEvent: PostFeatureEvent
   readonly postBackendEvent: (backend: DshBackend, event: BackendEvent) => Promise<boolean>
   readonly publishAccountSnapshot: (snapshot: AccountLifecycleSnapshot) => void
@@ -62,7 +60,6 @@ export function createBackendAttach(deps: BackendAttachDependencies): BackendAtt
     sessionWatch,
     editorContextProvider,
     currentWorkspaceFolderId,
-    taskFocus,
     postFeatureEvent,
     postBackendEvent,
     publishAccountSnapshot,
@@ -83,7 +80,6 @@ export function createBackendAttach(deps: BackendAttachDependencies): BackendAtt
     taskRegistry.detach()
     if (!preserveSessionWatch) sessionWatch.detach()
     editorContextProvider.dispose()
-    taskFocus.clearSessionId()
   }
   const getAccountLifecycleHost = (): AccountLifecycleHost | undefined => accountLifecycleHost
   const attachOnce = async (backend: DshBackend): Promise<void> => {

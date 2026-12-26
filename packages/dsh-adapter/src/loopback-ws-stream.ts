@@ -5,6 +5,7 @@ import { AppError } from '@dsh-vscode/domain'
 
 import { record } from './loopback-rpc-envelope.js'
 import { cancelled } from './transport-errors.js'
+import { disposeWebSocket } from './transport-internal.js'
 
 export type LoopbackFrameChannel = 'mux' | 'host'
 
@@ -22,10 +23,10 @@ export interface LoopbackFrameParser {
   parse(value: unknown, channel: LoopbackFrameChannel): unknown
 }
 
-type WebSocketItem =
-  | { readonly kind: 'frame'; readonly value: unknown }
-  | { readonly kind: 'end' }
-  | { readonly kind: 'error'; readonly error: Error }
+interface WebSocketItem {
+  readonly rpcId: string
+  readonly payload: unknown
+}
 
 class WebSocketQueue {
   private readonly values: (WebSocketItem | undefined)[] = []
@@ -140,22 +141,27 @@ export async function* readLoopbackWebSocket(options: {
     resolveOpen = resolve
     rejectOpen = reject
   })
+  // A terminal error does not consume a frame slot. Stop receiving at once,
+  // but let the reader drain accepted frames before reporting the failure.
+  let failure: AppError | undefined
+  const fail = (error: AppError): void => {
+    if (!openSettled) {
+      openSettled = true
+      rejectOpen?.(error)
+    } else failure = error
+    dispose()
+  }
   const enqueue = (item: WebSocketItem): void => {
     if (!inbox.push(item)) {
       inbox.clear()
-      inbox.push({
-        kind: 'error',
-        error: new AppError({
+      fail(
+        new AppError({
           code: 'PROTOCOL_ERROR',
           message: 'The DSH event stream exceeded its receive queue limit.',
           retryable: true,
         }),
-      })
-      try {
-        socket.close()
-      } catch {
-        /* close is best effort after overflow */
-      }
+      )
+      return
     }
     wake?.()
     wake = undefined
@@ -172,10 +178,7 @@ export async function* readLoopbackWebSocket(options: {
         message: 'The DSH event stream returned an invalid frame.',
         retryable: true,
       })
-      if (!openSettled) {
-        openSettled = true
-        rejectOpen?.(error)
-      } else enqueue({ kind: 'error', error })
+      fail(error)
       return
     }
     try {
@@ -184,17 +187,14 @@ export async function* readLoopbackWebSocket(options: {
         options.frameParser?.parse(full.payload, options.channel) ??
         parseFramePayload(options.frameSchema, full.payload, options.knownFrameTypes)
       options.onEnvelope(full)
-      enqueue({ kind: 'frame', value: { rpcId: full.rpcId, payload: frame } })
+      enqueue({ rpcId: full.rpcId, payload: frame })
     } catch {
       const error = new AppError({
         code: 'PROTOCOL_ERROR',
         message: 'The DSH event stream returned a malformed frame.',
         retryable: true,
       })
-      if (!openSettled) {
-        openSettled = true
-        rejectOpen?.(error)
-      } else enqueue({ kind: 'error', error })
+      fail(error)
     }
   }
   const handleError = (): void => {
@@ -203,12 +203,25 @@ export async function* readLoopbackWebSocket(options: {
       message: 'The DSH event stream transport failed.',
       retryable: true,
     })
-    if (!openSettled) {
-      openSettled = true
-      rejectOpen?.(error)
-    } else if (!signal.aborted) enqueue({ kind: 'error', error })
+    fail(error)
+  }
+  let disposed = false
+  const dispose = (): void => {
+    if (disposed) return
+    disposed = true
+    signal.removeEventListener('abort', handleAbort)
+    socket.removeEventListener('open', handleOpen)
+    socket.removeEventListener('message', handleMessage)
+    socket.removeEventListener('error', handleError)
+    socket.removeEventListener('close', handleClose)
+    disposeWebSocket(socket)
+    // Closing is not an incoming frame. Wake the reader without consuming
+    // a queue slot or displacing a full batch of already accepted messages.
+    wake?.()
+    wake = undefined
   }
   const handleClose = (): void => {
+    dispose()
     if (!openSettled) {
       openSettled = true
       rejectOpen?.(
@@ -218,14 +231,12 @@ export async function* readLoopbackWebSocket(options: {
           retryable: true,
         }),
       )
-    } else enqueue({ kind: 'end' })
+    }
   }
   const handleAbort = (): void => {
-    try {
-      if (socket.readyState === 0 || socket.readyState === 1) socket.close()
-    } finally {
-      enqueue({ kind: 'end' })
-    }
+    // A reader suspended at yield may never resume to run its finally block.
+    inbox.clear()
+    dispose()
   }
 
   socket.addEventListener('open', handleOpen)
@@ -244,27 +255,18 @@ export async function* readLoopbackWebSocket(options: {
     }
     while (true) {
       while (inbox.length > 0) {
-        const item = inbox.shift()
-        if (item.kind === 'end') return
-        if (item.kind === 'error') throw item.error
         if (signal.aborted) return
-        yield item.value
+        yield inbox.shift()
       }
+      if (failure !== undefined) throw failure
+      if (disposed) return
       await new Promise<void>((resolve) => {
         wake = resolve
       })
     }
   } finally {
-    signal.removeEventListener('abort', handleAbort)
-    socket.removeEventListener('open', handleOpen)
-    socket.removeEventListener('message', handleMessage)
-    socket.removeEventListener('error', handleError)
-    socket.removeEventListener('close', handleClose)
-    try {
-      if (socket.readyState === 0 || socket.readyState === 1) socket.close()
-    } catch {
-      /* disposal is best effort after an aborted or failed handshake */
-    }
+    inbox.clear()
+    dispose()
   }
 }
 

@@ -144,7 +144,7 @@ export class EditorBridgeHost {
         }
         // Coordinator readiness precedes BackendService attachment. The later
         // navigation connection event is the authoritative point to retry.
-        if (change === 'connection') void this.reconcile()
+        if (change === 'connection' || change === 'workspace') void this.reconcile()
         // A closed editor tab no longer displays its session; release its tools.
         if (change === 'surfaces') void this.reconcile()
       }),
@@ -263,6 +263,10 @@ export class EditorBridgeHost {
         )
         const capabilities = this.capabilities
         for (const targetSessionId of desired) {
+          // A tab can close during the challenge or an earlier attach. Its
+          // original presence in the batch is not authority to bind it now.
+          controller.signal.throwIfAborted()
+          if (!this.desiredSessionIds().includes(targetSessionId)) continue
           if (this.companions.get(targetSessionId)?.service.active === true) continue
           const binding: CompanionSessionBinding = {
             backend,
@@ -287,11 +291,14 @@ export class EditorBridgeHost {
           this.companions.set(targetSessionId, binding)
           started.push(targetSessionId)
           const bindingCurrent = (): boolean =>
-            this.companions.get(targetSessionId) === binding && this.currentBackend(backend)
+            this.companions.get(targetSessionId) === binding &&
+            this.currentBackend(backend) &&
+            this.desiredSessionIds().includes(targetSessionId)
           // Bind before workspace access is available so the first tool can ask for it.
           // File access is still checked by the provider against this window's trusted roots.
           await binding.service.start(companion, targetSessionId, randomUUID(), capabilities, {
             execute: async (request, signal) => {
+              if (!bindingCurrent()) throw new EditorCompanionError('cancelled')
               await this.workspaceAccess.request(signal)
               if (!bindingCurrent() || !readEditorPreferences().enabled || this.suppressed)
                 throw new EditorCompanionError('cancelled')
@@ -501,14 +508,14 @@ export class EditorBridgeHost {
     this.editStatus?.dispose()
     this.decoration?.dispose()
   }
-  public prepareSession(sessionId: string, signal: AbortSignal): Promise<void> {
+  public prepareSession(sessionId: string, signal: AbortSignal, surfaceId: string): Promise<void> {
     if (signal.aborted)
       return Promise.reject(
         signal.reason instanceof Error
           ? signal.reason
           : new DOMException('The operation was aborted', 'AbortError'),
       )
-    this.deps.sessionNavigation.select(sessionId)
+    this.deps.sessionNavigation.select(sessionId, surfaceId)
     // Editor tools already wait for their own binding and carry exec.signal.
     // Optional companion setup must not hold an ordinary prompt admission.
     if (readEditorPreferences().enabled && !this.disposed) void this.reconcile()

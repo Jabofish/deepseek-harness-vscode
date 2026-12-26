@@ -34,21 +34,29 @@ type NavigationDependencies = DirectoryDependencies &
   > & {
     /** Keep an open editor tab's label in step with a session title change. */
     readonly retitleEditorTab?: (sessionId: string, title: string) => void
+    readonly cancelPendingSelections?: (sessionIds?: ReadonlySet<string>, phase?: 'connecting') => void
   }
 
-/** `surfaces`: a chat surface closed, so the set of displayed sessions changed. */
-export type SessionNavigationChange = 'selection' | 'directory' | 'connection' | 'surfaces'
+/** `surfaces`: the set of displayed sessions changed without a new active selection. */
+export type SessionNavigationChange = 'selection' | 'directory' | 'connection' | 'workspace' | 'surfaces'
 
 export interface SessionNavigation {
   readonly activeSessionId: string | undefined
   readonly connected: boolean
-  invalidate(this: void): void
-  select(this: void, sessionId: string): void
-  surfacesChanged(this: void): void
+  invalidate(this: void, reason?: 'workspace'): void
+  select(this: void, sessionId: string, surfaceId: string): void
+  selectionForSurface(this: void, surfaceId: string): string | undefined
+  releaseSurface(this: void, surfaceId: string): void
   onDidChange(this: void, listener: (change: SessionNavigationChange) => void): vscode.Disposable
   read(this: void, signal: AbortSignal): Promise<SessionDirectoryView>
   readTitle(this: void, sessionId: string, signal: AbortSignal): Promise<string>
-  open(this: void, sessionId: string, editor: boolean, signal: AbortSignal, title?: string): Promise<void>
+  openInEditor(this: void, sessionId: string, signal: AbortSignal, title?: string): Promise<void>
+  openInSidebar(
+    this: void,
+    sessionId: string,
+    signal: AbortSignal,
+    sourceCurrent?: () => boolean,
+  ): Promise<void>
   rename(this: void, sessionId: string, title: string, signal: AbortSignal): Promise<void>
   archive(this: void, sessionId: string, signal: AbortSignal): Promise<void>
   acceptEvent(this: void, name: string, payload?: unknown): void
@@ -75,7 +83,32 @@ export function createSessionNavigation(
   ) => Promise<void>,
 ): SessionNavigation {
   const listeners = new Set<(change: SessionNavigationChange) => void>()
+  // Keep only Host-accepted selections, in recency order. A transcript's
+  // pending target is not yet authorised to receive editor tools.
+  const selections = new Map<string, string>()
   let activeSessionId: string | undefined
+  let sidebarOpen: { readonly sessionId: string; readonly controller: AbortController } | undefined
+  const released = (): void => {
+    const previous = activeSessionId
+    activeSessionId = [...selections.values()].at(-1)
+    const change = previous === activeSessionId ? 'surfaces' : 'selection'
+    for (const listener of listeners) listener(change)
+  }
+  const retireSessions = (ids: ReadonlySet<string>): void => {
+    if (ids.size === 0) return
+    if (sidebarOpen !== undefined && ids.has(sidebarOpen.sessionId)) sidebarOpen.controller.abort()
+    deps.cancelPendingSelections?.(ids)
+    const count = selections.size
+    for (const [surfaceId, sessionId] of selections) {
+      if (ids.has(sessionId)) selections.delete(surfaceId)
+    }
+    if (count !== selections.size) released()
+  }
+  const clearSelections = (phase?: 'connecting'): void => {
+    selections.clear()
+    activeSessionId = undefined
+    deps.cancelPendingSelections?.(undefined, phase)
+  }
   let observedKind: unknown
   let observedBackend: DshBackend | undefined
   let activityRefreshTimer: ReturnType<typeof setTimeout> | undefined
@@ -113,11 +146,17 @@ export function createSessionNavigation(
     pendingQuestions.clear()
   }
   let directoryBaseline: string | undefined
-  const invalidate = (): void => {
+  const invalidate = (reason?: 'workspace'): void => {
     // Any full re-read supersedes a pending activity-only refresh.
     clearActivityRefresh()
     directoryReadGeneration += 1
-    for (const listener of listeners) listener('directory')
+    if (reason === 'workspace') {
+      sidebarOpen?.controller.abort()
+      clearSelections()
+      directorySessions.clear()
+      directoryBaseline = undefined
+    }
+    for (const listener of listeners) listener(reason ?? 'directory')
   }
   // One fixed window bounds refresh latency even during a continuous stream.
   const scheduleActivity = (sessionId?: string): void => {
@@ -125,10 +164,11 @@ export function createSessionNavigation(
     if (sessionId !== undefined && !directorySessions.has(sessionId)) return
     activityRefreshTimer = setTimeout(invalidate, ACTIVITY_REFRESH_MS)
   }
-  const connected = (): boolean => {
+  const connected = (expected?: DshBackend): boolean => {
     if (observedKind !== undefined && observedKind !== 'connected') return false
     try {
       const backend = deps.backendService.requireBackend()
+      if (expected !== undefined && backend !== expected) return false
       return observedKind === undefined
         ? observedBackend === undefined || observedBackend === backend
         : observedBackend !== undefined && observedBackend === backend
@@ -154,13 +194,18 @@ export function createSessionNavigation(
     get activeSessionId(): string | undefined {
       return activeSessionId
     },
-    select: (sessionId: string): void => {
-      if (activeSessionId === sessionId) return
+    select: (sessionId, surfaceId): void => {
+      const previous = activeSessionId
+      const replaced = selections.get(surfaceId)
+      selections.delete(surfaceId)
+      selections.set(surfaceId, sessionId)
       activeSessionId = sessionId
-      for (const listener of listeners) listener('selection')
+      if (previous === sessionId && replaced === sessionId) return
+      for (const listener of listeners) listener(previous === sessionId ? 'surfaces' : 'selection')
     },
-    surfacesChanged: (): void => {
-      for (const listener of listeners) listener('surfaces')
+    selectionForSurface: (surfaceId) => selections.get(surfaceId),
+    releaseSurface: (surfaceId): void => {
+      if (selections.delete(surfaceId)) released()
     },
     onDidChange: (listener: (change: SessionNavigationChange) => void): vscode.Disposable => {
       listeners.add(listener)
@@ -247,16 +292,59 @@ export function createSessionNavigation(
         return titleEvent.event.title
       return detail.title
     },
-    open: async (sessionId: string, editor: boolean, signal: AbortSignal, title?: string): Promise<void> => {
-      if (editor) return openInEditor(sessionId, undefined, signal, title)
+    openInEditor: (sessionId, signal, title) => openInEditor(sessionId, undefined, signal, title),
+    openInSidebar: async (sessionId, signal, sourceCurrent): Promise<void> => {
+      signal.throwIfAborted()
       requireConnected()
-      await (deps.requireSessionNavigation ?? deps.requireCurrentWorkspaceSession)(sessionId, signal)
-      signal.throwIfAborted()
-      await vscode.commands.executeCommand(`${VIEW_ID}.focus`)
-      if (!(await provider.waitUntilReady())) throw new Error('The chat view is not ready.')
-      signal.throwIfAborted()
-      if (!(await deps.postEventTo(SIDEBAR_SURFACE_ID, 'ui.surface.openInSidebar', { sessionId })))
-        throw new Error('The chat could not be opened.')
+      const backend = deps.backendService.requireBackend()
+      sidebarOpen?.controller.abort()
+      const operation = { sessionId, controller: new AbortController() }
+      sidebarOpen = operation
+      const read = AbortSignal.any([signal, operation.controller.signal])
+      const isCurrent = (): boolean =>
+        sidebarOpen === operation && !read.aborted && connected(backend) && sourceCurrent?.() !== false
+      const assertCurrent = (): void => {
+        if (!isCurrent())
+          throw new AppError({
+            code: 'REQUEST_CANCELLED',
+            message: 'The sidebar navigation changed.',
+            retryable: false,
+          })
+      }
+      try {
+        await (deps.requireSessionNavigation ?? deps.requireCurrentWorkspaceSession)(sessionId, read)
+        assertCurrent()
+        await vscode.commands.executeCommand(`${VIEW_ID}.focus`)
+        assertCurrent()
+        const ready = await provider.waitUntilReady(undefined, read)
+        assertCurrent()
+        if (!ready)
+          throw new AppError({
+            code: 'FEATURE_DISABLED',
+            message: 'The chat view is not ready.',
+            retryable: true,
+          })
+        const delivered = await deps.postEventTo(
+          SIDEBAR_SURFACE_ID,
+          'ui.surface.openInSidebar',
+          { sessionId },
+          isCurrent,
+        )
+        assertCurrent()
+        if (!delivered)
+          throw new AppError({
+            code: 'FEATURE_DISABLED',
+            message: 'The chat could not be opened.',
+            retryable: true,
+          })
+      } catch (error) {
+        assertCurrent()
+        throw error
+      } finally {
+        // A failed control post can be retried later. A completed navigation
+        // must never switch the sidebar after reporting failure to the caller.
+        if (sidebarOpen === operation) sidebarOpen = undefined
+      }
     },
     rename: async (sessionId: string, title: string, signal: AbortSignal): Promise<void> => {
       await request(
@@ -280,8 +368,11 @@ export function createSessionNavigation(
       // Re-read authoritative archive state in every Webview, without clearing
       // captured editor context as a workspace-change notification would do.
       try {
+        signal.throwIfAborted()
         const workspaces = await deps.listCurrentWorkspaces(signal)
+        signal.throwIfAborted()
         const sessionIds = await deps.listCurrentArchivedSessionIds(workspaces, signal)
+        signal.throwIfAborted()
         await deps.postEvent('archived.sessions.changed', { sessionIds })
       } catch {
         signal.throwIfAborted()
@@ -295,11 +386,14 @@ export function createSessionNavigation(
     },
     acceptEvent: (name: string, payload?: unknown): void => {
       if (name === 'connection.lost') {
+        sidebarOpen?.controller.abort()
+        clearSelections()
         observedKind = 'disconnected'
         observedBackend = undefined
         // A reconnect re-baselines through snapshots; allow them to seed again,
         // and the durable sequence space may reset on a restarted host.
         titleSequence.clear()
+        titleState.clear()
         clearLiveActivityState()
         directorySessions.clear()
         directoryReadGeneration += 1
@@ -316,12 +410,32 @@ export function createSessionNavigation(
         let backend: DshBackend | undefined
         if (payload.kind === 'connected') {
           try {
-            backend = deps.backendService.requireBackend()
+            // Between coordinator.connect and Host attach the previous backend
+            // can still be readable. It is not the one announced by this snapshot.
+            const attached = deps.backendService.requireBackend()
+            if (
+              !('connectionGeneration' in payload) ||
+              payload.connectionGeneration === attached.connection.connectionGeneration
+            )
+              backend = attached
           } catch {
             /* Attach has not completed yet. */
           }
         }
         if (observedKind !== payload.kind || observedBackend !== backend) {
+          sidebarOpen?.controller.abort()
+          if (backend === undefined || (observedBackend !== undefined && observedBackend !== backend)) {
+            // A drop may itself initiate the first connection. The coordinator
+            // can also report connected before BackendService has attached.
+            const starting =
+              observedBackend === undefined &&
+              (payload.kind === 'discovering' ||
+                payload.kind === 'locating-runtime' ||
+                payload.kind === 'starting' ||
+                payload.kind === 'connecting' ||
+                payload.kind === 'connected')
+            clearSelections(starting ? 'connecting' : undefined)
+          }
           if (observedBackend !== backend) {
             titleSequence.clear()
             titleState.clear()
@@ -446,6 +560,7 @@ export function createSessionNavigation(
           ? new Set(event.sessionIds.filter((id): id is string => typeof id === 'string'))
           : undefined
         if (archivedIds !== undefined) {
+          retireSessions(archivedIds)
           for (const archivedId of archivedIds) {
             statusState.delete(archivedId)
             jobActivityState.delete(archivedId)
@@ -459,7 +574,10 @@ export function createSessionNavigation(
       if (name === 'session.removed') {
         const sessionId = typeof event?.sessionId === 'string' ? event.sessionId : undefined
         if (sessionId !== undefined) {
+          retireSessions(new Set([sessionId]))
           directorySessions.delete(sessionId)
+          titleState.delete(sessionId)
+          titleSequence.delete(sessionId)
           statusState.delete(sessionId)
           jobActivityState.delete(sessionId)
           for (const [key, pending] of pendingPermissions)

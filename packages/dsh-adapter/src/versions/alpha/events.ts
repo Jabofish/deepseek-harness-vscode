@@ -4,6 +4,12 @@ import type { DshTransport } from '../../contracts.js'
 import { DshStreamController, type StreamRecovery } from '../../stream-controller.js'
 import type { AlphaLoopbackApiClient } from './transport.js'
 
+interface SessionPreview {
+  enabled: boolean
+  openedWith?: boolean
+  scheduled?: boolean
+}
+
 /**
  * Alpha has one host-wide event stream plus independent durable Session and
  * Workspace projection streams. This class keeps those physical streams
@@ -12,8 +18,7 @@ import type { AlphaLoopbackApiClient } from './transport.js'
 export class AlphaEventSource implements AsyncEventSource<BackendEvent> {
   private readonly global: DshStreamController
   private readonly workspace: DshStreamController
-  private readonly sessionPreviews = new Map<string, boolean>()
-  private readonly previewTransitions = new Set<string>()
+  private readonly sessionPreviews = new Map<string, SessionPreview>()
   private readonly sessions = new Map<string, DshStreamController>()
   private readonly jobSessions = new Map<string, DshStreamController>()
   private readonly archivedSessions = new Set<string>()
@@ -86,14 +91,20 @@ export class AlphaEventSource implements AsyncEventSource<BackendEvent> {
     }
   }
 
-  /** Start the durable follow stream for a Session the first time it is read. */
-  public watchSession(sessionId: string): void {
-    if (this.closed || sessionId.trim() === '' || this.archivedSessions.has(sessionId)) return
+  public watchJobRows(sessionId: string): boolean {
+    if (
+      this.closed ||
+      this.jobRows === undefined ||
+      this.sessions.has(sessionId) ||
+      sessionId.trim() === '' ||
+      this.archivedSessions.has(sessionId)
+    )
+      return false
     // A partial unwatch (`keepJobRows`) left this session's Job stream alive.
     // Re-following must reuse it: replacing the map entry would strand the
     // still-subscribed controller and its listeners for the rest of the
     // connection instead of sharing one Job stream per session.
-    if (this.jobRows !== undefined && !this.jobSessions.has(sessionId)) {
+    if (!this.jobSessions.has(sessionId)) {
       const jobs = new DshStreamController(this.transport, (event) => this.handleObserved(event), undefined, {
         streamSource: (signal) => this.jobRows!(sessionId, signal),
         normalizeEvent: (frame) => normalizeJobRowsEvent(frame, sessionId),
@@ -102,15 +113,30 @@ export class AlphaEventSource implements AsyncEventSource<BackendEvent> {
       this.jobSessions.set(sessionId, jobs)
       for (const listener of this.listeners) this.attach(jobs, listener, sessionId)
     }
-    if (this.sessions.has(sessionId)) return
+    return true
+  }
+
+  /** Start the durable follow stream for a Session the first time it is read. */
+  public watchSession(sessionId: string): void {
+    if (
+      this.closed ||
+      sessionId.trim() === '' ||
+      this.archivedSessions.has(sessionId) ||
+      this.sessions.has(sessionId)
+    )
+      return
+    this.watchJobRows(sessionId)
+    const preview = this.previewFor(sessionId)
     const normalizeEvent = this.createSessionNormalizer?.()
     const controller = new DshStreamController(
       this.transport,
       (event) => this.handleObserved(event),
       this.recover,
       {
-        streamSource: (signal) =>
-          this.transport.openSessionStream(sessionId, signal, this.sessionPreviews.get(sessionId) ?? true),
+        streamSource: (signal) => {
+          preview.openedWith = preview.enabled
+          return this.transport.openSessionStream(sessionId, signal, preview.enabled)
+        },
         ...(normalizeEvent === undefined ? {} : { normalizeEvent }),
         closeTransport: false,
       },
@@ -119,16 +145,32 @@ export class AlphaEventSource implements AsyncEventSource<BackendEvent> {
     for (const listener of this.listeners) this.attach(controller, listener, sessionId)
   }
 
+  private previewFor(sessionId: string): SessionPreview {
+    const existing = this.sessionPreviews.get(sessionId)
+    if (existing !== undefined) return existing
+    const preview = { enabled: true }
+    this.sessionPreviews.set(sessionId, preview)
+    return preview
+  }
+
   public setSessionPreview(sessionId: string, enabled: boolean): void {
-    if (this.closed || this.sessionPreviews.get(sessionId) === enabled) return
-    const wasEnabled = this.sessionPreviews.get(sessionId) ?? true
-    this.sessionPreviews.set(sessionId, enabled)
-    if (wasEnabled === enabled || !this.sessions.has(sessionId) || this.previewTransitions.has(sessionId))
-      return
-    this.previewTransitions.add(sessionId)
+    if (this.closed) return
+    const preview = this.previewFor(sessionId)
+    if (preview.enabled === enabled) return
+    preview.enabled = enabled
+    // The first open reads the latest demand. Once live, only re-baseline
+    // if the final demand differs from this particular stream's actual mode.
+    if (preview.openedWith === undefined || preview.scheduled) return
+    preview.scheduled = true
     queueMicrotask(() => {
-      this.previewTransitions.delete(sessionId)
-      if (!this.closed) void this.sessions.get(sessionId)?.restart()
+      preview.scheduled = false
+      if (
+        this.closed ||
+        this.sessionPreviews.get(sessionId) !== preview ||
+        preview.enabled === preview.openedWith
+      )
+        return
+      void this.sessions.get(sessionId)?.restart()
     })
   }
 
@@ -150,7 +192,6 @@ export class AlphaEventSource implements AsyncEventSource<BackendEvent> {
     await Promise.all(controllers.map((controller) => controller.close()))
     this.sessions.clear()
     this.sessionPreviews.clear()
-    this.previewTransitions.clear()
     this.jobSessions.clear()
     this.archivedSessions.clear()
     this.sessionFailureNotices.clear()
@@ -266,7 +307,6 @@ export class AlphaEventSource implements AsyncEventSource<BackendEvent> {
   ): Promise<void> {
     this.clearSessionFailureNotices(sessionId)
     this.sessionPreviews.delete(sessionId)
-    this.previewTransitions.delete(sessionId)
     const controller = this.sessions.get(sessionId)
     if (controller !== undefined) {
       this.sessions.delete(sessionId)

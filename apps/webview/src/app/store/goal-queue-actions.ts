@@ -1,5 +1,6 @@
 import type { GoalView } from '@dsh-vscode/domain'
 
+import { translate } from '../../i18n.js'
 import type { ProtocolClient } from '../protocol-client.js'
 import { requestId } from './ids.js'
 import type { AppState } from './types.js'
@@ -32,21 +33,27 @@ export function createGoalQueueActions(dependencies: GoalQueueActionDependencies
   ): Promise<void> => {
     if (update.title === undefined && update.status === undefined && update.maxGoalRounds === undefined)
       return
+    const { activeSessionId: sessionId, connectionEpoch } = getState()
+    if (sessionId === undefined) throw new Error(translate('goals.actionFailed'))
     await client.request<unknown>({
       type: 'goal.update',
       requestId: requestId(),
-      payload: { goalId, ...update },
+      payload: { ...update, goalId, sessionId },
     })
-    await refreshGoals()
+    if (getState().activeSessionId === sessionId && getState().connectionEpoch === connectionEpoch)
+      await refreshGoals()
   }
 
   const clearGoal = async (goalId: string): Promise<void> => {
+    const { activeSessionId: sessionId, connectionEpoch } = getState()
+    if (sessionId === undefined) throw new Error(translate('goals.actionFailed'))
     await client.request<unknown>({
       type: 'goal.clear',
       requestId: requestId(),
-      payload: { goalId },
+      payload: { goalId, sessionId },
     })
-    await refreshGoals()
+    if (getState().activeSessionId === sessionId && getState().connectionEpoch === connectionEpoch)
+      await refreshGoals()
   }
 
   const updateQueue = (inputId: string, text: string): Promise<void> =>

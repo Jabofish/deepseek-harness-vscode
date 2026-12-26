@@ -29,8 +29,11 @@ export function appendedTextNodeChars(previous: TextNode, suffix: TextNode, prev
 }
 
 function joinedSurrogateChars(prefix: string, suffix: string): number {
-  const high = prefix.charCodeAt(prefix.length - 1)
+  // Only a leading low surrogate needs the prefix. Reading its last code
+  // unit on every append can force V8 to flatten the whole accumulated text.
   const low = suffix.charCodeAt(0)
+  if (!(low >= 0xdc00 && low <= 0xdfff)) return 0
+  const high = prefix.charCodeAt(prefix.length - 1)
   // Two separately escaped lone surrogates (12 JSON chars) become one pair (2).
-  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff ? 10 : 0
+  return high >= 0xd800 && high <= 0xdbff ? 10 : 0
 }

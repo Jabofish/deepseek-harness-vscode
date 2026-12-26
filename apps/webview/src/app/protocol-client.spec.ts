@@ -180,6 +180,47 @@ describe('ProtocolClient', () => {
     client.dispose()
   })
 
+  it('cancels an expired task scan without cancelling a simultaneous stop', async () => {
+    const posted: ProtocolEnvelope[] = []
+    const client = new ProtocolClient({
+      postMessage: (value) => posted.push(value),
+      getState: () => undefined,
+      setState: () => undefined,
+    })
+    vi.useFakeTimers()
+    const timer = vi
+      .spyOn(window, 'setTimeout')
+      .mockImplementation((fn, ms) => setTimeout(fn as () => void, ms))
+    const clear = vi.spyOn(window, 'clearTimeout').mockImplementation((id) => clearTimeout(id))
+    try {
+      const reading = client.featureRequest({
+        type: 'tasks.list',
+        requestId: 'scan',
+        payload: { scope: 'workspace' },
+      })
+      const stopping = client.featureRequest({
+        type: 'tasks.stop',
+        requestId: 'stop',
+        payload: { taskId: 'session:one', taskRevision: 1 },
+      })
+      const rejected = [reading, stopping].map((request) =>
+        expect(request).rejects.toMatchObject({ retryable: true }),
+      )
+      await vi.advanceTimersByTimeAsync(30_000)
+      await Promise.all(rejected)
+      expect(posted).toHaveLength(3)
+      const cancellation = posted[2]?.message
+      if (cancellation?.type !== 'feature.request.cancel') throw new Error('task scan cancel was not routed')
+      expect(cancellation.requestId).toBeTypeOf('string')
+      expect(cancellation.payload).toEqual({ targetRequestId: 'scan' })
+    } finally {
+      client.dispose()
+      timer.mockRestore()
+      clear.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('cancels a flow payload read with feature.request.cancel and rejects it as AbortError', async () => {
     const posted: ProtocolEnvelope[] = []
     const client = new ProtocolClient({

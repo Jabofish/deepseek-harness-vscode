@@ -1,6 +1,7 @@
 import type { WorkspaceFolder } from 'vscode'
 import { describe, expect, it, vi, type Mock, type Mocked } from 'vitest'
 import type { DshBackend, SessionSummary } from '@dsh-vscode/domain'
+import { ControlDelivery } from '../view/control-delivery.js'
 import { listScopedSessions } from './session-directory.js'
 import { createSessionNavigation, type SessionNavigation } from './session-navigation.js'
 
@@ -317,6 +318,24 @@ describe('shared Host session navigation', () => {
     await expect(navigation.read(signal)).resolves.toBeDefined()
   })
 
+  it('retires a selection across backend changes and announces a fresh selection of the same id', () => {
+    const { navigation, deps } = fixture()
+    navigation.acceptEvent('connection.snapshot', { kind: 'connected' })
+    navigation.select('same', 'sidebar')
+    navigation.acceptEvent('connection.snapshot', { kind: 'connected' })
+    expect(navigation.activeSessionId).toBe('same')
+    vi.mocked(deps.backendService.requireBackend).mockReturnValue({} as DshBackend)
+    navigation.acceptEvent('connection.snapshot', { kind: 'connected' })
+    expect(navigation.activeSessionId).toBeUndefined()
+    const changes: string[] = []
+    const subscription = navigation.onDidChange((change) => changes.push(change))
+    navigation.select('same', 'sidebar')
+    expect(changes).toEqual(['selection'])
+    navigation.acceptEvent('connection.lost')
+    expect(navigation.activeSessionId).toBeUndefined()
+    subscription.dispose()
+  })
+
   it.each([
     ['workspace.changed', 'directory'],
     ['workspace.removed', 'directory'],
@@ -369,17 +388,77 @@ describe('shared Host session navigation', () => {
 
   it('opens the sidebar only after ownership, focus and readiness, and keeps editor opening on its existing route', async () => {
     const { navigation, deps, open, ready, signal } = fixture()
-    await navigation.open('s1', false, signal)
-    expect(deps.requireCurrentWorkspaceSession).toHaveBeenCalledWith('s1', signal)
-    expect(deps.postEventTo).toHaveBeenCalledWith('sidebar', 'ui.surface.openInSidebar', { sessionId: 's1' })
-    await navigation.open('s1', true, signal, 'Chat')
+    await navigation.openInSidebar('s1', signal)
+    expect(deps.requireCurrentWorkspaceSession).toHaveBeenCalledWith('s1', expect.any(AbortSignal))
+    expect(deps.postEventTo).toHaveBeenCalledWith(
+      'sidebar',
+      'ui.surface.openInSidebar',
+      { sessionId: 's1' },
+      expect.any(Function),
+    )
+    await navigation.openInEditor('s1', signal, 'Chat')
     expect(open).toHaveBeenCalledWith('s1', undefined, signal, 'Chat')
     ready.mockResolvedValue(false)
-    await expect(navigation.open('s1', false, signal)).rejects.toThrow('not ready')
+    await expect(navigation.openInSidebar('s1', signal)).rejects.toThrow('not ready')
     expect(deps.postEventTo).toHaveBeenCalledOnce()
     deps.requireCurrentWorkspaceSession.mockRejectedValue(new Error('foreign session'))
-    await expect(navigation.open('foreign', false, signal)).rejects.toThrow('foreign')
+    await expect(navigation.openInSidebar('foreign', signal)).rejects.toThrow('foreign')
     expect(deps.postEventTo).toHaveBeenCalledOnce()
+  })
+
+  it('retires pending sidebar navigation on a VS Code folder change but keeps ordinary updates live', async () => {
+    const { navigation, deps, ready, signal } = fixture()
+    const changes: string[] = []
+    const subscription = navigation.onDidChange((change) => changes.push(change))
+    ready.mockImplementationOnce(() => {
+      navigation.acceptEvent('workspace.changed', { workspaceId: 'w1' })
+      return Promise.resolve(true)
+    })
+    await navigation.openInSidebar('current', signal)
+    ready.mockImplementationOnce(() => {
+      navigation.invalidate('workspace')
+      return Promise.resolve(true)
+    })
+    await expect(navigation.openInSidebar('obsolete', signal)).rejects.toMatchObject({
+      code: 'REQUEST_CANCELLED',
+    })
+    expect(changes).toEqual(['directory', 'workspace'])
+    expect(deps.postEventTo).toHaveBeenCalledOnce()
+    expect(signal.aborted).toBe(false)
+    subscription.dispose()
+  })
+
+  it('does not replay a failed sidebar open when control delivery recovers', async () => {
+    const { navigation, deps, signal } = fixture()
+    vi.useFakeTimers()
+    let sequence = 0
+    const delivered: unknown[] = []
+    let available = false
+    const delivery = new ControlDelivery(
+      (id, message) => {
+        if (available) {
+          delivered.push(message.payload)
+          delivery.acknowledge(id, message.sequence)
+        }
+        return Promise.resolve(available)
+      },
+      () => ++sequence,
+      () => true,
+    )
+    deps.postEventTo.mockImplementation((id, name, payload, isCurrent) =>
+      delivery.enqueue(id, { type: 'event', name, sequence: 0, payload }, undefined, isCurrent),
+    )
+    try {
+      await expect(navigation.openInSidebar('failed', signal)).rejects.toThrow('could not be opened')
+      available = true
+      await vi.advanceTimersByTimeAsync(100)
+      expect(delivered).toEqual([])
+      await navigation.openInSidebar('current', signal)
+      expect(delivered).toEqual([{ sessionId: 'current' }])
+    } finally {
+      delivery.dispose()
+      vi.useRealTimers()
+    }
   })
 
   it('reads the full title from the scoped directory, and checks ownership for uncatalogued sessions', async () => {
@@ -471,6 +550,17 @@ describe('shared Host session navigation', () => {
     expect(editorTitles.get('s1')).toBe('Provider title')
     navigation.acceptEvent('session.title', { sessionId: 's1', title: 'Provider title', sequence: 6 })
     expect(editorTitles.get('s1')).toBe('Provider title')
+  })
+
+  it('discards archive state returned after the native command was cancelled', async () => {
+    const { navigation, deps } = fixture()
+    const controller = new AbortController()
+    deps.listCurrentArchivedSessionIds.mockImplementationOnce(() => {
+      controller.abort()
+      return Promise.resolve(['s1'])
+    })
+    await expect(navigation.archive('s1', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(deps.postEvent).not.toHaveBeenCalled()
   })
 
   it('uses validated existing mutation routes and refreshes archives without clearing editor context', async () => {

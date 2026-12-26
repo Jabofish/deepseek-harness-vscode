@@ -10,6 +10,7 @@ export const workflowRequestSchemas = [
       payload: z
         .object({
           goalId: id,
+          sessionId: id.optional(),
           title: z.string().min(1).max(1024).optional(),
           status: z.enum(['pending', 'in-progress', 'completed', 'blocked']).optional(),
           maxGoalRounds: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
@@ -18,7 +19,11 @@ export const workflowRequestSchemas = [
     })
     .strict(),
   z
-    .object({ type: z.literal('goal.clear'), ...requestBase, payload: z.object({ goalId: id }).strict() })
+    .object({
+      type: z.literal('goal.clear'),
+      ...requestBase,
+      payload: z.object({ goalId: id, sessionId: id.optional() }).strict(),
+    })
     .strict(),
   z.object({ type: z.literal('job.list'), ...requestBase, payload: z.object(session).strict() }).strict(),
   z

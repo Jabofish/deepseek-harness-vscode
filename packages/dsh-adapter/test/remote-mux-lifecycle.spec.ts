@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AlphaRemoteMux, type AlphaWebSocket } from '../src/versions/alpha/remote-mux.js'
 
@@ -68,6 +69,58 @@ async function opening(
 afterEach(() => vi.useRealTimers())
 
 describe('Remote mux lifecycle regressions', () => {
+  it.each(['handshake', 'streaming'])('isolates a late socket close during replacement %s', async (phase) => {
+    const mux = fixture()
+    try {
+      const old = await opening(mux, 'session/follow')
+      old.socket.item(old.id, 'old')
+      await old.first
+      old.socket.readyState = 2
+      const reader = mux.open('session/follow', {})
+      const first = reader.next()
+      const current = Socket.instances[1]!
+      const send = current.send.bind(current)
+      current.send = (text) => {
+        send(text)
+        const frame = current.sent.at(-1)!
+        if (frame.type === 'open') current.item(frame.streamId, 'baseline')
+      }
+      const closeOld = (): void => {
+        old.socket.readyState = 3
+        old.socket.emit('close', { code: 1001 })
+      }
+      if (phase === 'handshake') closeOld()
+      current.open()
+      await expect(first).resolves.toEqual({ done: false, value: 'baseline' })
+      if (phase === 'streaming') closeOld()
+      await expect(old.iterator.next()).rejects.toMatchObject({
+        code: 'BACKEND_UNREACHABLE',
+        context: { closeCode: 1001 },
+      })
+      current.item(current.sent[0]!.streamId, 'live')
+      await expect(reader.next()).resolves.toEqual({ done: false, value: 'live' })
+      await reader.return(undefined)
+      expect(current.sent.map((message) => message.type)).toEqual(['open', 'cancel'])
+    } finally {
+      await mux.close()
+    }
+  })
+
+  it('detaches an earlier closing carrier as well as its replacement on disposal', async () => {
+    const mux = fixture()
+    const old = await opening(mux, 'session/follow')
+    old.socket.item(old.id, 'first')
+    await old.first
+    old.socket.readyState = 2
+    const first = mux.open('workspace/follow', {}).next()
+    const current = Socket.instances[1]!
+    current.open()
+    await mux.close()
+    await expect(first).resolves.toMatchObject({ done: true })
+    for (const socket of [old.socket, current])
+      expect([...socket.listeners.values()].every((listeners) => listeners.size === 0)).toBe(true)
+  })
+
   it('preserves a small session token burst while the async consumer is suspended', async () => {
     const mux = fixture()
     try {
@@ -80,6 +133,67 @@ describe('Remote mux lifecycle regressions', () => {
       for (let index = 0; index < 32; index++)
         expect(await iterator.next()).toEqual({ done: false, value: { index, text: 'token' } })
       expect(socket.sent.filter((frame) => frame.type === 'cancel')).toHaveLength(0)
+    } finally {
+      await mux.close()
+    }
+  })
+
+  it.each(['end', 'error', 'socket failure', 'transport close'])(
+    'releases a paused stream on %s before the reader resumes',
+    async (terminal) => {
+      const mux = fixture()
+      const controller = new AbortController()
+      try {
+        const { iterator, first, socket, id } = await opening(mux, 'session/follow', controller.signal)
+        socket.item(id, 'first')
+        await first
+        socket.item(id, 'buffered')
+        expect(getEventListeners(controller.signal, 'abort')).toHaveLength(1)
+        if (terminal === 'transport close') await mux.close()
+        else if (terminal === 'socket failure') socket.emit('error', new Error('fixture failure'))
+        else
+          socket.emit('message', {
+            data: JSON.stringify({
+              type: terminal,
+              streamId: id,
+              ...(terminal === 'error'
+                ? { error: { code: 'agent-busy', message: 'fixture', details: {} } }
+                : {}),
+            }),
+          })
+        expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+        if (terminal !== 'transport close')
+          await expect(iterator.next()).resolves.toEqual({ done: false, value: 'buffered' })
+        if (terminal === 'end' || terminal === 'transport close')
+          await expect(iterator.next()).resolves.toMatchObject({ done: true })
+        else
+          await expect(iterator.next()).rejects.toMatchObject({
+            code: terminal === 'error' ? 'BACKEND_BUSY' : 'BACKEND_UNREACHABLE',
+          })
+        expect(socket.sent.filter((frame) => frame.type === 'cancel')).toHaveLength(0)
+      } finally {
+        await mux.close()
+      }
+    },
+  )
+
+  it('does not retain a baseline deadline when open immediately ends the stream', async () => {
+    vi.useFakeTimers()
+    const mux = fixture()
+    try {
+      const first = mux.open('job/list', {}).next()
+      const socket = Socket.instances[0]!
+      const send = socket.send.bind(socket)
+      socket.send = (text) => {
+        send(text)
+        socket.emit('message', {
+          data: JSON.stringify({ type: 'end', streamId: socket.sent[0]!.streamId }),
+        })
+      }
+      socket.open()
+      await expect(first).resolves.toMatchObject({ done: true })
+      expect(vi.getTimerCount()).toBe(0)
+      expect(socket.sent.map((frame) => frame.type)).toEqual(['open'])
     } finally {
       await mux.close()
     }

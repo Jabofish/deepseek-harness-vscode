@@ -13,11 +13,14 @@ import type { BackendEvent } from '../../packages/domain/src/events.js'
 const version = process.env.DSH_LIVE_RUNTIME_VERSION
 const enabled =
   process.env.DSH_LIVE_SMOKE === '1' &&
-  ['0.2.1-alpha.2', '0.2.2-rc.1', '0.2.2-rc.5', '0.2.3-alpha.1', '0.2.3-alpha.2'].includes(version ?? '')
+  ['0.2.1-alpha.2', '0.2.2-rc.1', '0.2.2-rc.5', '0.2.3-alpha.1', '0.2.3-alpha.2', '0.3.0-rc.5'].includes(
+    version ?? '',
+  )
 const answer = 'Native delivery recovery fixture answer'
 
 /** Test producer using Session.append at the pinned alpha212 commit
- * d743267388641bc76f17c45ce8b4c231aed1d32c, core/session/types.ts and
+ * d743267388641bc76f17c45ce8b4c231aed1d32c and rc305 commit
+ * 42235f1263a2e7bd2e07617d27f498dcbb77a261, core/session/types.ts and
  * core/agent-loop/agent.ts. Real persistence, Remote and Adapter; no model call. */
 function producer(moduleUrl: (name: string) => string): string {
   return `
@@ -89,20 +92,6 @@ describe.skipIf(!enabled)('native transcript delivery recovery', () => {
           ).toBe('active'),
         { timeout: 10_000 },
       )
-      const workspace = await backend.workspaces.create({
-        name: 'Delivery fixture',
-        path: runtime.snapshot.workspace,
-      })
-      const session = await backend.sessions.create({
-        workspaceId: workspace.id,
-        configuration: {
-          preset: '',
-          toolMode: 'native',
-          permissionPreset: '',
-          planMode: false,
-          model: { providerId: '', modelId: '' },
-        },
-      })
       if (runtime.launchUrl === undefined) throw new Error('Missing test-owned login URL')
       const login = await fetch(runtime.launchUrl, { redirect: 'manual' })
       const cookie = login.headers
@@ -143,13 +132,32 @@ describe.skipIf(!enabled)('native transcript delivery recovery', () => {
         events.push(event)
         host!.accept(event)
       })
+      // Like the Host, register $events before creation reads the permission catalog.
+      const workspace = await backend.workspaces.create({
+        name: 'Delivery fixture',
+        path: runtime.snapshot.workspace,
+      })
+      const session = await backend.sessions.create({
+        workspaceId: workspace.id,
+        configuration: {
+          preset: '',
+          toolMode: 'native',
+          permissionPreset: '',
+          planMode: false,
+          model: { providerId: '', modelId: '' },
+        },
+      })
       const page = await backend.sessions.history(session.id)
       const initial = host.installPage(session.id, page, host.begin(session.id))
       host.acknowledge(session.id, initial.revision)
       backend.events.watchSession?.(session.id)
-      await vi.waitFor(() => expect(events.some((event) => event.type === 'session.subscribed')).toBe(true), {
-        timeout: 10_000,
-      })
+      await vi.waitFor(
+        () =>
+          expect(
+            events.some((event) => event.type === 'session.subscribed' && event.sessionId === session.id),
+          ).toBe(true),
+        { timeout: 10_000 },
+      )
       expect(
         unwrapRpcResultValue(
           await transport.remoteRequest('deliveryProbe/seed', { request: { sessionId: session.id } }),

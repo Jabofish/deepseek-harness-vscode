@@ -1058,6 +1058,33 @@ describe('alpha backend assembly baseline ownership', () => {
 })
 
 describe('alpha settled interaction reporting', () => {
+  it('retires a pending approval when the event client disconnects', async () => {
+    const harness = await alphaBackend()
+    try {
+      harness.socket.message({
+        type: 'item',
+        streamId: harness.eventsStreamId,
+        value: {
+          type: 'waterfall',
+          event: 'approval/request',
+          eventId: 'retired',
+          agentId: 's1',
+          request: { toolName: 'shell', reason: 'needs approval' },
+        },
+      })
+      const { interactions } = harness.backend
+      await waitForEvent(() => interactions.sessionForPermission?.('retired') === 's1')
+      harness.socket.close()
+      await waitForEvent(() => harness.received.some((event) => event.type === 'connection.lost'))
+      expect(interactions.sessionForPermission?.('retired')).toBeUndefined()
+      await expect(interactions.respondToPermission('retired', 'allowed-once')).rejects.toMatchObject({
+        code: 'STALE_INTERACTION',
+      })
+    } finally {
+      await harness.close()
+    }
+  })
+
   it('reports a locally answered question as resolved for the replayed surfaces', async () => {
     const harness = await alphaBackend()
     try {

@@ -7,6 +7,23 @@ const request = (requestId: string): unknown => ({
 })
 
 describe('WebviewMessageRouter surface routing', () => {
+  it('passes the Host surface to staged task routes even when request ids match', async () => {
+    const seen: (string | undefined)[] = []
+    const router = new WebviewMessageRouter({
+      postMessage: () => Promise.resolve(true),
+      handleFeatureRequest: (_request, _signal, surfaceId) => {
+        seen.push(surfaceId)
+        return Promise.resolve({ kind: 'empty' })
+      },
+    })
+    const envelope = {
+      protocolVersion: 1,
+      message: { type: 'tasks.list', requestId: 'tasks', payload: { scope: 'workspace' } },
+    }
+    await Promise.all([router.handle(envelope, 'sidebar'), router.handle(envelope, 'editor')])
+    expect(seen).toEqual(['sidebar', 'editor'])
+  })
+
   it('refuses a cancellation from a different surface', async () => {
     let targetSignal: AbortSignal | undefined
     let release!: () => void

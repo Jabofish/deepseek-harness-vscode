@@ -94,9 +94,21 @@ describe('long transcript streaming measurements', { tags: ['stress'] }, () => {
         process.stdout.write(`delivery: ${deliveries} patches, ${transmittedChars} JSON chars\n`)
         expect(deliveries).toBe(count)
         const node = state.transcript?.nodes.find((entry) => entry.id === 'm')
-        expect(node?.kind === 'assistant-message' && node.markdown).toBe(initial + chunk.repeat(count))
+        const preview = initial + chunk.repeat(count)
+        expect(node?.kind === 'assistant-message' && node.markdown).toBe(preview)
         expect(state.transcript?.lastSequence).toBe(mode === 'durable' ? count + 1 : 0)
         expect(() => transcriptWindowSchema.parse(state.transcript)).not.toThrow()
+        if (mode === 'transient') {
+          // A durable reply can correct the preview without changing its length.
+          const markdown = '!' + preview.slice(1)
+          service.accept({ type: 'message.completed', sessionId: 's', messageId: 'm', markdown, sequence: 1 })
+          await Promise.resolve()
+          const final = state.transcript?.nodes.find((entry) => entry.id === 'm')
+          expect(final).toMatchObject({ kind: 'assistant-message', markdown, streaming: false })
+          expect(final).not.toHaveProperty('liveAttemptId')
+          expect(state.transcript?.lastSequence).toBe(1)
+          expect(() => transcriptWindowSchema.parse(state.transcript)).not.toThrow()
+        }
       } finally {
         service.dispose()
       }

@@ -22,6 +22,7 @@ interface SharedResponse {
 }
 
 interface PendingQuestion {
+  readonly binding: symbol
   readonly rpcId: string
   readonly sessionId: string
   readonly questionIds: readonly string[]
@@ -35,6 +36,7 @@ export class Rc6InteractionRepository implements InteractionRepository {
   private readonly permissions = new Map<
     string,
     {
+      readonly binding: symbol
       readonly rpcId: string
       readonly sessionId: string
       readonly options: readonly PermissionOption[]
@@ -68,6 +70,16 @@ export class Rc6InteractionRepository implements InteractionRepository {
     return this.permissions.get(requestId)?.sessionId
   }
 
+  public responseBinding(
+    kind: 'permission' | 'question',
+    id: string,
+    identity?: QuestionRequestIdentity,
+  ): symbol | undefined {
+    return kind === 'permission'
+      ? this.permissions.get(id)?.binding
+      : this.pendingQuestion(id, identity)?.binding
+  }
+
   public permissionOptionKind(requestId: string, optionId: string): PermissionOption['kind'] | undefined {
     return this.permissions.get(requestId)?.options.find((option) => option.id === optionId)?.kind
   }
@@ -92,6 +104,8 @@ export class Rc6InteractionRepository implements InteractionRepository {
 
   public remember(event: BackendEvent): void {
     if (event.type === 'connection.lost') {
+      // Only a new live request can restore the right to answer after reconnect.
+      this.permissions.clear()
       this.questions.clear()
       return
     }
@@ -112,7 +126,11 @@ export class Rc6InteractionRepository implements InteractionRepository {
     )
       for (const [key, pending] of this.questions)
         if (this.settlements.has(pending.question)) this.questions.delete(key)
-    if (event.type === 'session.subscribed') {
+    if (
+      event.type === 'session.removed' ||
+      (event.type === 'session.subscribed' && this.resetPendingOnSubscribe)
+    ) {
+      // Removal retires the session's response bindings in every family.
       // The rc.6-family mux replays each session's still-pending
       // approval/question requested frames right after the subscribed frame
       // (rpcId reused verbatim), so wiping here and letting the replay
@@ -120,7 +138,6 @@ export class Rc6InteractionRepository implements InteractionRepository {
       // approvals and questions as $events waterfalls and a session/follow
       // (re)subscription replays nothing — wiping there would destroy a
       // pending interaction the host still waits on.
-      if (!this.resetPendingOnSubscribe) return
       for (const [id, pending] of this.permissions)
         if (pending.sessionId === event.sessionId) this.permissions.delete(id)
       for (const [id, pending] of this.questions)
@@ -130,6 +147,7 @@ export class Rc6InteractionRepository implements InteractionRepository {
     if (event.type === 'permission.requested' && event.request.rpcId !== undefined) {
       this.answered.delete(event.request.id)
       this.permissions.set(event.request.id, {
+        binding: Symbol(),
         rpcId: event.request.rpcId,
         sessionId: event.request.sessionId,
         options: event.request.options,
@@ -150,6 +168,7 @@ export class Rc6InteractionRepository implements InteractionRepository {
       const questionIds = [...new Set(items.map((item) => item.id))]
       for (const id of questionIds) this.answered.delete(id)
       this.questions.set(JSON.stringify([event.question.sessionId, event.question.rpcId]), {
+        binding: Symbol(),
         rpcId: event.question.rpcId,
         sessionId: event.question.sessionId,
         questionIds,

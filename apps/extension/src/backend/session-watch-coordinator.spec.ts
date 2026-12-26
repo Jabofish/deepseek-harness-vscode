@@ -115,8 +115,12 @@ describe('session watch coordinator', () => {
       fake.emit({ type: 'session.status', sessionId: 's1', status: 'running' })
       controller.surfaceCapacityChanged('sidebar', false)
       expect(preview).toHaveBeenLastCalledWith('s1', true)
+      expect(controller.wantsPreview('s1', 'sidebar')).toBe(true)
       controller.surfaceVisibilityChanged('editor:s1', false)
       expect(preview).toHaveBeenLastCalledWith('s1', false)
+      expect(controller.wantsPreview('s1', 'sidebar')).toBe(false)
+      expect(controller.wantsPreview('s1', 'editor:s1')).toBe(true)
+      expect(controller.wantsPreview('s1')).toBe(false)
       expect(fake.unwatchCalls).toEqual([])
       controller.surfaceCapacityChanged('sidebar', true)
       expect(preview).toHaveBeenLastCalledWith('s1', true)
@@ -191,6 +195,104 @@ describe('session watch coordinator', () => {
     controller.dispose()
   })
 
+  it.each(['first', 'second'])(
+    'keeps watching the other request when %s resolves a reused question id',
+    (rpcId) => {
+      const fake = fakeBackend()
+      const controller = createSessionWatchController({ readDirectory: () => Promise.resolve([]) })
+      controller.attach(fake.backend)
+      try {
+        fake.emit(questionRequested('s1', 'choice', 'first'))
+        fake.emit(questionRequested('s1', 'choice', 'second'))
+        fake.emit({
+          type: 'question.resolved',
+          sessionId: 's1',
+          questionRpcId: rpcId,
+          ...(rpcId === 'first' ? { questionId: 'choice' } : {}),
+        })
+        vi.advanceTimersByTime(SESSION_UNWATCH_DELAY_MS * 2)
+        expect(fake.unwatchCalls).toEqual([])
+        fake.emit({
+          type: 'question.resolved',
+          sessionId: 's1',
+          questionRpcId: rpcId === 'first' ? 'second' : 'first',
+        })
+        vi.advanceTimersByTime(SESSION_UNWATCH_DELAY_MS)
+        expect(fake.unwatchCalls).toEqual([{ sessionId: 's1' }])
+      } finally {
+        controller.dispose()
+      }
+    },
+  )
+
+  it('releases a batch resolved by a non-leading item without dropping a pending approval', () => {
+    const fake = fakeBackend()
+    const controller = createSessionWatchController({ readDirectory: () => Promise.resolve([]) })
+    controller.attach(fake.backend)
+    try {
+      const items = ['first', 'second'].map((id) => ({ id, prompt: 'Choose', allowFreeText: true }))
+      fake.emit({ type: 'question.requested', question: { ...items[0]!, sessionId: 's1', items } })
+      fake.emit(permissionRequested('s1', 'first'))
+      fake.emit({ type: 'question.resolved', sessionId: 's1', questionId: 'second' })
+      vi.advanceTimersByTime(SESSION_UNWATCH_DELAY_MS)
+      expect(fake.unwatchCalls).toEqual([])
+      fake.emit({ type: 'permission.resolved', sessionId: 's1', requestId: 'first' })
+      vi.advanceTimersByTime(SESSION_UNWATCH_DELAY_MS)
+      expect(fake.unwatchCalls).toEqual([{ sessionId: 's1' }])
+    } finally {
+      controller.dispose()
+    }
+  })
+
+  it('does not read job lists already superseded by live rosters during startup', async () => {
+    const fake = fakeBackend()
+    const list = vi.spyOn(fake.backend.jobs, 'list')
+    const controller = createSessionWatchController()
+    const ids = Array.from({ length: 16 }, (_, index) => 'visible-' + index)
+    for (const id of [...ids, 'unknown']) fake.directory.push({ id, status: 'idle' })
+    try {
+      controller.attach(fake.backend)
+      for (const id of ids) fake.emit(jobsUpdated(id, id === ids[0] ? 'running' : 'completed'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(list.mock.calls.map(([id]) => id)).toEqual(['unknown'])
+      expect(controller.hasRunningJobs(ids[0]!)).toBe(true)
+      fake.emit({ type: 'connection.lost', reason: 'probe' })
+      fake.emit({ type: 'connection.restored' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(list.mock.calls.slice(1).map(([id]) => id)).toEqual([...ids, 'unknown'])
+      expect(controller.hasRunningJobs(ids[0]!)).toBe(false)
+    } finally {
+      controller.dispose()
+    }
+  })
+
+  it('seeds background jobs without opening idle conversations and promotes just the displayed one', async () => {
+    const fake = fakeBackend()
+    const rows = vi.fn(() => true)
+    fake.backend.events.watchJobRows = rows
+    const controller = createSessionWatchController()
+    for (const id of ['a', 'b']) {
+      fake.directory.push({ id, status: 'idle' })
+      fake.jobs.set(id, jobsUpdated(id, 'running').jobs)
+    }
+    try {
+      controller.attach(fake.backend)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fake.watchCalls).toEqual([])
+      expect(rows.mock.calls).toEqual([['a'], ['b']])
+      expect(controller.hasRunningJobs('b')).toBe(true)
+      controller.surfaceDisplaysSession('sidebar', 'a')
+      expect(fake.watchCalls).toEqual(['a'])
+      fake.emit(jobsUpdated('b', 'completed'))
+      expect(fake.unwatchCalls).toEqual([{ sessionId: 'b' }])
+      fake.emit(jobsUpdated('a', 'completed'))
+      vi.advanceTimersByTime(SESSION_UNWATCH_DELAY_MS)
+      expect(fake.unwatchCalls).toEqual([{ sessionId: 'b' }])
+    } finally {
+      controller.dispose()
+    }
+  })
+
   it('running background jobs keep only the Job row stream alive', () => {
     const fake = fakeBackend()
     const controller = createSessionWatchController({ readDirectory: () => Promise.resolve([]) })
@@ -223,6 +325,22 @@ describe('session watch coordinator', () => {
     controller.dispose()
   })
 
+  it('keeps the existing full follow when a backend cannot separate job rows', () => {
+    const fake = fakeBackend()
+    fake.backend.events.watchJobRows = () => false
+    const controller = createSessionWatchController({ readDirectory: () => Promise.resolve([]) })
+    try {
+      controller.attach(fake.backend)
+      fake.emit(jobsUpdated('s1', 'running'))
+      expect(fake.watchCalls).toEqual(['s1'])
+      fake.emit(jobsUpdated('s1', 'completed'))
+      vi.advanceTimersByTime(SESSION_UNWATCH_DELAY_MS)
+      expect(fake.unwatchCalls).toEqual([{ sessionId: 's1' }])
+    } finally {
+      controller.dispose()
+    }
+  })
+
   it('does not revive archived sessions from late events, timers, or old surface visibility', () => {
     const fake = fakeBackend()
     const controller = createSessionWatchController({ readDirectory: () => Promise.resolve([]) })
@@ -230,6 +348,7 @@ describe('session watch coordinator', () => {
     controller.surfaceDisplaysSession('editor', 's')
     controller.surfaceVisibilityChanged('editor', false)
     fake.emit({ type: 'archived.sessions.changed', sessionIds: ['s'] })
+    expect(controller.wantsPreview('s', 'editor')).toBeUndefined()
     fake.emit({ type: 'session.status', sessionId: 's', status: 'running' })
     fake.emit(jobsUpdated('s', 'running'))
     fake.emit(permissionRequested('s', 'late'))
@@ -240,6 +359,9 @@ describe('session watch coordinator', () => {
     fake.emit({ type: 'archived.sessions.changed', sessionIds: [] })
     controller.surfaceDisplaysSession('editor', 's')
     expect(fake.watchCalls).toEqual(['s', 's'])
+    expect(controller.wantsPreview('s')).toBe(true)
+    fake.emit({ type: 'session.removed', sessionId: 's' })
+    expect(controller.wantsPreview('s')).toBeUndefined()
     controller.dispose()
   })
 

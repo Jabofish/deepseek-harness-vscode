@@ -24,6 +24,7 @@ describe.skipIf(!enabled)('DSH published editor companion (isolated real runtime
     async () => {
       const home = await mkdtemp(path.join(os.tmpdir(), 'dsh-live-editor-bridge-'))
       let runtime: Awaited<ReturnType<typeof startManagedRuntime>> | undefined
+      let unsubscribe: (() => void) | undefined
       try {
         const patchFile = path.join(home, 'editor-bridge.patch.yml')
         const probeFile = path.join(home, 'probe.mjs')
@@ -119,6 +120,9 @@ export function apply(ctx) {
         )
         runtime = await startManagedRuntime({ dshHome: home, patchFile, requestedRuntime: launchCommand })
         const { backend } = runtime
+        // Match BackendService.attach: session creation reads the permission
+        // catalog, which waits for the Remote event stream's ready frame.
+        unsubscribe = backend.events.subscribe(() => undefined)
         console.log(`[dsh-live-editor-bridge] ${version}: managed runtime connected`)
         const inventory = await backend.plugins.inventory()
         const editorEntry = inventory.entries.find(
@@ -394,6 +398,7 @@ export function apply(ctx) {
           `[dsh-live-editor-bridge] ${version} native metadata, CLI install, Remote update/remove/reinstall/cancel, Agent/tool execution, binding conflict and detach passed; no model invoked`,
         )
       } finally {
+        unsubscribe?.()
         await runtime?.stop()
         await rm(home, { recursive: true, force: true })
       }

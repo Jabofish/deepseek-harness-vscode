@@ -462,7 +462,7 @@ export function createSessionOpenController(host: SessionOpenHost): {
     jobActions.stopBeforeSessionOpen()
     const version = host.nextOpenVersion()
     feedbackCache.forget(entry.id)
-    featureActions.retirePromptTemplatesForSubagentSwitch()
+    featureActions.retireForSessionSwitch()
     const pending = pendingOpenBuffer.create(entry.id, version)
     // The history and advisory reads overlap. Preserve every event delivered
     // after this open began for the final control-state merge.

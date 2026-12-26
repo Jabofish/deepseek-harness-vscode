@@ -399,7 +399,7 @@ describe('automatic editor sharing', () => {
     const install = vi.spyOn(EditorCompanionManagement.prototype, 'installBundled').mockResolvedValue(false)
     const { host } = harness('managed', false, undefined, undefined, true)
     try {
-      await host.prepareSession('session-a', new AbortController().signal)
+      await host.prepareSession('session-a', new AbortController().signal, 'sidebar')
       await vi.waitFor(() => expect(host.snapshot().reason).toBe('missing'))
       expect(install).not.toHaveBeenCalled()
     } finally {
@@ -413,7 +413,7 @@ describe('automatic editor sharing', () => {
     const { host, reconnect } = harness('managed', true, undefined, undefined, true)
     ui.settings.autoSetup = false
     try {
-      await host.prepareSession('session-a', new AbortController().signal)
+      await host.prepareSession('session-a', new AbortController().signal, 'sidebar')
       expect(ui.settings.autoSetup).toBe(false)
       expect(reconnect).not.toHaveBeenCalled()
       expect(host.snapshot().canInstall).toBe(true)
@@ -473,7 +473,7 @@ describe('automatic editor sharing', () => {
       await expect(
         broker.read('session-a', { kind: 'selection' }, new AbortController().signal),
       ).resolves.toMatchObject({ text: 'selected' })
-      await host.prepareSession('new-session', new AbortController().signal)
+      await host.prepareSession('new-session', new AbortController().signal, 'editor-1')
       await vi.waitFor(() => expect(broker.hasSession('session-a')).toBe(false))
       await expect(
         broker.read('new-session', { kind: 'selection' }, new AbortController().signal),
@@ -506,6 +506,38 @@ describe('automatic editor sharing', () => {
       broker.dispose()
     }
   })
+  it('does not attach tools to a tab closed during the filesystem challenge', async () => {
+    const broker = new EditorCompanionBroker()
+    const { host, openSessions, surfacesChanged, attach } = harness('managed', true, undefined, broker)
+    let finish!: () => void
+    const proof = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    try {
+      expect(await host.enable()).toBe(true)
+      openSessions.push('session-b')
+      ui.proof.mockReturnValueOnce(proof)
+      const opening = host.enable({ silent: true })
+      await vi.waitFor(() => expect(ui.proof).toHaveBeenCalledTimes(2))
+      openSessions.length = 0
+      surfacesChanged()
+      finish()
+      await opening
+      expect(attach).toHaveBeenCalledExactlyOnceWith(
+        'session-a',
+        expect.any(String),
+        expect.any(Array),
+        expect.any(AbortSignal),
+      )
+      expect(broker.hasSession('session-b')).toBe(false)
+      expect(broker.hasSession('session-a')).toBe(true)
+    } finally {
+      finish()
+      await host.dispose()
+      broker.dispose()
+    }
+  })
+
   it('keeps the tools of bound sessions when binding another session fails', async () => {
     const broker = new EditorCompanionBroker()
     const { host, openSessions } = harness('managed', true, path.resolve('some-other-project'), broker)
@@ -529,7 +561,7 @@ describe('automatic editor sharing', () => {
     const { host } = harness('managed', true, path.resolve('some-other-project'), broker)
     ui.trusted = false
     try {
-      await host.prepareSession('new-session', new AbortController().signal)
+      await host.prepareSession('new-session', new AbortController().signal, 'editor-1')
       expect(ui.info).not.toHaveBeenCalled()
       await expect(
         broker.read('new-session', { kind: 'selection' }, new AbortController().signal),

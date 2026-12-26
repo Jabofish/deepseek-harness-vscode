@@ -182,6 +182,9 @@ describe.skipIf(!enabled)('real DSH question lifecycle in an isolated profile', 
         probeEntry?.fiberPhase,
         'the test-only probe must finish loading before invoking its Remote',
       ).toBe('active')
+      // Session creation reads the permission catalog, which waits for $events readiness.
+      const events: BackendEvent[] = []
+      unsubscribe = backend.events.subscribe((event) => events.push(event))
       const workspace = await backend.workspaces.create({
         name: 'Issue 16 isolated questions',
         path: runtime.snapshot.workspace,
@@ -196,8 +199,6 @@ describe.skipIf(!enabled)('real DSH question lifecycle in an isolated profile', 
           model: { providerId: '', modelId: '' },
         },
       })
-      const events: BackendEvent[] = []
-      unsubscribe = backend.events.subscribe((event) => events.push(event))
       expect(typeof backend.events.setSessionPreview).toBe('function')
       backend.events.setSessionPreview?.(session.id, false)
       backend.events.watchSession?.(session.id)

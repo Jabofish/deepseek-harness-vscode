@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HostMessage } from '@dsh-vscode/webview-protocol'
+import type { FeatureRequest, HostMessage } from '@dsh-vscode/webview-protocol'
 import type { SubagentView } from '@dsh-vscode/domain'
 import type { ProtocolClient } from './protocol-client.js'
 import {
@@ -79,6 +79,67 @@ function answer(request: WebviewRequest): unknown {
 
 describe('AppStore subagent transport routing', () => {
   afterEach(() => vi.restoreAllMocks())
+
+  it('retires the parent scan before awaiting subagent history', async () => {
+    let resume!: () => void
+    const history = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    const client = new FakeClient((request) => {
+      if (request.type === 'session.open')
+        return {
+          id: 'parent',
+          workspaceId: 'workspace',
+          workspaceFolderId: 'folder-1',
+          title: 'Parent',
+          blank: false,
+          status: 'completed',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+          history: [],
+        }
+      if (request.type === 'subagent.history') return history.then(() => answer(request))
+      return answer(request)
+    })
+    const reads: { id: string | undefined; signal: AbortSignal | undefined }[] = []
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const featureRequest = (request: FeatureRequest, signal?: AbortSignal): Promise<unknown> => {
+      if (request.type !== 'tasks.list') return Promise.resolve({})
+      reads.push({ id: request.payload.sessionId, signal })
+      return pending
+    }
+    const store = createAppStore(Object.assign(client, { featureRequest }) as unknown as ProtocolClient)
+    try {
+      await store.openSession('parent')
+      expect(reads[0]?.id).toBe('parent')
+      expect(reads[0]?.signal?.aborted).toBe(false)
+      const opening = store.openSubagent(child(), true)
+      await vi.waitFor(() => expect(client.requests.some((r) => r.type === 'subagent.history')).toBe(true))
+      const aborted = reads[0]?.signal?.aborted
+      const loading = store.getState().tasksLoading
+      resume()
+      await opening
+      expect(store.getState().activeSessionId).toBe('child')
+      expect(reads.map((read) => read.id)).toEqual(['parent', 'child'])
+      expect(reads[1]?.signal?.aborted).toBe(false)
+      expect({ aborted, loading }).toEqual({ aborted: true, loading: false })
+      const dispose = client.dispose.bind(client)
+      let cancelledBeforeDispose: boolean | undefined
+      vi.spyOn(client, 'dispose').mockImplementation(() => {
+        cancelledBeforeDispose = reads[1]?.signal?.aborted
+        dispose()
+      })
+      store.dispose()
+      expect(cancelledBeforeDispose).toBe(true)
+    } finally {
+      resume()
+      finish()
+      store.dispose()
+    }
+  })
 
   it('routes Stop for an ordinary session to session.cancel without requiring a subagent', async () => {
     const client = new FakeClient((request) => {

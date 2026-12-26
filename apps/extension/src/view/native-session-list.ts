@@ -29,6 +29,9 @@ export class NativeSessionList
   private read = new AbortController()
   private readonly limits = new Map<string, number>()
   private readonly nodes = new Map<string, SessionNode>()
+  // VS Code may still hold a row across a status refresh. Keep it usable
+  // within this directory scope, but never resolve it against different roots or a new backend.
+  private issuedRows = new WeakSet<object>()
   private readonly blankSessions = new Map<string, Session>()
   private selectedSessionId: string | undefined
   private readonly workspaces = new Map<string, WorkspaceNode>()
@@ -74,6 +77,8 @@ export class NativeSessionList
     this.loading = undefined
     this.dirty = true
     this.directory = undefined
+    this.selectedSessionId = this.navigation.activeSessionId
+    this.issuedRows = new WeakSet()
     this.nodes.clear()
     this.blankSessions.clear()
     this.workspaces.clear()
@@ -140,6 +145,7 @@ export class NativeSessionList
       let row = this.nodes.get(session.id)
       if (row === undefined) {
         row = { kind: 'session', session }
+        this.issuedRows.add(row)
         this.nodes.set(session.id, row)
       }
       return row
@@ -193,9 +199,9 @@ export class NativeSessionList
     transfer: vscode.DataTransfer,
     token: vscode.CancellationToken,
   ): void {
-    if (token.isCancellationRequested) return
+    if (token.isCancellationRequested || !this.navigation.connected) return
     const uris = source.flatMap((node) =>
-      node.kind === 'session' ? [sessionEditorResource(node.session.id)] : [],
+      node.kind === 'session' && this.issuedRows.has(node) ? [sessionEditorResource(node.session.id)] : [],
     )
     // This is the public TreeView editor-drag contract. The Workbench owns
     // the drag source and split overlay; no iframe or cursor-position fallback.
@@ -229,6 +235,8 @@ export class NativeSessionList
     if (
       typeof value !== 'object' ||
       value === null ||
+      !this.issuedRows.has(value) ||
+      !this.navigation.connected ||
       !('kind' in value) ||
       value.kind !== 'session' ||
       !('session' in value)
@@ -304,12 +312,16 @@ export function registerNativeSessionList(navigation: SessionNavigation): vscode
     showCollapseAll: true,
   })
   provider.setVisible(tree.visible)
-  const lifetime = new AbortController()
-  const run = async (action: () => Promise<void>): Promise<void> => {
+  let scope = new AbortController()
+  const run = async (action: (signal: AbortSignal) => Promise<void>): Promise<void> => {
+    const { signal } = scope
     try {
-      await action()
+      await action(signal)
     } catch (error) {
-      if (!lifetime.signal.aborted)
+      if (
+        !signal.aborted &&
+        !(error instanceof AppError && error.code === 'REQUEST_CANCELLED' && !error.retryable)
+      )
         void vscode.window.showErrorMessage(
           error instanceof AppError
             ? error.message
@@ -322,8 +334,11 @@ export function registerNativeSessionList(navigation: SessionNavigation): vscode
     provider,
     tree.onDidChangeVisibility(({ visible }) => provider.setVisible(visible)),
     navigation.onDidChange((change) => {
-      if (change === 'connection') provider.invalidate()
-      else if (change === 'directory') provider.refresh()
+      if (change === 'connection' || change === 'workspace') {
+        scope.abort()
+        scope = new AbortController()
+        provider.invalidate()
+      } else if (change === 'directory') provider.refresh()
       else if (change === 'selection') {
         const node = provider.selectionChanged()
         if (tree?.visible && node !== undefined)
@@ -334,39 +349,52 @@ export function registerNativeSessionList(navigation: SessionNavigation): vscode
     vscode.commands.registerCommand('dsh.sessions.loadMore', (node: unknown) => provider.loadMore(node)),
     ...(['open', 'openInEditor', 'rename', 'archive'] as const).map((action) =>
       vscode.commands.registerCommand(`dsh.sessions.${action}`, (node: unknown) =>
-        run(async () => {
+        run(async (signal) => {
           const session = provider.session(node)
           if (session === undefined) return
           if (action === 'rename') {
-            const title = await promptSessionTitle(session.title)
-            if (title !== undefined && !lifetime.signal.aborted)
-              await navigation.rename(session.id, title, lifetime.signal)
-          } else if (action === 'archive') await navigation.archive(session.id, lifetime.signal)
-          else await navigation.open(session.id, action === 'openInEditor', lifetime.signal, session.title)
+            const title = await promptSessionTitle(session.title, signal)
+            if (title !== undefined && !signal.aborted && navigation.connected)
+              await navigation.rename(session.id, title, signal)
+          } else if (action === 'archive') await navigation.archive(session.id, signal)
+          else if (action === 'openInEditor') await navigation.openInEditor(session.id, signal, session.title)
+          else await navigation.openInSidebar(session.id, signal)
         }),
       ),
     ),
   ]
   return {
     dispose: () => {
-      if (lifetime.signal.aborted) return
-      lifetime.abort()
+      if (scope.signal.aborted) return
+      scope.abort()
       for (const subscription of subscriptions) subscription.dispose()
     },
   }
 }
 
-export async function promptSessionTitle(current: string): Promise<string | undefined> {
-  const title = await vscode.window.showInputBox({
-    title: label('Rename Session', '重命名会话'),
-    value: current,
-    validateInput: (value) => {
-      const trimmed = value.trim()
-      if (trimmed === '') return label('Enter a name', '请输入名称')
-      return trimmed.length > 512 ? label('Use at most 512 characters', '名称最多 512 个字符') : undefined
-    },
-  })
-  return title?.trim()
+export async function promptSessionTitle(current: string, signal: AbortSignal): Promise<string | undefined> {
+  signal.throwIfAborted()
+  const source = new vscode.CancellationTokenSource()
+  const cancel = (): void => source.cancel()
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const title = await vscode.window.showInputBox(
+      {
+        title: label('Rename Session', '重命名会话'),
+        value: current,
+        validateInput: (value) => {
+          const trimmed = value.trim()
+          if (trimmed === '') return label('Enter a name', '请输入名称')
+          return trimmed.length > 512 ? label('Use at most 512 characters', '名称最多 512 个字符') : undefined
+        },
+      },
+      source.token,
+    )
+    return title?.trim()
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    source.dispose()
+  }
 }
 
 function sessionIndicator(

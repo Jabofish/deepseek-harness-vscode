@@ -188,6 +188,7 @@ export class ProtocolClient {
         if (
           parsed.type === 'session.sendPrompt' ||
           parsed.type === 'subagent.send' ||
+          parsed.type === 'tasks.list' ||
           parsed.type === 'mods.band.read' ||
           parsed.type === 'mods.band.press' ||
           parsed.type === 'flow.read' ||
