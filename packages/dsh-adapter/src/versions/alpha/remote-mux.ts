@@ -92,6 +92,8 @@ export interface AlphaLoopbackApiClientOptions {
   readonly sessionHistoryTurnWindow?: boolean
   /** Exact profile supports passive pages with an omitted throughSeq and sequenced projections. */
   readonly sessionPassiveReads?: boolean
+  /** This Session Controller replaces unary session/search with session/searchStream. */
+  readonly sessionSearchStream?: boolean
   /** Newer controllers removed the deprecated page alias. */
   readonly sessionHistoryRemote?: 'session/events'
   /** Exact newer hosts make follow passive unless activation is requested. */
@@ -170,6 +172,17 @@ export class AlphaRemoteMux {
       if (!state.release()) return
       this.sendCancel(streamId, state)
       state.queue.cancel()
+      // A short-lived search may be the only reason a handshake was
+      // started. Never tear down a shared handshake or an open carrier.
+      if (
+        endpoint === 'session/searchStream' &&
+        this.streams.size === 0 &&
+        state.socket === this.connectingSocket &&
+        this.cancelConnecting !== undefined
+      ) {
+        this.connecting = undefined
+        this.cancelConnecting()
+      }
     }
     signal?.addEventListener('abort', handleAbort, { once: true })
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { canConnect, LIVE_TIMEOUT_MS, startManagedRuntime } from './harness.js'
+import { dsh040Protocols } from '../dsh-040-versions.js'
 
 const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
 const protocols: Readonly<Record<string, string>> = {
@@ -11,7 +12,7 @@ const protocols: Readonly<Record<string, string>> = {
   '0.3.0-rc.3': 'rc303',
   '0.3.0-rc.4': 'rc304',
   '0.3.0-rc.5': 'rc305',
-  '0.4.0-alpha.1': 'alpha401',
+  ...dsh040Protocols,
 }
 const enabled = process.env.DSH_LIVE_SMOKE === '1' && protocols[version] !== undefined
 

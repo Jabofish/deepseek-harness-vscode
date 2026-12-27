@@ -4,6 +4,9 @@ import { Rc303VersionAdapter } from '../src/versions/rc303/adapter.js'
 import { Rc304VersionAdapter } from '../src/versions/rc304/adapter.js'
 import { Rc305VersionAdapter } from '../src/versions/rc305/adapter.js'
 import { Alpha401VersionAdapter } from '../src/versions/alpha401/adapter.js'
+import { Alpha402VersionAdapter } from '../src/versions/alpha402/adapter.js'
+import { Alpha403VersionAdapter } from '../src/versions/alpha403/adapter.js'
+import { Rc401VersionAdapter } from '../src/versions/rc401/adapter.js'
 import { Rc302VersionAdapter } from '../src/versions/rc302/adapter.js'
 import {
   alpha301BlockingApprovalRememberFrame,
@@ -100,8 +103,11 @@ describe.each([
   [Rc304VersionAdapter, '0.3.0-rc.4', 'rc304'],
   [Rc305VersionAdapter, '0.3.0-rc.5', 'rc305'],
   [Alpha401VersionAdapter, '0.4.0-alpha.1', 'alpha401'],
+  [Alpha402VersionAdapter, '0.4.0-alpha.2', 'alpha402'],
+  [Alpha403VersionAdapter, '0.4.0-alpha.3', 'alpha403'],
+  [Rc401VersionAdapter, '0.4.0-rc.1', 'rc401'],
 ] as const)('%s exact contract', (Adapter, version, protocol) => {
-  const historyRemote = protocol === 'alpha401' ? 'session/events' : 'session/page'
+  const historyRemote = version.startsWith('0.4.0-') ? 'session/events' : 'session/page'
   it('reads change rows, older pages and saved selections without a follow snapshot', async () => {
     const calls: unknown[] = []
     const adapter = new Adapter(

@@ -21,6 +21,7 @@ import { unwrapRpcResultValue } from '../rc6/rpc.js'
 import { Alpha13AssistantStreamProjector, type Alpha13ProjectorOutput } from '../alpha13/session-wire.js'
 import { normalizeAlpha162ControlFrame } from '../alpha162/session-control.js'
 import { normalizeAlpha171ControlFrame } from '../alpha171/session-control.js'
+import { searchSessions } from '../alpha402/search.js'
 import { createAlphaLegacyRpc, type AlphaLegacyRpc } from './alpha-legacy-rpc.js'
 import {
   AlphaRemoteMux,
@@ -101,11 +102,13 @@ export class AlphaLoopbackApiClient implements DshTransport {
 
   public readonly sessionHistoryTurnWindow: boolean
   public readonly sessionPassiveReads: boolean
+  public readonly sessionSearchStream: boolean
 
   public constructor(private readonly options: AlphaLoopbackApiClientOptions) {
     assertValidEndpoint(options.endpoint)
     this.sessionHistoryTurnWindow = options.sessionHistoryTurnWindow === true
     this.sessionPassiveReads = options.sessionPassiveReads === true
+    this.sessionSearchStream = options.sessionSearchStream === true
     this.remoteMux = new AlphaRemoteMux(options)
     this.legacyRpc = createAlphaLegacyRpc({
       options: this.options,
@@ -374,6 +377,8 @@ export class AlphaLoopbackApiClient implements DshTransport {
           alphaSessionList(result, this.options.sessionWireProfile),
         )
       case 'session.search':
+        if (this.sessionSearchStream)
+          return searchSessions(this, value, this.options.requestTimeoutMs, signal)
         return this.legacyRpc.legacy('session/search', { request: value }, signal)
       case 'session.create':
         return this.legacyRpc.legacy(

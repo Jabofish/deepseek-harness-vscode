@@ -10,6 +10,7 @@ import type { BackendEvent } from '@dsh-vscode/domain'
 import { AlphaLoopbackApiClient } from '../../packages/dsh-adapter/src/versions/alpha/transport.js'
 import { unwrapRpcResultValue } from '../../packages/dsh-adapter/src/versions/rc6/rpc.js'
 import { canConnect, LIVE_TIMEOUT_MS, runtimePackageRoot, startManagedRuntime } from './harness.js'
+import { dsh040Protocols } from '../dsh-040-versions.js'
 
 const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
 const protocols: Readonly<Record<string, string>> = {
@@ -19,7 +20,7 @@ const protocols: Readonly<Record<string, string>> = {
   '0.3.0-rc.3': 'rc303',
   '0.3.0-rc.4': 'rc304',
   '0.3.0-rc.5': 'rc305',
-  '0.4.0-alpha.1': 'alpha401',
+  ...dsh040Protocols,
 }
 const enabled = process.env.DSH_LIVE_SMOKE === '1' && protocols[version] !== undefined
 
@@ -88,12 +89,12 @@ export function apply(ctx) {
 `
 }
 
-describe.skipIf(!enabled)('native 0.3.0-alpha.1 / 0.3.0-rc.1 surfaces', () => {
+describe.skipIf(!enabled)('native chat preset and remembered approvals', () => {
   it(
     'discovers the built-in chat preset, reads agentPresetSelectable, and settles a 4-option remember approval',
     async () => {
       const executable = process.env.DSH_LIVE_RUNTIME
-      if (executable === undefined) throw new Error('Select the exact DSH 0.3.0 CLI entry.')
+      if (executable === undefined) throw new Error('Select the exact DSH CLI entry.')
       const runtimeRequire = createRequire(path.join(runtimePackageRoot(executable), 'package.json'))
       const home = await mkdtemp(path.join(os.tmpdir(), 'dsh-live-alpha301-'))
       let runtime: Awaited<ReturnType<typeof startManagedRuntime>> | undefined

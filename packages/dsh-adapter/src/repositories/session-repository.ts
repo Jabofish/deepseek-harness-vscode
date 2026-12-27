@@ -265,7 +265,18 @@ export class Rc6SessionRepository implements SessionRepository {
       items = items.filter((item) => archivedSessionIds.has(item.id) === query.archived)
     let searchHasMore: boolean | undefined
     if (query?.search !== undefined && query.search.trim() !== '') {
-      const search = await callRpc<unknown>(this.transport, 'session.search', { query: query.search }, signal)
+      // The stream excludes archived rows before ranking by default. Request
+      // archived hits explicitly, still intersecting with the scoped list above.
+      const archivedOnly =
+        query.archived === true &&
+        'sessionSearchStream' in this.transport &&
+        this.transport.sessionSearchStream === true
+      const search = await callRpc<unknown>(
+        this.transport,
+        'session.search',
+        { query: query.search, ...(archivedOnly ? { archived: true } : {}) },
+        signal,
+      )
       const searchRecord = recordOrUndefined(search)
       if (
         searchRecord === undefined ||
@@ -284,9 +295,7 @@ export class Rc6SessionRepository implements SessionRepository {
         typeof searchRecord.hasMore !== 'boolean'
       )
         throw malformedSessionResponse('session search')
-      // The search contract caps this result and reports whether additional
-      // authorized matches exist. Keep the partial result and carry that fact
-      // to the UI so it can ask the user to refine the query.
+      // A bounded search may be partial even when few authorized rows remain.
       const allowed = new Set(
         searchRecord.items.map(
           (item) => (recordOrUndefined(item) as { readonly sessionId: string }).sessionId,

@@ -14,9 +14,10 @@ import {
 } from '../../packages/domain/src/editor-companion.js'
 import { LIVE_TIMEOUT_MS, startManagedRuntime, spawnManagedChild, runtimePackageRoot } from './harness.js'
 import { AlphaLoopbackApiClient } from '../../packages/dsh-adapter/src/versions/alpha/transport.js'
+import { isDsh040 } from '../dsh-040-versions.js'
 
 const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
-const registryTools = ['0.3.0-rc.5', '0.4.0-alpha.1'].includes(version)
+const registryTools = version === '0.3.0-rc.5' || isDsh040(version)
 const enabled = process.env.DSH_LIVE_SMOKE === '1' && process.env.DSH_LIVE_EDITOR_COMPANION === '1'
 describe.skipIf(!enabled)('DSH published editor companion (isolated real runtime)', () => {
   it(

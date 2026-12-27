@@ -9,13 +9,15 @@ import { AlphaLoopbackApiClient } from '../../packages/dsh-adapter/src/versions/
 import { unwrapRpcResultValue } from '../../packages/dsh-adapter/src/versions/rc6/rpc.js'
 import { TranscriptWindowService } from '../../apps/extension/src/view/transcript-window.js'
 import type { BackendEvent } from '../../packages/domain/src/events.js'
+import { isDsh040 } from '../dsh-040-versions.js'
 
-const version = process.env.DSH_LIVE_RUNTIME_VERSION
+const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
 const enabled =
   process.env.DSH_LIVE_SMOKE === '1' &&
-  ['0.2.1-alpha.2', '0.2.2-rc.1', '0.2.2-rc.5', '0.2.3-alpha.1', '0.2.3-alpha.2', '0.3.0-rc.5'].includes(
-    version ?? '',
-  )
+  (isDsh040(version) ||
+    ['0.2.1-alpha.2', '0.2.2-rc.1', '0.2.2-rc.5', '0.2.3-alpha.1', '0.2.3-alpha.2', '0.3.0-rc.5'].includes(
+      version,
+    ))
 const answer = 'Native delivery recovery fixture answer'
 
 /** Test producer using Session.append at the pinned alpha212 commit
@@ -184,6 +186,18 @@ describe.skipIf(!enabled)('native transcript delivery recovery', () => {
       await new Promise((resolve) => setTimeout(resolve, 5_000))
       available = true
       await vi.waitFor(() => expect(delivered).toBe(true), { timeout: 15_000 })
+      if (isDsh040(version)) {
+        // Only the persisted assistant message contains this text. Exercise
+        // both alpha401's unary search and its successors' streamed search.
+        await vi.waitFor(
+          async () => {
+            const found = await backend.sessions.list({ search: 'recovery', workspaceId: workspace.id })
+            expect(found.items.map((item) => item.id)).toEqual([session.id])
+            expect(found.searchHasMore).toBe(false)
+          },
+          { timeout: 15_000, interval: 250 },
+        )
+      }
       console.info(
         `[dsh-live-delivery] ${version}: native append/persistence -> Adapter event -> Host retained reply -> recovered delivery passed; no model call`,
       )
