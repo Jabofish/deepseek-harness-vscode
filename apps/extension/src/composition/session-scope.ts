@@ -136,7 +136,7 @@ export interface SessionScope {
   requireSessionNavigation(this: void, sessionId: string, signal: AbortSignal): Promise<void>
   requireCurrentWorkspaceId(this: void, workspaceId: string, signal: AbortSignal): Promise<void>
   requireOwnedQueuedInput(this: void, inputId: string, signal: AbortSignal): Promise<void>
-  requireOwnedGoal(this: void, goalId: string, signal: AbortSignal): Promise<void>
+  requireOwnedGoal(this: void, goalId: string, signal: AbortSignal, sessionId?: string): Promise<string>
   requireOwnedPermission(this: void, requestId: string, signal: AbortSignal): Promise<void>
   requireOwnedQuestion(
     this: void,
@@ -805,9 +805,13 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
     }
     await requireCurrentWorkspaceSession(owner, signal)
   }
-  const requireOwnedGoal = async (goalId: string, signal: AbortSignal): Promise<void> => {
-    const owner = backendService.requireBackend().goals.sessionForGoal?.(goalId)
-    if (owner === undefined) {
+  const requireOwnedGoal = async (
+    goalId: string,
+    signal: AbortSignal,
+    sessionId?: string,
+  ): Promise<string> => {
+    const owner = backendService.requireBackend().goals.sessionForGoal?.(goalId, sessionId)
+    if (owner === undefined || (sessionId !== undefined && owner !== sessionId)) {
       throw new AppError({
         code: 'PERMISSION_DENIED',
         message: 'The requested goal is not owned by the current workspace.',
@@ -815,6 +819,7 @@ export function createSessionScope(deps: SessionScopeDependencies): SessionScope
       })
     }
     await requireCurrentWorkspaceSession(owner, signal)
+    return owner
   }
   const requireOwnedPermission = async (requestId: string, signal: AbortSignal): Promise<void> => {
     const owner = backendService.requireBackend().interactions.sessionForPermission?.(requestId)

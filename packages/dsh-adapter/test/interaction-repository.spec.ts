@@ -69,6 +69,43 @@ function rememberQuestion(repository: Rc6InteractionRepository, question: UserQu
   repository.remember(event)
 }
 
+describe('Rc6InteractionRepository session lifetime', () => {
+  it.each([true, false])(
+    'retires only the removed session (reset on subscribe: %s)',
+    async (resetPendingOnSubscribe) => {
+      const { transport, responses } = recordingTransport()
+      const repository = new Rc6InteractionRepository(transport, { resetPendingOnSubscribe })
+      for (const sessionId of ['s1', 's2']) {
+        rememberQuestion(repository, { ...planReviewQuestion(), sessionId, rpcId: 'ask-' + sessionId })
+        repository.remember({
+          type: 'permission.requested',
+          request: {
+            id: 'approval-' + sessionId,
+            rpcId: 'permission-' + sessionId,
+            sessionId,
+            title: 'Fixture permission',
+            description: 'Fixture action',
+            risk: 'unknown',
+            options: [{ id: 'deny', label: 'Deny', kind: 'deny' }],
+          },
+        })
+      }
+      repository.remember({ type: 'session.removed', sessionId: 's1' })
+      await expect(repository.respondToPermission('approval-s1', 'deny')).rejects.toMatchObject({
+        code: 'STALE_INTERACTION',
+      })
+      await expect(
+        repository.cancelQuestion('q-extra', undefined, { sessionId: 's1', rpcId: 'ask-s1' }),
+      ).rejects.toMatchObject({ code: 'STALE_INTERACTION' })
+      expect(responses).toEqual([])
+      expect(repository.sessionForQuestion('q-extra')).toBe('s2')
+      await repository.cancelQuestion('q-extra')
+      await repository.respondToPermission('approval-s2', 'deny')
+      expect(responses.map(({ rpcId }) => rpcId)).toEqual(['ask-s2', 'permission-s2'])
+    },
+  )
+})
+
 describe('Rc6InteractionRepository question batch answers', () => {
   it('retires a request on authoritative projection or late-reply admission without resending a mutation', () => {
     const { transport, responses } = recordingTransport()

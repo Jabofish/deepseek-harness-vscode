@@ -1,7 +1,25 @@
+import { EventEmitter } from 'node:events'
 import { AppError, isCanonicalEndpoint, type BackendEndpoint } from '@dsh-vscode/domain'
 
 import type { RetryPolicy } from './contracts.js'
 import { cancelled, normalizeTransportError } from './transport-errors.js'
+
+/** Called after detaching the stream's listeners, including when abort already started closing it. */
+export function disposeWebSocket(socket: Pick<WebSocket, 'readyState' | 'close'>): void {
+  if (socket.readyState === 3) return
+  if (socket instanceof EventEmitter) {
+    // Node ws emits an error on the next tick when a handshake is cancelled.
+    // Without a listener it throws before emitting close and releasing the Host's socket.
+    const onLateError = (): void => {}
+    socket.on('error', onLateError)
+    socket.once('close', () => socket.off('error', onLateError))
+  }
+  try {
+    if (socket.readyState === 0 || socket.readyState === 1) socket.close()
+  } catch {
+    /* The transport has already settled. Closing it is best effort. */
+  }
+}
 
 /**
  * Callers never read a non-2xx body, and an unconsumed fetch body pins its

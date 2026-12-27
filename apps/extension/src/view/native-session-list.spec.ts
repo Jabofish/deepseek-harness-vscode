@@ -2,7 +2,7 @@ import { describe, expect, it, vi, type Mock, type Mocked } from 'vitest'
 import * as vscode from 'vscode'
 import { sessionEditorResource } from '@dsh-vscode/webview-protocol'
 import { AppError } from '@dsh-vscode/domain'
-import { NativeSessionList, registerNativeSessionList } from './native-session-list.js'
+import { NativeSessionList, registerNativeSessionList, type SessionListNode } from './native-session-list.js'
 import { createSessionDropEditorProvider } from './session-drop-editor.js'
 import type { SessionDirectoryView, SessionNavigation } from '../composition/session-navigation.js'
 
@@ -15,6 +15,13 @@ const host = vi.hoisted(() => ({
 }))
 
 vi.mock('vscode', () => ({
+  CancellationTokenSource: class {
+    public readonly token = { isCancellationRequested: false }
+    public cancel(): void {
+      this.token.isCancellationRequested = true
+    }
+    public dispose = vi.fn()
+  },
   workspace: {
     get isTrusted() {
       return host.trusted
@@ -93,11 +100,13 @@ function fixture(count = 1, connected = true): Fixture {
     readTitle: vi.fn(),
     activeSessionId: 's0',
     select: vi.fn(),
-    surfacesChanged: vi.fn(),
+    selectionForSurface: vi.fn(),
+    releaseSurface: vi.fn(),
     invalidate: vi.fn(),
     acceptEvent: vi.fn(),
     onDidChange: vi.fn<SessionNavigation['onDidChange']>().mockReturnValue({ dispose: vi.fn() }),
-    open: vi.fn(),
+    openInSidebar: vi.fn(),
+    openInEditor: vi.fn(),
     rename: vi.fn(),
     archive: vi.fn(),
   } satisfies SessionNavigation
@@ -186,6 +195,57 @@ describe('native session list', () => {
     provider.dispose()
   })
 
+  it.each(['connection', 'workspace'] as const)(
+    'retires a pending rename and the old rows when a new %s reuses a session id',
+    async (boundary) => {
+      const { navigation } = fixture()
+      host.create.mockReturnValue({
+        visible: true,
+        dispose: vi.fn(),
+        onDidChangeVisibility: () => ({ dispose: vi.fn() }),
+      })
+      const registration = registerNativeSessionList(navigation)
+      const provider = (host.create.mock.calls.at(-1)![1] as { treeDataProvider: NativeSessionList })
+        .treeDataProvider
+      const row = async (): Promise<SessionListNode> => {
+        const [workspace] = await provider.getChildren()
+        return (await provider.getChildren(workspace))[0]!
+      }
+      const change = navigation.onDidChange.mock.calls[0]![0]
+      const rename = host.commands.get('dsh.sessions.rename')!
+      try {
+        const previous = await row()
+        host.input.mockResolvedValueOnce('Old connection')
+        const pending = rename(previous)
+        const token = host.input.mock.calls.at(-1)![1] as vscode.CancellationToken
+        expect(token.isCancellationRequested).toBe(false)
+        change(boundary)
+        expect(token.isCancellationRequested).toBe(true)
+        await pending
+        expect(navigation.rename).not.toHaveBeenCalled()
+
+        const current = await row()
+        expect(provider.session(previous)).toBeUndefined()
+        expect(provider.session(current)?.id).toBe('s0')
+        host.input.mockResolvedValueOnce('Current connection')
+        const accepted = rename(current)
+        change('directory')
+        await accepted
+        expect(navigation.rename).toHaveBeenCalledExactlyOnceWith(
+          's0',
+          'Current connection',
+          expect.any(AbortSignal),
+        )
+        const signal = navigation.rename.mock.calls[0]![2]
+        expect(signal.aborted).toBe(false)
+        change(boundary)
+        expect(signal.aborted).toBe(true)
+      } finally {
+        registration.dispose()
+      }
+    },
+  )
+
   it('wires native actions, respects cancelled rename and releases its commands and pending work', async () => {
     const { navigation } = fixture()
     const disposed = vi.fn()
@@ -212,9 +272,19 @@ describe('native session list', () => {
     host.input.mockResolvedValue('New title')
     await host.commands.get('dsh.sessions.rename')!(row)
     expect(navigation.rename).toHaveBeenCalledWith('s0', 'New title', expect.any(AbortSignal))
+    host.error.mockClear()
+    navigation.openInSidebar.mockRejectedValueOnce(
+      new AppError({ code: 'REQUEST_CANCELLED', message: 'Replaced', retryable: false }),
+    )
+    await host.commands.get('dsh.sessions.open')!(row)
+    expect(navigation.openInSidebar).toHaveBeenCalledWith('s0', expect.any(AbortSignal))
+    expect(host.error).not.toHaveBeenCalled()
+    navigation.openInSidebar.mockRejectedValueOnce(new Error('Unavailable'))
+    await host.commands.get('dsh.sessions.open')!(row)
+    expect(host.error).toHaveBeenCalledOnce()
     await host.commands.get('dsh.sessions.openInEditor')!(row)
-    expect(navigation.open).toHaveBeenCalledWith('s0', true, expect.any(AbortSignal), 'Chat 0')
-    const signal = navigation.open.mock.calls[0]![2]
+    expect(navigation.openInEditor).toHaveBeenCalledWith('s0', expect.any(AbortSignal), 'Chat 0')
+    const signal = navigation.openInEditor.mock.calls[0]![1]
     registration.dispose()
     registration.dispose()
     expect(signal.aborted).toBe(true)
@@ -322,6 +392,16 @@ describe('native session list', () => {
     expect(loaded).toHaveBeenLastCalledWith(undefined)
     provider.invalidate()
     expect(provider.session(row)).toBeUndefined()
+    const [reconnected] = await provider.getChildren()
+    const [replacement] = await provider.getChildren(reconnected)
+    expect(provider.session(replacement)?.id).toBe('s0')
+    expect(provider.session(row)).toBeUndefined()
+    const transfer = new vscode.DataTransfer()
+    provider.handleDrag([row!], transfer, {
+      isCancellationRequested: false,
+      onCancellationRequested: vi.fn(),
+    })
+    expect(transfer.get('text/uri-list')).toBeUndefined()
     provider.dispose()
   })
 

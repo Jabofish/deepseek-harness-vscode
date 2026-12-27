@@ -96,10 +96,15 @@ function posted(fetch: ReturnType<typeof vi.fn>, index: number): { path: string;
 }
 
 /** Cache the current goal the way a live control-stream projection frame does. */
-function projectGoal(repository: Rc6GoalRepository, revision: number, phase = 'active'): void {
+function projectGoal(
+  repository: Rc6GoalRepository,
+  revision: number,
+  phase = 'active',
+  sessionId = 's-1',
+): void {
   repository.remember({
     type: 'session.projection',
-    sessionId: 's-1',
+    sessionId,
     key: 'goal',
     value: {
       goal: { id: 'g-1', revision, objective: 'Ship the goal path', phase, maxGoalRounds: 8 },
@@ -111,6 +116,81 @@ function projectGoal(repository: Rc6GoalRepository, revision: number, phase = 'a
 }
 
 describe('goal lifecycle over the alpha wire', () => {
+  it('keeps independent CAS references when a fork inherits the same durable goal', async () => {
+    const fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+      Promise.resolve(
+        ok(
+          init,
+          (input as URL).pathname === '/api/goals/clear' ? { id: 'g-1', revision: 9 } : liveGoal(4, 'paused'),
+        ),
+      ),
+    )
+    const transport = client(fetch)
+    const repository = new Rc6GoalRepository(transport)
+    try {
+      projectGoal(repository, 3)
+      projectGoal(repository, 8, 'active', 'fork')
+      expect(repository.sessionForGoal('g-1')).toBeUndefined()
+      expect(repository.sessionForGoal('g-1', 's-1')).toBe('s-1')
+      expect(repository.sessionForGoal('g-1', 'fork')).toBe('fork')
+      await expect(repository.update('g-1', { status: 'pending' })).rejects.toMatchObject({
+        code: 'CAPABILITY_UNAVAILABLE',
+      })
+      await expect(repository.clear('g-1')).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' })
+      await expect(repository.clear('g-1', undefined, 'other')).rejects.toMatchObject({
+        code: 'CAPABILITY_UNAVAILABLE',
+      })
+      expect(fetch).not.toHaveBeenCalled()
+      await repository.update('g-1', { status: 'pending' }, undefined, 's-1')
+      expect(posted(fetch, 0)).toEqual({
+        path: '/api/goals/pause',
+        args: { agentId: 's-1', ref: { id: 'g-1', revision: 3 } },
+      })
+      expect((await repository.list('fork'))[0]?.status).toBe('in-progress')
+      await repository.clear('g-1', undefined, 'fork')
+      expect(posted(fetch, 1)).toEqual({
+        path: '/api/goals/clear',
+        args: { agentId: 'fork', ref: { id: 'g-1', revision: 8 } },
+      })
+      expect(await repository.list('fork')).toEqual([])
+      expect((await repository.list('s-1'))[0]?.status).toBe('pending')
+      expect(repository.sessionForGoal('g-1')).toBe('s-1')
+    } finally {
+      await transport.close()
+    }
+  })
+
+  it.each(['pause', 'clear'] as const)(
+    'does not let a late %s receipt overwrite a replacement goal',
+    async (operation) => {
+      const fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+        repository.remember({
+          type: 'session.projection',
+          sessionId: 's-1',
+          key: 'goal',
+          value: { goal: { id: 'new', revision: 1, objective: 'Replacement', phase: 'active' } },
+        })
+        return Promise.resolve(
+          ok(init, operation === 'clear' ? { id: 'g-1', revision: 5 } : liveGoal(5, 'paused')),
+        )
+      })
+      const transport = client(fetch)
+      const repository = new Rc6GoalRepository(transport)
+      try {
+        projectGoal(repository, 4)
+        if (operation === 'clear') await repository.clear('g-1', undefined, 's-1')
+        else await repository.update('g-1', { status: 'pending' }, undefined, 's-1')
+        expect(repository.sessionForGoal('g-1')).toBeUndefined()
+        expect(repository.sessionForGoal('new')).toBe('s-1')
+        expect(await repository.list('s-1')).toEqual([
+          { id: 'new', title: 'Replacement', status: 'in-progress' },
+        ])
+      } finally {
+        await transport.close()
+      }
+    },
+  )
+
   it('creates through goals/create and keeps the receipt ref for later CAS mutations', async () => {
     const fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) =>
       Promise.resolve(ok(init, { ref: { id: 'g-1', revision: 1 } })),

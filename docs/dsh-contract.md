@@ -413,6 +413,7 @@ Alpha `session/modelCatalog` 的部署默认、可路由 Provider、分组与失
 - `0.2.0-rc.1` 的受管 `web` profile 将 Schedule 放在默认关闭的可选 bundle；仅给旧 `schedule`、`ui-schedule`、`time-context` 行写入 home patch 不能挂载服务。未挂载时 Remote 路由的 HTTP 404 按 Schedule 接口映为 `CAPABILITY_UNAVAILABLE`。Gateway 对没有活动 Remote 的 endpoint 使用 `gateway/invocation-unavailable`；先注册后撤下的 strict definition 使用 `gateway/definition-unavailable`。共享词汇归一层将这类 Gateway 缺失码归为 `unknown-command`，共享 RPC mapper 映为 `INVALID_CONFIGURATION`。因此 `rc201` Adapter 在 [Schedule 仓储](../packages/dsh-adapter/src/versions/rc201/schedule-repository.ts)仅对五个静态 `schedule/*` 方法、匹配的 `rpcMethod` 和精确 `unknown-command` 做版本内映射，其他方法和错误仍走原分类。面板据此说明「本 DSH 未提供提醒服务」并禁用创建入口，不把服务缺失显示为 `0 of 0`。
 - Plugin Manager 的可选 bundle 启停发出 `plugin-manager/changed`；它不等同于 `schedule/changed`。Extension 已把前者投影为 `plugin.manager.changed`，Schedule 面板在收到时重新读取目录，并在历史页签打开时同步重读所选任务的历史；若上游返回 `restart-required`，连接重建会触发现有 epoch 刷新路径。
 - Goal 的持久 phase 与进程内 armed 状态分别读取；旧请求不能覆盖较新的流事件。Plan 卡只从完整结构化 `exit_plan_mode` 参数建立。
+- 分支可能继承原会话的 Goal ID。按会话分别维护修订号和任务行。执行 `goal.update`、`goal.clear` 前复核会话、目标、工作区和发起页面。旧请求未携带会话 ID 时，必须能确定唯一的已知归属。
 
 ### Schedule、Plugin 与账号的长操作
 

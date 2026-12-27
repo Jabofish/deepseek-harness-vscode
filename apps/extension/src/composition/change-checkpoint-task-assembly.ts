@@ -1,20 +1,9 @@
 import * as vscode from 'vscode'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import type {
-  ChangeSetFile,
-  CheckpointSummary,
-  DshBackend,
-  SessionSummary,
-  TaskListScope,
-} from '@dsh-vscode/domain'
+import type { ChangeSetFile, CheckpointSummary, DshBackend, SessionSummary } from '@dsh-vscode/domain'
 import type { BackendService } from '@dsh-vscode/application'
-import {
-  ChangeUseCases,
-  CheckpointUseCases,
-  PromptTemplateUseCases,
-  TaskUseCases,
-} from '@dsh-vscode/application'
+import { ChangeUseCases, CheckpointUseCases, PromptTemplateUseCases } from '@dsh-vscode/application'
 import {
   WorkspacePathGuard,
   workspaceFolderId,
@@ -37,24 +26,13 @@ import {
 import { publicWorkspaceRelativePath } from '../view/public-value.js'
 import type { RedactedDiagnostics } from '../backend/diagnostics.js'
 import { isMissingFileError } from './runtime.js'
-import type { PostHostMessage } from './host-event-pipeline.js'
-
-/**
- * Read/write access to the task-center focus (selected session and list scope)
- * shared between the registry callbacks and the feature/backend-attach flows.
- */
-export interface TaskFocusState {
-  getSessionId(this: void): string | undefined
-  setSessionId(this: void, sessionId: string | undefined): void
-  clearSessionId(this: void): void
-  getScope(this: void): TaskListScope
-  setScope(this: void, scope: TaskListScope): void
-}
+import type { PostHostMessage, PostHostMessageTo } from './host-event-pipeline.js'
 
 export interface ChangeCheckpointTaskDependencies {
   readonly context: vscode.ExtensionContext
   readonly diagnostics: RedactedDiagnostics
   readonly post: PostHostMessage
+  readonly postTo: PostHostMessageTo
   readonly backendService: BackendService
   readonly nextFeatureLocalSequence: (this: void) => number
   readonly workspaceFolderIdForSession: (session: Pick<SessionSummary, 'cwd'>) => string | undefined
@@ -68,8 +46,6 @@ export interface ChangeCheckpointTaskAssembly {
   readonly checkpointUseCases: CheckpointUseCases
   readonly promptTemplateUseCases: PromptTemplateUseCases
   readonly taskRegistry: TaskCenterRegistry
-  readonly taskUseCases: TaskUseCases
-  readonly taskFocus: TaskFocusState
   readonly postCheckpointFeatureEvent: (checkpoint: CheckpointSummary) => Promise<boolean>
 }
 
@@ -81,6 +57,7 @@ export function createChangeCheckpointTaskAssembly(
     context,
     diagnostics,
     post,
+    postTo,
     backendService,
     nextFeatureLocalSequence,
     workspaceFolderIdForSession,
@@ -188,22 +165,7 @@ export function createChangeCheckpointTaskAssembly(
     workspaceTrusted: () => vscode.workspace.isTrusted,
   })
   const promptTemplateUseCases = new PromptTemplateUseCases(promptTemplateStore)
-  let taskSessionId: string | undefined
-  let taskListScope: TaskListScope = 'current-session'
-  const taskFocus: TaskFocusState = {
-    getSessionId: () => taskSessionId,
-    setSessionId: (sessionId) => {
-      taskSessionId = sessionId
-    },
-    clearSessionId: () => {
-      taskSessionId = undefined
-    },
-    getScope: () => taskListScope,
-    setScope: (scope) => {
-      taskListScope = scope
-    },
-  }
-  const postTaskInvalidated = (sessionId: string): Promise<boolean> => {
+  const postTaskInvalidated = (surfaceId: string, sessionId: string): Promise<boolean> => {
     let connection: DshBackend['connection']
     try {
       connection = backendService.requireBackend().connection
@@ -214,7 +176,7 @@ export function createChangeCheckpointTaskAssembly(
       return Promise.resolve(false)
     const localSeq = nextFeatureLocalSequence()
     return Promise.resolve(
-      post({
+      postTo(surfaceId, {
         type: 'feature.event',
         name: 'tasks.invalidated',
         identity: {
@@ -254,27 +216,25 @@ export function createChangeCheckpointTaskAssembly(
     )
   }
   const taskRegistry = new TaskCenterRegistry({
+    workspaceTrusted: () => vscode.workspace.isTrusted,
     resolveSessionWorkspaceFolderId: (session) =>
       session.cwd === undefined ? undefined : workspaceFolderIdForSession(session),
     workspaceFolderIds: () => currentWorkspaceFolders().map((folder) => workspaceFolderId(folder)),
     isWorkspaceFolderOpen: (workspaceId) =>
       currentWorkspaceFolders().some((folder) => workspaceFolderId(folder) === workspaceId),
     onChange: (sessionId) => {
-      if (taskListScope !== 'workspace' && taskSessionId !== sessionId) return
       // One authority read belongs to the receiving view. Fetching the same
       // snapshot here and again after each row notification doubles the work.
-      void postTaskInvalidated(sessionId).catch(() => undefined)
+      for (const id of taskRegistry.surfacesForSession(sessionId))
+        void postTaskInvalidated(id, sessionId).catch(() => undefined)
     },
   })
-  const taskUseCases = new TaskUseCases(taskRegistry)
   return {
     changeTracker,
     changeUseCases,
     checkpointUseCases,
     promptTemplateUseCases,
     taskRegistry,
-    taskUseCases,
-    taskFocus,
     postCheckpointFeatureEvent,
   }
 }

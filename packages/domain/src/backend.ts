@@ -61,6 +61,8 @@ export interface AsyncEventSource<T> {
    * per-session subscription management.
    */
   watchSession?(sessionId: string): void
+  /** True only when Job rows can be followed without an active conversation stream. */
+  watchJobRows?(sessionId: string): boolean
   /** Whether any visible consumer can accept the optional transient preview. */
   setSessionPreview?(sessionId: string, enabled: boolean): void
   /** Request a fresh bounded follow baseline for one session, retaining listeners. */
@@ -192,6 +194,12 @@ export interface InteractionRepository {
   cancelQuestion(questionId: string, signal?: AbortSignal, identity?: QuestionRequestIdentity): Promise<void>
   /** Host-side ownership facts used to authorize Webview interaction routes. */
   readonly sessionForPermission?: (this: InteractionRepository, requestId: string) => string | undefined
+  /** Local lifetime of a pending delivery. Never sent over either wire. */
+  responseBinding?(
+    kind: 'permission' | 'question',
+    id: string,
+    identity?: QuestionRequestIdentity,
+  ): symbol | undefined
   /** Authoritative pending choice semantics, never inferred from a Webview label or ID. */
   readonly permissionOptionKind?: (
     this: InteractionRepository,
@@ -212,10 +220,16 @@ export interface GoalRepository {
     goalId: string,
     update: Partial<Pick<GoalView, 'title' | 'status' | 'maxGoalRounds'>>,
     signal?: AbortSignal,
+    sessionId?: string,
   ): Promise<void>
-  readonly clear?: (this: GoalRepository, goalId: string, signal?: AbortSignal) => Promise<void>
-  /** Host-side ownership fact for id-only goal mutations. */
-  readonly sessionForGoal?: (this: GoalRepository, goalId: string) => string | undefined
+  readonly clear?: (
+    this: GoalRepository,
+    goalId: string,
+    signal?: AbortSignal,
+    sessionId?: string,
+  ) => Promise<void>
+  /** A fork may inherit the ID. Without a session, only a unique owner is authoritative. */
+  readonly sessionForGoal?: (this: GoalRepository, goalId: string, sessionId?: string) => string | undefined
 }
 
 export interface JobRepository {

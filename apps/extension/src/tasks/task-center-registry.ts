@@ -1,10 +1,12 @@
 import {
   AppError,
   isTaskTerminal,
+  matchesQuestionResolution,
   type BackendEvent,
   type DshBackend,
   type GoalView,
   type JobView,
+  type TaskListScope,
   type TaskListSnapshot,
   type SessionSummary,
   type SubagentCatalog,
@@ -22,6 +24,8 @@ const OWNERSHIP_RETRY_MS = 30_000
 
 export interface TaskCenterRegistryOptions {
   readonly now?: () => number
+  /** Recheck trust at dispatch, after any asynchronous task lookup. */
+  readonly workspaceTrusted?: () => boolean
   /** Called with a session id after a structured source event arrives. */
   readonly onChange?: (sessionId: string) => void
   /** Resolve a DSH session summary to an open VS Code workspace folder. */
@@ -32,11 +36,61 @@ export interface TaskCenterRegistryOptions {
   readonly isWorkspaceFolderOpen?: (workspaceFolderId: string) => boolean
 }
 
+type ProjectedTask = Omit<TaskSummary, 'taskRevision'>
+
+// A page is a Host capability. Two tabs can show the same underlying run,
+// but neither a list refresh nor a row token belongs to the other tab.
+class TaskPage {
+  readonly entries = new Map<string, TaskSummary>()
+  generation = 0
+  sessionId: string | undefined
+  scope: TaskListScope = 'current-session'
+  workspacePage = false
+  released = false
+
+  constructor(private readonly selection?: () => string | undefined) {
+    this.sessionId = selection?.()
+  }
+
+  get current(): boolean {
+    return (
+      !this.released &&
+      (this.selection === undefined || (this.sessionId !== undefined && this.selection() === this.sessionId))
+    )
+  }
+
+  assertCurrent(sessionId?: string): void {
+    if (
+      !this.current ||
+      (this.selection !== undefined && sessionId !== undefined && sessionId !== this.sessionId)
+    )
+      throw taskNotOwned()
+  }
+}
+
+interface SurfaceTasks {
+  readonly repository: TaskRepository
+  readonly assertCurrent: (sessionId?: string) => void
+  readonly getTaskSessionId: () => string | undefined
+  readonly setTaskSessionId: (id: string | undefined) => void
+  readonly setTaskListScope: (scope: TaskListScope) => void
+}
+
+interface SessionTaskData {
+  readonly session: SessionSummary
+  readonly workspaceFolderId: string
+  readonly jobs: readonly JobView[]
+  readonly goals: readonly GoalView[]
+  readonly subagents: SubagentCatalog
+}
+
 interface PendingInteraction {
   readonly taskId: string
   readonly interactionId: string
   /** Request identity the host echoes back when the interaction resolves. */
   readonly rpcId?: string
+  readonly items?: readonly { readonly id: string }[]
+  readonly callId?: string
   readonly sessionId: string
   readonly kind: 'approval' | 'question'
   readonly title: string
@@ -53,11 +107,17 @@ interface PendingInteraction {
  * the only control action this projection exposes.
  */
 export class TaskCenterRegistry implements TaskRepository {
-  private readonly entries = new Map<string, TaskSummary>()
-  private readonly fingerprints = new Map<string, string>()
-  private readonly revisions = new Map<string, number>()
+  private readonly primary = new TaskPage()
+  private readonly surfaces = new Map<string, TaskPage>()
+  // Revision tokens outlive a connection, but only a still-visible row can
+  // retain its token. Eviction must not keep task metadata alive indefinitely.
+  private nextRevision = 0
+  private readonly fingerprints = new WeakMap<TaskSummary, string>()
+  private readonly stopping = new Map<string, TaskSummary>()
   private readonly interactions = new Map<string, PendingInteraction>()
+  private nextDelivery = 0
   private readonly now: () => number
+  private readonly workspaceTrusted: TaskCenterRegistryOptions['workspaceTrusted']
   private readonly onChange: TaskCenterRegistryOptions['onChange']
   private readonly resolveSessionWorkspaceFolderId: TaskCenterRegistryOptions['resolveSessionWorkspaceFolderId']
   private readonly workspaceFolderIds: TaskCenterRegistryOptions['workspaceFolderIds']
@@ -65,18 +125,17 @@ export class TaskCenterRegistry implements TaskRepository {
   private backend: DshBackend | undefined
   private workspaceFolderId: (() => string | undefined) | undefined
   private unsubscribe: (() => void) | undefined
-  private currentSessionId: string | undefined
   private attachmentGeneration = 0
-  private readonly workspaceTaskIds = new Set<string>()
   private readonly pendingListeners = new Set<(count: number) => void>()
   private announcedPending = 0
   private pendingGeneration = 0
-  /** Whether a session belongs to a folder open in this window, per attachment. */
+  /** Share an ownership read while this session has pending badge entries. */
   private readonly sessionOwnership = new Map<string, Promise<boolean>>()
   private readonly sessionOwnershipFailedAt = new Map<string, number>()
 
   public constructor(options: TaskCenterRegistryOptions = {}) {
     this.now = options.now ?? (() => Date.now())
+    this.workspaceTrusted = options.workspaceTrusted
     this.onChange = options.onChange
     this.resolveSessionWorkspaceFolderId = options.resolveSessionWorkspaceFolderId
     this.workspaceFolderIds = options.workspaceFolderIds
@@ -100,10 +159,12 @@ export class TaskCenterRegistry implements TaskRepository {
     this.unsubscribe = undefined
     this.backend = undefined
     this.workspaceFolderId = undefined
-    this.currentSessionId = undefined
-    this.entries.clear()
-    this.interactions.clear()
-    this.workspaceTaskIds.clear()
+    this.primary.sessionId = undefined
+    this.primary.entries.clear()
+    this.primary.workspacePage = false
+    for (const id of this.surfaces.keys()) this.releaseSurface(id)
+    this.stopping.clear()
+    for (const taskId of this.interactions.keys()) this.retireInteraction(taskId)
     this.sessionOwnership.clear()
     this.sessionOwnershipFailedAt.clear()
     this.announcePending()
@@ -136,6 +197,12 @@ export class TaskCenterRegistry implements TaskRepository {
   private announcePending(): void {
     const generation = ++this.pendingGeneration
     const sessionIds = [...this.interactions.values()].map((interaction) => interaction.sessionId)
+    const pending = new Set(sessionIds)
+    for (const id of this.sessionOwnership.keys()) {
+      if (pending.has(id)) continue
+      this.sessionOwnership.delete(id)
+      this.sessionOwnershipFailedAt.delete(id)
+    }
     void Promise.all(sessionIds.map((sessionId) => this.ownsSession(sessionId))).then((owned) => {
       if (generation !== this.pendingGeneration) return
       const count = owned.filter(Boolean).length
@@ -145,23 +212,31 @@ export class TaskCenterRegistry implements TaskRepository {
     })
   }
 
+  private ownershipRetryDue(): boolean {
+    if (this.sessionOwnershipFailedAt.size === 0) return false
+    const now = this.now()
+    for (const failedAt of this.sessionOwnershipFailedAt.values())
+      if (now - failedAt >= OWNERSHIP_RETRY_MS) return true
+    return false
+  }
+
   private ownsSession(sessionId: string): Promise<boolean> {
     const backend = this.backend
     const resolve = this.resolveSessionWorkspaceFolderId
+    if (backend === undefined || resolve === undefined) return Promise.resolve(true)
+    const cached = this.sessionOwnership.get(sessionId)
+    const failedAt = this.sessionOwnershipFailedAt.get(sessionId)
+    if (cached !== undefined && (failedAt === undefined || this.now() - failedAt < OWNERSHIP_RETRY_MS))
+      return cached
     const folders = this.workspaceFolderIds?.() ?? []
     // Without folder information (tests, a folderless window) every request
     // the backend routes here is this window's to answer.
-    if (backend === undefined || resolve === undefined || folders.length === 0) return Promise.resolve(true)
-    const cached = this.sessionOwnership.get(sessionId)
-    const failedAt = this.sessionOwnershipFailedAt.get(sessionId)
-    // Every backend event recounts the badge: retrying a failed lookup at
-    // once would send one session read per event while the backend cannot
-    // answer it.
-    if (cached !== undefined && (failedAt === undefined || this.now() - failedAt < OWNERSHIP_RETRY_MS))
-      return cached
+    if (folders.length === 0) return Promise.resolve(true)
     this.sessionOwnershipFailedAt.delete(sessionId)
-    const owned = backend.sessions
-      .get(sessionId)
+    const summary = backend.sessions.observedSummary?.(sessionId)
+    const sessionRead =
+      summary?.cwd === undefined ? backend.sessions.get(sessionId) : Promise.resolve(summary)
+    const owned = sessionRead
       .then((session) => {
         const folder = resolve(session)
         return folder !== undefined && (this.isWorkspaceFolderOpen?.(folder) ?? folders.includes(folder))
@@ -177,30 +252,82 @@ export class TaskCenterRegistry implements TaskRepository {
 
   public dispose(): void {
     this.detach()
-    this.fingerprints.clear()
-    this.revisions.clear()
   }
 
   public setCurrentSession(sessionId: string | undefined): void {
-    this.currentSessionId = sessionId
+    this.primary.sessionId = sessionId
+  }
+
+  public forSurface(surfaceId?: string, selection?: () => string | undefined): SurfaceTasks {
+    if (surfaceId !== undefined && this.surfaces.get(surfaceId)?.current === false)
+      this.releaseSurface(surfaceId)
+    const page =
+      surfaceId === undefined ? this.primary : (this.surfaces.get(surfaceId) ?? new TaskPage(selection))
+    page.assertCurrent()
+    if (surfaceId !== undefined) this.surfaces.set(surfaceId, page)
+    return {
+      repository: {
+        list: async (query, signal) => (await this.listSnapshot(query, signal, page)).items,
+        listSnapshot: (query, signal) => this.listSnapshot(query, signal, page),
+        get: (id, signal) => this.get(id, signal, page),
+        stop: (id, revision, signal) => this.stop(id, revision, signal, page),
+        answer: (id, interactionId, answer, signal) => this.answer(id, interactionId, answer, signal, page),
+      },
+      assertCurrent: (id) => page.assertCurrent(id),
+      getTaskSessionId: () => page.sessionId,
+      setTaskSessionId: (id) => {
+        page.assertCurrent(id)
+        page.sessionId = id
+      },
+      setTaskListScope: (scope) => {
+        page.scope = scope
+      },
+    }
+  }
+
+  public surfacesForSession(sessionId: string): string[] {
+    const ids: string[] = []
+    for (const [id, page] of this.surfaces)
+      if (page.current && (page.scope === 'workspace' || page.sessionId === sessionId)) ids.push(id)
+    return ids
+  }
+
+  public releaseSurface(surfaceId: string): void {
+    const page = this.surfaces.get(surfaceId)
+    if (page === undefined) return
+    page.released = true
+    page.entries.clear()
+    this.surfaces.delete(surfaceId)
   }
 
   public async list(query: TaskListQuery = {}, signal?: AbortSignal): Promise<readonly TaskSummary[]> {
     return (await this.listSnapshot(query, signal)).items
   }
 
-  public async listSnapshot(query: TaskListQuery = {}, signal?: AbortSignal): Promise<TaskListSnapshot> {
-    if (query.scope === 'workspace') return this.listWorkspace(query, signal)
-    return this.listCurrentSession(query, signal)
+  public async listSnapshot(
+    query: TaskListQuery = {},
+    signal?: AbortSignal,
+    page = this.primary,
+  ): Promise<TaskListSnapshot> {
+    throwIfAborted(signal)
+    page.assertCurrent(query.sessionId)
+    const generation = ++page.generation
+    if (query.scope === 'workspace') return this.listWorkspace(query, page, generation, signal)
+    return this.listCurrentSession(query, page, generation, signal)
   }
 
-  private async listCurrentSession(query: TaskListQuery, signal?: AbortSignal): Promise<TaskListSnapshot> {
+  private async listCurrentSession(
+    query: TaskListQuery,
+    page: TaskPage,
+    generation: number | undefined,
+    signal?: AbortSignal,
+  ): Promise<TaskListSnapshot> {
     throwIfAborted(signal)
     const backend = this.requireBackend()
     const attachmentGeneration = this.attachmentGeneration
     const workspaceFolderId = query.workspaceFolderId ?? this.workspaceFolderId?.()
     if (workspaceFolderId === undefined) throw unavailable('the current workspace folder')
-    const sessionId = query.sessionId ?? this.currentSessionId
+    const sessionId = query.sessionId ?? page.sessionId
     if (sessionId === undefined) throw unavailable('the current session')
 
     const observed = backend.sessions.observedSummary?.(sessionId)
@@ -224,38 +351,22 @@ export class TaskCenterRegistry implements TaskRepository {
     if (!this.isCurrentAttachment(backend, attachmentGeneration))
       throw unavailable('the current DSH connection')
 
-    const tasks = [
-      this.sessionTask(session, workspaceFolderId, subagents),
-      ...goals.map((goal) => this.goalTask(goal, session, workspaceFolderId)),
-      ...jobs.map((job) => this.jobTask(job, session, workspaceFolderId)),
-      ...this.subagentTasks(subagents, session, workspaceFolderId),
-      ...this.interactionTasks(session, workspaceFolderId),
-    ]
-    const visible = tasks
-      .filter((task) => query.includeCompleted === true || !isTaskTerminal(task.status))
-      .sort((left, right) => right.updatedAt - left.updatedAt || left.taskId.localeCompare(right.taskId))
-    const taskIds = new Set(tasks.map((task) => task.taskId))
-    for (const [taskId, known] of this.entries) {
-      if (
-        !taskIds.has(taskId) &&
-        (known.sessionId === sessionId || known.parentTaskId === `session:${sessionId}`)
-      )
-        this.entries.delete(taskId)
-    }
-    this.workspaceTaskIds.clear()
-    for (const task of tasks) this.entries.set(task.taskId, task)
-    const offset = parseCursor(query.cursor)
-    const limit = Math.min(Math.max(query.limit ?? MAX_TASKS, 1), MAX_TASKS)
+    const tasks = this.projectSessionTasks({ session, workspaceFolderId, jobs, goals, subagents })
     return {
       scope: 'current-session',
       source: 'current-session',
-      items: visible.slice(offset, offset + limit),
+      items: this.taskPage(tasks, query, page, generation),
       complete: true,
       omittedSessions: 0,
     }
   }
 
-  private async listWorkspace(query: TaskListQuery, signal?: AbortSignal): Promise<TaskListSnapshot> {
+  private async listWorkspace(
+    query: TaskListQuery,
+    page: TaskPage,
+    generation: number,
+    signal?: AbortSignal,
+  ): Promise<TaskListSnapshot> {
     throwIfAborted(signal)
     const backend = this.requireBackend()
     const attachmentGeneration = this.attachmentGeneration
@@ -284,44 +395,54 @@ export class TaskCenterRegistry implements TaskRepository {
           workspaceFolderIds.includes(candidate.workspaceFolderId),
       )
     const bounded = resolved.slice(0, MAX_WORKSPACE_SESSIONS)
+    const observedAtStart = new Set<string>()
+    for (const { session } of bounded)
+      if (backend.sessions.observedSummary?.(session.id) !== undefined) observedAtStart.add(session.id)
     let omittedSessions = Math.max(0, resolved.length - bounded.length)
     if (sessionPage.nextCursor !== undefined)
       omittedSessions = Math.min(MAX_WORKSPACE_SESSIONS, omittedSessions + 1)
-    const taskGroups: TaskSummary[][] = []
+    const groups: SessionTaskData[] = []
     for (let offset = 0; offset < bounded.length; offset += SESSION_READ_CONCURRENCY) {
       throwIfAborted(signal)
       const batch = bounded.slice(offset, offset + SESSION_READ_CONCURRENCY)
       const results = await Promise.all(
-        batch.map(async (candidate): Promise<readonly TaskSummary[] | undefined> => {
+        batch.map(async ({ session, workspaceFolderId }): Promise<SessionTaskData | undefined> => {
           try {
-            return await this.readSessionTasks(candidate.session, candidate.workspaceFolderId, signal)
+            return await this.readSessionTasks(backend, session, workspaceFolderId, signal)
           } catch (error) {
             if (signal?.aborted === true) throw error
             return undefined
           }
         }),
       )
-      for (const tasks of results) {
-        if (tasks === undefined) {
-          omittedSessions += 1
-        } else taskGroups.push([...tasks])
+      throwIfAborted(signal)
+      if (!this.isCurrentAttachment(backend, attachmentGeneration))
+        throw unavailable('the current DSH connection')
+      for (const result of results) {
+        if (result !== undefined) groups.push(result)
+        else omittedSessions += 1
       }
     }
-    throwIfAborted(signal)
-    if (!this.isCurrentAttachment(backend, attachmentGeneration))
-      throw unavailable('the current DSH connection')
 
-    const tasks = taskGroups.flat()
-    const visible = tasks
-      .filter((task) => query.includeCompleted === true || !isTaskTerminal(task.status))
-      .sort((left, right) => right.updatedAt - left.updatedAt || left.taskId.localeCompare(right.taskId))
-    this.rememberWorkspaceTasks(tasks, workspaceFolderIds)
-    const offset = parseCursor(query.cursor)
-    const limit = Math.min(Math.max(query.limit ?? MAX_TASKS, 1), MAX_TASKS)
+    // A run can finish while later batches load. Refresh display metadata
+    // without opening history; it must never expand the original folder grant.
+    const tasks = groups.flatMap((group) => {
+      const live = backend.sessions.observedSummary?.(group.session.id)
+      const session = live ?? group.session
+      if (
+        (live === undefined && observedAtStart.has(group.session.id)) ||
+        session.id !== group.session.id ||
+        this.resolveSessionWorkspaceFolderId?.(session) !== group.workspaceFolderId
+      ) {
+        omittedSessions += 1
+        return []
+      }
+      return this.projectSessionTasks({ ...group, session })
+    })
     return {
       scope: 'workspace',
       source: 'workspace-composed',
-      items: visible.slice(offset, offset + limit),
+      items: this.taskPage(tasks, query, page, generation),
       // A session list plus per-session repositories cannot prove global
       // interaction replay/ownership, even when every bounded read succeeds.
       complete: false,
@@ -344,91 +465,152 @@ export class TaskCenterRegistry implements TaskRepository {
   }
 
   private async readSessionTasks(
-    summary: SessionSummary,
+    backend: DshBackend,
+    session: SessionSummary,
     workspaceFolderId: string,
     signal?: AbortSignal,
-  ): Promise<readonly TaskSummary[]> {
-    const backend = this.requireBackend()
+  ): Promise<SessionTaskData> {
     // Directory summaries already carry every session field used below. A full
     // get also opens a durable follow stream and replays history on alpha+;
     // viewing workspace tasks must not follow every historical conversation.
     const [jobs, goals, subagents] = await Promise.all([
-      backend.jobs.list(summary.id, signal),
-      backend.goals.list(summary.id, signal),
-      backend.subagents.list(summary.id, signal),
+      backend.jobs.list(session.id, signal),
+      backend.goals.list(session.id, signal),
+      backend.subagents.list(session.id, signal),
     ])
+    return { session, workspaceFolderId, jobs, goals, subagents }
+  }
+
+  private projectSessionTasks({
+    session,
+    workspaceFolderId,
+    jobs,
+    goals,
+    subagents,
+  }: SessionTaskData): ProjectedTask[] {
     return [
-      this.sessionTask(summary, workspaceFolderId, subagents),
-      ...goals.map((goal) => this.goalTask(goal, summary, workspaceFolderId)),
-      ...jobs.map((job) => this.jobTask(job, summary, workspaceFolderId)),
-      ...this.subagentTasks(subagents, summary, workspaceFolderId),
-      ...this.interactionTasks(summary, workspaceFolderId),
+      this.sessionTask(session, workspaceFolderId, subagents),
+      ...goals.map((goal) => this.goalTask(goal, session, workspaceFolderId)),
+      ...jobs.map((job) => this.jobTask(job, session, workspaceFolderId)),
+      ...this.subagentTasks(subagents, session, workspaceFolderId),
+      ...this.interactionTasks(session, workspaceFolderId),
     ]
   }
 
-  private rememberWorkspaceTasks(tasks: readonly TaskSummary[], workspaceFolderIds: readonly string[]): void {
-    const taskIds = new Set(tasks.map((task) => task.taskId))
-    for (const taskId of this.workspaceTaskIds) {
-      if (!taskIds.has(taskId)) this.entries.delete(taskId)
-    }
-    this.workspaceTaskIds.clear()
-    for (const task of tasks) {
-      if (workspaceFolderIds.includes(task.workspaceFolderId)) this.workspaceTaskIds.add(task.taskId)
-      this.entries.set(task.taskId, task)
-    }
+  private taskPage(
+    tasks: readonly ProjectedTask[],
+    query: TaskListQuery,
+    page: TaskPage,
+    generation: number | undefined,
+  ): readonly TaskSummary[] {
+    page.assertCurrent(query.sessionId)
+    const offset = parseCursor(query.cursor)
+    const limit = Math.min(Math.max(query.limit ?? MAX_TASKS, 1), MAX_TASKS)
+    const items = tasks
+      .filter((task) => query.includeCompleted === true || !isTaskTerminal(task.status))
+      .sort((left, right) => right.updatedAt - left.updatedAt || left.taskId.localeCompare(right.taskId))
+      .slice(offset, offset + limit)
+      .map((task) => this.withRevision(task, page))
+    // The action cache belongs to the latest explicit page, not every
+    // session ever visited, a late response, or an incidental get().
+    if (generation !== page.generation) return items
+    page.entries.clear()
+    page.workspacePage = query.scope === 'workspace'
+    for (const task of items) page.entries.set(task.taskId, task)
+    return items
   }
 
-  public async get(taskId: string, signal?: AbortSignal): Promise<TaskSummary> {
+  public async get(taskId: string, signal?: AbortSignal, page = this.primary): Promise<TaskSummary> {
     throwIfAborted(signal)
-    const known = this.entries.get(taskId)
+    page.assertCurrent()
+    const known = page.entries.get(taskId)
     if (known !== undefined) {
       // Current-session reads remain isolated. A task from another session is
       // actionable only after an explicit workspace-scoped list loaded it and
       // the folder is still open; the Extension route performs a second
       // session ownership check before any DSH side effect.
-      if (!this.isInCurrentSessionScope(known) && !this.isInCurrentWorkspaceScope(known)) throw taskNotOwned()
+      if (!this.isInCurrentSessionScope(known, page) && !this.isInCurrentWorkspaceScope(known, page))
+        throw taskNotOwned()
       return known
     }
-    if (this.currentSessionId !== undefined) {
-      const tasks = await this.list({ sessionId: this.currentSessionId, includeCompleted: true }, signal)
-      const task = tasks.find((candidate) => candidate.taskId === taskId)
-      if (task !== undefined) return task
+    // A Webview can only use its own published rows. The standalone
+    // repository can still resolve a current-session id without an open UI.
+    if (page === this.primary && page.sessionId !== undefined) {
+      const { items } = await this.listCurrentSession(
+        { sessionId: page.sessionId, includeCompleted: true },
+        page,
+        undefined,
+        signal,
+      )
+      const task = items.find((candidate) => candidate.taskId === taskId)
+      if (task !== undefined && this.isInCurrentSessionScope(task, page)) return task
     }
     throw taskUnavailable()
   }
 
-  private isInCurrentSessionScope(task: TaskSummary): boolean {
+  private isInCurrentSessionScope(task: TaskSummary, page: TaskPage): boolean {
     return (
-      this.currentSessionId !== undefined &&
-      (task.sessionId === this.currentSessionId || task.parentTaskId === `session:${this.currentSessionId}`)
+      page.sessionId !== undefined &&
+      (task.sessionId === page.sessionId || task.parentTaskId === `session:${page.sessionId}`)
     )
   }
 
-  private isInCurrentWorkspaceScope(task: TaskSummary): boolean {
+  private isInCurrentWorkspaceScope(task: TaskSummary, page: TaskPage): boolean {
     return (
-      this.workspaceTaskIds.has(task.taskId) &&
+      page.workspacePage &&
+      page.entries.get(task.taskId)?.taskRevision === task.taskRevision &&
       (this.isWorkspaceFolderOpen?.(task.workspaceFolderId) ??
         task.workspaceFolderId === this.workspaceFolderId?.())
     )
   }
 
-  public async stop(taskId: string, taskRevision: number, signal?: AbortSignal): Promise<TaskSummary> {
+  public async stop(
+    taskId: string,
+    taskRevision: number,
+    signal?: AbortSignal,
+    page = this.primary,
+  ): Promise<TaskSummary> {
     throwIfAborted(signal)
-    const task = await this.get(taskId, signal)
-    this.assertRevision(task, taskRevision)
-    if (!task.canSessionCancel) throw taskNotOwned()
-    if (task.kind === 'subagent') await this.requireBackend().subagents.interrupt(task.sourceId, signal)
-    else {
-      if (task.sessionId === undefined) throw taskNotOwned()
-      await this.requireBackend().sessions.cancel(task.sessionId, signal)
+    const backend = this.requireBackend()
+    const attachmentGeneration = this.attachmentGeneration
+    const task = await this.get(taskId, signal, page)
+    throwIfAborted(signal)
+    if (
+      !this.isCurrentAttachment(backend, attachmentGeneration) ||
+      task.taskRevision !== taskRevision ||
+      page.entries.get(taskId)?.taskRevision !== taskRevision ||
+      this.stopping.has(taskId)
+    )
+      throw taskStateStale()
+    if (!task.canSessionCancel || !this.canControl(task, page)) throw taskNotOwned()
+    const targets = [this.primary, ...this.surfaces.values()].map((owner) => ({
+      owner,
+      revision: owner.entries.get(taskId)?.taskRevision,
+    }))
+    this.stopping.set(taskId, task)
+    try {
+      if (task.kind === 'subagent') await backend.subagents.interrupt(task.sourceId, signal)
+      else {
+        if (task.sessionId === undefined) throw taskNotOwned()
+        await backend.sessions.cancel(task.sessionId, signal)
+      }
+    } finally {
+      if (this.stopping.get(taskId) === task) this.stopping.delete(taskId)
     }
     const next: TaskSummary = {
       ...task,
       status: 'cancelled',
+      canSessionCancel: false,
+      needsUserAction: false,
       updatedAt: this.now(),
-      taskRevision: task.taskRevision + 1,
+      taskRevision: ++this.nextRevision,
     }
-    this.entries.set(task.taskId, next)
+    if (this.isCurrentAttachment(backend, attachmentGeneration)) {
+      for (const { owner, revision } of targets) {
+        if (revision === undefined || owner.entries.get(taskId)?.taskRevision !== revision) continue
+        owner.entries.set(taskId, owner === page ? next : { ...next, taskRevision: ++this.nextRevision })
+      }
+    }
     return next
   }
 
@@ -437,12 +619,16 @@ export class TaskCenterRegistry implements TaskRepository {
     requestedInteractionId: string,
     answer: string,
     signal?: AbortSignal,
+    page = this.primary,
   ): Promise<TaskSummary> {
     throwIfAborted(signal)
-    const task = await this.get(taskId, signal)
     const interaction = this.interactions.get(taskId)
+    const task = await this.get(taskId, signal, page)
+    throwIfAborted(signal)
     if (
       interaction === undefined ||
+      this.interactions.get(taskId) !== interaction ||
+      interaction.sessionId !== task.sessionId ||
       interaction.interactionId !== requestedInteractionId ||
       task.interactionId !== requestedInteractionId ||
       !task.canAnswer
@@ -450,11 +636,30 @@ export class TaskCenterRegistry implements TaskRepository {
       throw taskStateStale()
     if (answer.length > 100_000)
       throw new AppError({ code: 'CONTEXT_LIMIT', message: 'The answer is too large.', retryable: false })
+    if (!this.canControl(task, page)) throw taskNotOwned()
+    if (this.workspaceTrusted?.() === false)
+      throw new AppError({
+        code: 'PERMISSION_DENIED',
+        message: 'Trust the workspace before responding to DSH interactions.',
+        retryable: false,
+      })
     if (interaction.kind === 'approval')
       await this.requireBackend().interactions.respondToPermission(interaction.interactionId, answer, signal)
-    else await this.requireBackend().interactions.respondToQuestion(interaction.interactionId, answer, signal)
-    this.interactions.delete(taskId)
-    this.announcePending()
+    else
+      await this.requireBackend().interactions.respondToQuestion(
+        interaction.interactionId,
+        answer,
+        signal,
+        interaction.rpcId === undefined
+          ? undefined
+          : { sessionId: interaction.sessionId, rpcId: interaction.rpcId },
+      )
+    // A local settlement may already have retired this row, and another
+    // request can be pending by the time the receipt arrives.
+    if (this.interactions.get(taskId) === interaction) {
+      this.retireInteraction(taskId)
+      this.announcePending()
+    }
     const { interactionId, ...taskWithoutInteraction } = task
     void interactionId
     const next: TaskSummary = {
@@ -464,9 +669,8 @@ export class TaskCenterRegistry implements TaskRepository {
       actionKind: 'none',
       canAnswer: false,
       updatedAt: this.now(),
-      taskRevision: task.taskRevision + 1,
+      taskRevision: ++this.nextRevision,
     }
-    this.entries.set(taskId, next)
     return next
   }
 
@@ -474,9 +678,9 @@ export class TaskCenterRegistry implements TaskRepository {
     session: SessionSummary,
     workspaceFolderId: string,
     subagents: SubagentCatalog,
-  ): TaskSummary {
+  ): ProjectedTask {
     const status = sessionStatus(session.status)
-    return this.withRevision({
+    return {
       taskId: `session:${session.id}`,
       sourceId: session.id,
       sessionId: session.id,
@@ -497,10 +701,10 @@ export class TaskCenterRegistry implements TaskRepository {
       canSessionCancel: status === 'running' || status === 'needs-input',
       ownerKind: 'unknown',
       ...this.connectionFields(),
-    })
+    }
   }
 
-  private goalTask(goal: GoalView, session: SessionSummary, workspaceFolderId: string): TaskSummary {
+  private goalTask(goal: GoalView, session: SessionSummary, workspaceFolderId: string): ProjectedTask {
     const status: TaskSummaryStatus =
       goal.status === 'in-progress'
         ? 'running'
@@ -509,8 +713,9 @@ export class TaskCenterRegistry implements TaskRepository {
           : goal.status === 'blocked'
             ? 'blocked'
             : 'idle'
-    return this.withRevision({
-      taskId: `goal:${goal.id}`,
+    return {
+      // A fork inherits the durable Goal ID from its source session.
+      taskId: `goal:${session.id}:${goal.id}`,
       sourceId: goal.id,
       sessionId: session.id,
       parentTaskId: `session:${session.id}`,
@@ -529,10 +734,10 @@ export class TaskCenterRegistry implements TaskRepository {
       canSessionCancel: false,
       ownerKind: 'unknown',
       ...this.connectionFields(),
-    })
+    }
   }
 
-  private jobTask(job: JobView, session: SessionSummary, workspaceFolderId: string): TaskSummary {
+  private jobTask(job: JobView, session: SessionSummary, workspaceFolderId: string): ProjectedTask {
     const status: TaskSummaryStatus =
       job.status === 'running'
         ? 'running'
@@ -543,7 +748,7 @@ export class TaskCenterRegistry implements TaskRepository {
             : job.status === 'failed'
               ? 'failed'
               : 'cancelled'
-    return this.withRevision({
+    return {
       taskId: `job:${session.id}:${job.id}`,
       sourceId: job.id,
       sessionId: session.id,
@@ -563,17 +768,17 @@ export class TaskCenterRegistry implements TaskRepository {
       canSessionCancel: false,
       ownerKind: 'unknown',
       ...this.connectionFields(),
-    })
+    }
   }
 
   private subagentTasks(
     catalog: SubagentCatalog,
     session: SessionSummary,
     workspaceFolderId: string,
-  ): readonly TaskSummary[] {
-    return catalog.entries.map((entry) => {
+  ): readonly ProjectedTask[] {
+    return catalog.entries.map((entry): ProjectedTask => {
       if (entry.kind === 'diagnostic')
-        return this.withRevision({
+        return {
           taskId: `subagent:${session.id}:${entry.id}`,
           sourceId: entry.id,
           sessionId: session.id,
@@ -592,9 +797,9 @@ export class TaskCenterRegistry implements TaskRepository {
           canSessionCancel: false,
           ownerKind: 'unknown',
           ...this.connectionFields(),
-        })
+        }
       const status: TaskSummaryStatus = entry.activity === 'running' ? 'running' : 'idle'
-      return this.withRevision({
+      return {
         taskId: `subagent:${session.id}:${entry.id}`,
         sourceId: entry.id,
         sessionId: session.id,
@@ -617,54 +822,54 @@ export class TaskCenterRegistry implements TaskRepository {
         canSessionCancel: status === 'running' && entry.mode === 'continuable',
         ownerKind: 'unknown',
         ...this.connectionFields(),
-      })
+      }
     })
   }
 
-  private interactionTasks(session: SessionSummary, workspaceFolderId: string): readonly TaskSummary[] {
-    const values: TaskSummary[] = []
+  private interactionTasks(session: SessionSummary, workspaceFolderId: string): readonly ProjectedTask[] {
+    const values: ProjectedTask[] = []
     for (const interaction of this.interactions.values()) {
       if (interaction.sessionId !== session.id) continue
-      values.push(
-        this.withRevision({
-          taskId: interaction.taskId,
-          sourceId: interaction.interactionId,
-          sessionId: session.id,
-          parentTaskId: `session:${session.id}`,
-          workspaceFolderId,
-          kind: 'interaction',
-          title: boundedLabel(interaction.title),
-          sessionTitle: boundedLabel(session.title || session.id),
-          status: 'needs-input',
-          needsUserAction: true,
-          actionKind: interaction.kind,
-          interactionId: interaction.interactionId,
-          startedAt: 0,
-          updatedAt: this.now(),
-          childCount: 0,
-          canOpen: true,
-          canAnswer: true,
-          canSessionCancel: false,
-          ownerKind: 'unknown',
-          ...this.connectionFields(),
-        }),
-      )
+      values.push({
+        taskId: interaction.taskId,
+        sourceId: interaction.interactionId,
+        sessionId: session.id,
+        parentTaskId: `session:${session.id}`,
+        workspaceFolderId,
+        kind: 'interaction',
+        title: boundedLabel(interaction.title),
+        sessionTitle: boundedLabel(session.title || session.id),
+        status: 'needs-input',
+        needsUserAction: true,
+        actionKind: interaction.kind,
+        interactionId: interaction.interactionId,
+        startedAt: 0,
+        updatedAt: this.now(),
+        childCount: 0,
+        canOpen: true,
+        canAnswer: true,
+        canSessionCancel: false,
+        ownerKind: 'unknown',
+        ...this.connectionFields(),
+      })
     }
     return values
   }
 
-  private withRevision(task: Omit<TaskSummary, 'taskRevision'>): TaskSummary {
+  private withRevision(task: ProjectedTask, page: TaskPage): TaskSummary {
     const fingerprint = JSON.stringify({
       ...task,
       updatedAt: undefined,
       taskRevision: undefined,
     })
-    const previous = this.fingerprints.get(task.taskId)
-    const revision = this.revisions.get(task.taskId) ?? 0
-    const nextRevision = previous === fingerprint ? Math.max(revision, 1) : revision + 1
-    this.fingerprints.set(task.taskId, fingerprint)
-    this.revisions.set(task.taskId, nextRevision)
-    return { ...task, taskRevision: nextRevision }
+    const previous = page.entries.get(task.taskId)
+    const taskRevision =
+      previous !== undefined && this.fingerprints.get(previous) === fingerprint
+        ? previous.taskRevision
+        : ++this.nextRevision
+    const row = { ...task, taskRevision }
+    this.fingerprints.set(row, fingerprint)
+    return row
   }
 
   private connectionFields(): Pick<TaskSummary, 'backendInstanceId' | 'connectionGeneration'> {
@@ -681,9 +886,34 @@ export class TaskCenterRegistry implements TaskRepository {
 
   private rememberEvent(event: BackendEvent): void {
     const sessionId = eventSessionId(event)
+    const previousCount = this.interactions.size
+    // Two runs can have identical projected fields. A live run boundary
+    // retires the stop button even when no list was read between the runs.
+    if (event.type === 'connection.lost') {
+      for (const page of [this.primary, ...this.surfaces.values()]) page.entries.clear()
+    } else if (
+      event.replayed !== true &&
+      (event.type === 'turn.started' ||
+        event.type === 'turn.ended' ||
+        event.type === 'session.removed' ||
+        event.type === 'session.gap' ||
+        (event.type === 'session.status' && event.status !== 'running' && event.status !== 'awaiting-input'))
+    ) {
+      for (const page of [this.primary, ...this.surfaces.values()]) {
+        for (const [taskId, task] of page.entries) {
+          // A child row belongs to its parent, but controls the child's run.
+          if (
+            (task.canSessionCancel && task.sourceId === event.sessionId) ||
+            (event.type === 'session.removed' && task.sessionId === event.sessionId)
+          ) {
+            page.entries.delete(taskId)
+          }
+        }
+      }
+    }
     if (event.type === 'permission.requested') {
       const interaction = event.request
-      const taskId = `interaction:permission:${interaction.id}`
+      const taskId = this.deliveryTaskId('approval', interaction)
       this.interactions.set(taskId, {
         taskId,
         interactionId: interaction.id,
@@ -693,25 +923,60 @@ export class TaskCenterRegistry implements TaskRepository {
       })
     } else if (event.type === 'question.requested') {
       const interaction = event.question
-      const taskId = `interaction:question:${interaction.id}`
+      const taskId = this.deliveryTaskId('question', interaction)
       this.interactions.set(taskId, {
         taskId,
         interactionId: interaction.id,
         ...(interaction.rpcId === undefined ? {} : { rpcId: interaction.rpcId }),
+        ...(interaction.callId === undefined ? {} : { callId: interaction.callId }),
+        ...(interaction.items === undefined ? {} : { items: interaction.items.map(({ id }) => ({ id })) }),
         sessionId: interaction.sessionId,
         kind: 'question',
         title: interaction.header ?? interaction.prompt,
       })
     } else if (event.type === 'permission.resolved') {
-      this.removeInteraction(event.requestId, event.sessionId)
+      for (const [taskId, pending] of this.interactions)
+        if (
+          pending.kind === 'approval' &&
+          pending.sessionId === event.sessionId &&
+          pending.interactionId === event.requestId
+        )
+          this.retireInteraction(taskId)
     } else if (event.type === 'question.resolved') {
-      if (event.questionId !== undefined) this.removeInteraction(event.questionId, event.sessionId)
-      if (event.questionRpcId !== undefined) this.removeResolvedRequest(event.questionRpcId, event.sessionId)
-    } else if (event.type === 'session.removed' && event.sessionId !== undefined) {
-      for (const [taskId, interaction] of this.interactions)
-        if (interaction.sessionId === event.sessionId) this.interactions.delete(taskId)
+      for (const [taskId, pending] of this.interactions) {
+        if (pending.kind !== 'question' || pending.sessionId !== event.sessionId) continue
+        if (
+          matchesQuestionResolution({ ...pending, id: pending.interactionId }, event) ||
+          (event.settledCallId !== undefined && pending.callId === event.settledCallId) ||
+          (event.questionId === undefined &&
+            event.questionRpcId === undefined &&
+            event.settledCallId === undefined)
+        )
+          this.retireInteraction(taskId)
+      }
+    } else if (
+      event.type === 'session.removed' ||
+      (event.type === 'session.subscribed' && event.controlBaseline !== false)
+    ) {
+      for (const [taskId, pending] of this.interactions)
+        if (pending.sessionId === event.sessionId) this.retireInteraction(taskId)
+    } else if (event.type === 'connection.lost') {
+      const affected = new Set<string>()
+      for (const [taskId, pending] of this.interactions) {
+        affected.add(pending.sessionId)
+        this.retireInteraction(taskId)
+      }
+      for (const id of affected) this.onChange?.(id)
     }
-    this.announcePending()
+    // A token can arrive thousands of times while ownership is unchanged.
+    // Preserve the existing event-driven retry after a failed lookup.
+    if (
+      event.type === 'permission.requested' ||
+      event.type === 'question.requested' ||
+      previousCount !== this.interactions.size ||
+      this.ownershipRetryDue()
+    )
+      this.announcePending()
     // Transcript chunks do not change a task's status, ownership or actions.
     // Re-reading every repository here turns a token stream into a task/list
     // and session/history request storm, followed by another Webview reread.
@@ -719,23 +984,37 @@ export class TaskCenterRegistry implements TaskRepository {
       this.onChange?.(sessionId)
   }
 
-  private removeInteraction(interactionId: string, sessionId: string): void {
-    for (const [taskId, interaction] of this.interactions)
-      if (interaction.sessionId === sessionId && interaction.interactionId === interactionId)
-        this.interactions.delete(taskId)
+  private retireInteraction(taskId: string): void {
+    this.interactions.delete(taskId)
+    for (const page of [this.primary, ...this.surfaces.values()]) page.entries.delete(taskId)
   }
 
-  /**
-   * A resolution identifies the request, not the caller-provided question item
-   * id the task row is keyed by, so match the remembered request identity.
-   */
-  private removeResolvedRequest(rpcId: string, sessionId: string): void {
-    for (const [taskId, interaction] of this.interactions)
-      if (interaction.sessionId === sessionId && interaction.rpcId === rpcId) this.interactions.delete(taskId)
+  /** Keep RPCs host-side and never reuse a retired row for a new delivery. */
+  private deliveryTaskId(
+    kind: PendingInteraction['kind'],
+    request: { readonly id: string; readonly sessionId: string; readonly rpcId?: string },
+  ): string {
+    if (request.rpcId === undefined)
+      return `interaction:${kind === 'approval' ? 'permission' : 'question'}:${request.id}`
+    for (const [taskId, pending] of this.interactions) {
+      if (pending.kind !== kind) continue
+      if (
+        kind === 'approval'
+          ? pending.interactionId === request.id
+          : pending.sessionId === request.sessionId && pending.rpcId === request.rpcId
+      )
+        this.retireInteraction(taskId)
+    }
+    return `interaction:delivery:${++this.nextDelivery}`
   }
 
-  private assertRevision(task: TaskSummary, expected: number): void {
-    if (task.taskRevision !== expected) throw taskStateStale()
+  private canControl(task: TaskSummary, page: TaskPage): boolean {
+    if (!page.current) return false
+    if (page !== this.primary && page.entries.get(task.taskId)?.taskRevision !== task.taskRevision)
+      return false
+    return this.isInCurrentSessionScope(task, page)
+      ? this.isWorkspaceFolderOpen?.(task.workspaceFolderId) !== false
+      : this.isInCurrentWorkspaceScope(task, page)
   }
 
   private requireBackend(): DshBackend {

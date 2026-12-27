@@ -626,7 +626,13 @@ export class DshConnectionCoordinator {
         this.publish({ kind: 'failed', message: error.message, retryable: error.retryable })
         throw error
       }
-      return this.attach({ ...verified, ownership: 'managed', pid: process.pid }, process, signal, generation)
+      // Keep asynchronous initialization failures inside the owned-process cleanup below.
+      return await this.attach(
+        { ...verified, ownership: 'managed', pid: process.pid },
+        process,
+        signal,
+        generation,
+      )
     } catch (error) {
       if (this.managedProcess === process && this.backend === undefined) {
         try {

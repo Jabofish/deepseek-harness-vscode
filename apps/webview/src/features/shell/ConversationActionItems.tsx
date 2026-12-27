@@ -145,8 +145,14 @@ export function ConversationActionItems({
           await store.openSession(task.kind === 'subagent' ? task.sourceId : task.sessionId)
         }}
         onStop={async (task) => {
-          await store.stopTask(task.taskId, task.taskRevision)
-          await store.refreshTasks(activeId, state.taskIncludeCompleted, state.taskScope)
+          const stopped = await store.stopTask(task.taskId, task.taskRevision)
+          const current = store.getState()
+          if (
+            stopped !== undefined &&
+            current.activeSessionId === activeId &&
+            current.connectionEpoch === state.connectionEpoch
+          )
+            await store.refreshTasks(activeId, current.taskIncludeCompleted, current.taskScope)
         }}
       />
       <CheckpointDrawer

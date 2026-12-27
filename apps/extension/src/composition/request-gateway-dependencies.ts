@@ -20,7 +20,7 @@ import type {
   SettingsUseCases,
   WorkspaceUseCases,
 } from '@dsh-vscode/application'
-import type { FeatureRequest } from '@dsh-vscode/webview-protocol'
+import type { FeatureRequestHandler } from './feature-request-handler.js'
 import type { DshRuntimeLocator } from '../backend/runtime-locator.js'
 import type { SessionWatchController } from '../backend/session-watch-coordinator.js'
 import type { TemporaryWorkspaceManager } from '../backend/temporary-workspace.js'
@@ -41,9 +41,10 @@ export interface RequestGatewayDependencies {
   ) => { bell: boolean }
   readonly acknowledgeHostEvents?: (surfaceId: string, sequence: number) => void
   readonly forgetHostSurface?: (surfaceId: string) => void
+  readonly releaseTaskSurface?: (surfaceId: string) => void
   readonly markSubagents?: (sessionIds: readonly string[]) => void
   readonly subagentActivitySnapshots?: () => readonly SubagentLiveActivity[]
-  readonly prepareEditorSession?: (sessionId: string, signal: AbortSignal) => Promise<void>
+  readonly prepareEditorSession?: (sessionId: string, signal: AbortSignal, surfaceId: string) => Promise<void>
   readonly transcript: TranscriptWindowRegistry
   readonly post: PostHostMessage
   readonly postTo: PostHostMessageTo
@@ -51,7 +52,7 @@ export interface RequestGatewayDependencies {
   readonly postEventTo: PostSurfaceEvent
   /** Every live chat Webview: the sidebar view and zero or more editor panels. */
   readonly surfaces: WebviewSurfaceRegistry
-  readonly handleFeatureRequest: (request: FeatureRequest, signal: AbortSignal) => Promise<unknown>
+  readonly handleFeatureRequest: FeatureRequestHandler['handleFeatureRequest']
   readonly diagnostics: RedactedDiagnostics
   readonly context: vscode.ExtensionContext
   readonly currentWorkspaceFolders: () => readonly vscode.WorkspaceFolder[]

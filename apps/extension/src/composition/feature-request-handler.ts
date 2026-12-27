@@ -19,9 +19,9 @@ import type {
   EditorContextUseCases,
   NavigationUseCases,
   PromptTemplateUseCases,
-  TaskUseCases,
 } from '@dsh-vscode/application'
 import {
+  TaskUseCases,
   PluginBundleUseCases,
   ScheduleUseCases,
   UserQuestionUseCases,
@@ -58,7 +58,6 @@ import { workspaceFolderId } from '../editor/workspace-path-guard.js'
 import { featureContextItem, featureContextKinds } from './editor-files.js'
 import type { SessionScope } from './session-scope.js'
 import type { PostFeatureEvent } from './host-event-pipeline.js'
-import type { TaskFocusState } from './change-checkpoint-task-assembly.js'
 import { inspectorClientUrl } from './inspector-client-url.js'
 import { workspaceSafeDiagnosticText } from './diagnostic-text.js'
 
@@ -83,16 +82,19 @@ export interface FeatureRequestHandlerDependencies {
     session: SessionDetail | undefined,
   ) => string
   readonly postCheckpointFeatureEvent: (checkpoint: CheckpointSummary) => Promise<boolean>
-  readonly taskUseCases: TaskUseCases
   readonly taskRegistry: TaskCenterRegistry
-  readonly taskFocus: TaskFocusState
   readonly promptTemplateUseCases: PromptTemplateUseCases
   readonly currentWorkspaceFolders: () => readonly vscode.WorkspaceFolder[]
   readonly advancedUseCases: AdvancedAgentUseCases
 }
 
 export interface FeatureRequestHandler {
-  readonly handleFeatureRequest: (request: FeatureRequest, signal: AbortSignal) => Promise<unknown>
+  readonly handleFeatureRequest: (
+    request: FeatureRequest,
+    signal: AbortSignal,
+    surfaceId?: string,
+    selectionForSurface?: (surfaceId: string) => string | undefined,
+  ) => Promise<unknown>
 }
 
 /** Dispatch every staged feature route (account, plugins, schedules, editor
@@ -114,9 +116,7 @@ export function createFeatureRequestHandler(deps: FeatureRequestHandlerDependenc
     checkpointUseCases,
     featureWorkspaceFolderId,
     postCheckpointFeatureEvent,
-    taskUseCases,
     taskRegistry,
-    taskFocus,
     promptTemplateUseCases,
     currentWorkspaceFolders,
     advancedUseCases,
@@ -125,7 +125,12 @@ export function createFeatureRequestHandler(deps: FeatureRequestHandlerDependenc
     if (!vscode.workspace.isTrusted)
       throw new AppError({ code: 'PERMISSION_DENIED', message, retryable: false })
   }
-  const handleFeatureRequest = async (request: FeatureRequest, signal: AbortSignal): Promise<unknown> => {
+  const handleFeatureRequest = async (
+    request: FeatureRequest,
+    signal: AbortSignal,
+    surfaceId?: string,
+    selectionForSurface?: (surfaceId: string) => string | undefined,
+  ): Promise<unknown> => {
     if (
       request.type === 'billing.settings.read' ||
       request.type === 'billing.settings.save' ||
@@ -616,21 +621,22 @@ export function createFeatureRequestHandler(deps: FeatureRequestHandlerDependenc
     ) {
       if (request.type === 'tasks.answer')
         requireTrustedWorkspace('Trust the workspace before responding to DSH interactions.')
+      const { repository, assertCurrent, getTaskSessionId, setTaskSessionId, setTaskListScope } =
+        taskRegistry.forSurface(
+          surfaceId,
+          surfaceId === undefined ? undefined : () => selectionForSurface?.(surfaceId),
+        )
       return handleTaskFeatureRequest(request, signal, {
-        taskUseCases,
+        taskUseCases: new TaskUseCases(repository),
+        assertCurrent,
         requireCurrentWorkspaceSession,
         featureWorkspaceFolderId,
         isOpenWorkspaceFolderId: (id) =>
           currentWorkspaceFolders().some((folder) => workspaceFolderId(folder) === id),
         hasWorkspaceFolders: () => currentWorkspaceFolders().length > 0,
-        getTaskSessionId: () => taskFocus.getSessionId(),
-        setTaskSessionId: (id) => {
-          taskFocus.setSessionId(id)
-          taskRegistry.setCurrentSession(id)
-        },
-        setTaskListScope: (scope) => {
-          taskFocus.setScope(scope)
-        },
+        getTaskSessionId,
+        setTaskSessionId,
+        setTaskListScope,
       })
     }
     if (

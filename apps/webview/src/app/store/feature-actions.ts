@@ -1,6 +1,6 @@
-import type { EditorContextItem, PromptTemplateScope, TaskListScope } from '@dsh-vscode/domain'
+import type { EditorContextItem, PromptTemplateScope, TaskListScope, TaskSummary } from '@dsh-vscode/domain'
 import { AppError } from '@dsh-vscode/domain'
-import type { FeatureHostEvent } from '@dsh-vscode/webview-protocol'
+import type { FeatureHostEvent, FeatureRequest } from '@dsh-vscode/webview-protocol'
 import { translate } from '../../i18n.js'
 import type { ProtocolClient } from '../protocol-client.js'
 import {
@@ -76,8 +76,6 @@ export interface FeatureActions {
   readonly refreshEditorContextForOpen: (workspaceFolderId: string | undefined) => void
   /** Retire the in-flight reads of every surface that is about to be re-based on a new session. */
   readonly retireForSessionSwitch: () => void
-  /** Retire the prompt-template read a subagent open supersedes. */
-  readonly retirePromptTemplatesForSubagentSwitch: () => void
   readonly discardEditorContextForSessionSwitch: (nextSessionId: string) => Promise<void>
   readonly discardEditorContextForWorkspaceChange: () => Promise<void>
 }
@@ -94,8 +92,16 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
   const editorContextCaptures = new Set<Promise<void>>()
   let changesRefresh:
     { key: string; dirty: boolean; requestId: string | undefined; promise: Promise<void> } | undefined
-  let tasksRefreshGeneration = 0
-  let taskRefresh: { key: string; dirty: boolean; promise: Promise<void> } | undefined
+  let taskViewGeneration = 0
+  let taskRefresh:
+    | {
+        key: string
+        scope: TaskListScope
+        controller: AbortController
+        dirty: boolean
+        promise: Promise<void>
+      }
+    | undefined
   let checkpointsRefreshGeneration = 0
   let promptTemplatesRefreshGeneration = 0
 
@@ -215,55 +221,37 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
     setState((current) => ({ ...current, changesLoading: true }))
     return pending.promise
   }
-  const readTasksState = async (
-    sessionId: string | undefined = readState().activeSessionId,
-    includeCompleted = false,
-    scope: TaskListScope = 'current-session',
-  ): Promise<void> => {
-    const targetSessionId = scope === 'workspace' ? undefined : sessionId
-    const expectedActiveSessionId = readState().activeSessionId
-    const folderSessionId = sessionId ?? expectedActiveSessionId
-    const workspaceFolderId =
-      folderSessionId === undefined ? undefined : sessionWorkspaceFolderId(folderSessionId)
+  const controlTask = async (
+    request: Extract<FeatureRequest, { type: 'tasks.stop' | 'tasks.answer' }>,
+  ): Promise<TaskSummary | undefined> => {
+    if (typeof client.featureRequest !== 'function') return undefined
+    const { taskId } = request.payload
+    const { activeSessionId, connectionEpoch } = readState()
+    const generation = taskViewGeneration
+    const original = readState().tasks.find((row) => row.taskId === taskId)
+    const result = await client.featureRequest<unknown>(request)
+    const task = parseFeatureTasksResult(result)?.items[0]
+    // An acknowledgement is not a new listing. Never reinsert a removed
+    // row or complete a replacement run with the same session id.
+    const current = readState()
     if (
-      typeof client.featureRequest !== 'function' ||
-      (scope === 'current-session' && targetSessionId === undefined) ||
-      // Both task views are rooted in the folder the Host resolved; with no
-      // folder open there is no scope to read, so nothing is requested.
-      workspaceFolderId === undefined
+      task?.taskId !== taskId ||
+      generation !== taskViewGeneration ||
+      current.activeSessionId !== activeSessionId ||
+      current.connectionEpoch !== connectionEpoch ||
+      original === undefined ||
+      current.tasks.find((row) => row.taskId === taskId)?.taskRevision !== original.taskRevision ||
+      (request.type === 'tasks.stop' && request.payload.taskRevision !== original.taskRevision)
     )
-      return
-    const generation = ++tasksRefreshGeneration
-    setState((current) => ({ ...current, tasksLoading: true }))
-    try {
-      const result = await client.featureRequest({
-        type: 'tasks.list',
-        requestId: requestId(),
-        payload: {
-          ...(targetSessionId === undefined ? {} : { sessionId: targetSessionId }),
-          workspaceFolderId,
-          scope,
-          includeCompleted,
-          limit: 200,
-        },
-      })
-      const snapshot = parseFeatureTasksResult(result)
-      if (snapshot !== undefined)
-        setState((current) =>
-          generation === tasksRefreshGeneration && current.activeSessionId === expectedActiveSessionId
-            ? {
-                ...current,
-                tasks: snapshot.items,
-                taskScope: snapshot.scope,
-                taskIncludeCompleted: includeCompleted,
-                tasksComplete: snapshot.complete,
-                tasksOmittedSessions: snapshot.omittedSessions,
-              }
-            : current,
-        )
-    } finally {
-      if (generation === tasksRefreshGeneration) setState((current) => ({ ...current, tasksLoading: false }))
-    }
+      return undefined
+    setState({ ...current, tasks: mergeTask(current.tasks, task) })
+    return task
+  }
+  const retireTaskRefresh = (): void => {
+    const previous = taskRefresh
+    if (previous === undefined) return
+    taskRefresh = undefined
+    previous.controller.abort()
   }
   const refreshTasksState = (
     sessionId: string | undefined = readState().activeSessionId,
@@ -271,14 +259,27 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
     includeCompleted = readState().taskIncludeCompleted,
     scope: TaskListScope = 'current-session',
   ): Promise<void> => {
-    const activeSessionId = readState().activeSessionId
+    const { activeSessionId, connectionEpoch } = readState()
     const folderSessionId = sessionId ?? activeSessionId
+    const workspaceFolderId =
+      folderSessionId === undefined ? undefined : sessionWorkspaceFolderId(folderSessionId)
+    if (
+      typeof client.featureRequest !== 'function' ||
+      (scope === 'current-session' && sessionId === undefined) ||
+      // Both task views are rooted in the folder the Host resolved.
+      workspaceFolderId === undefined
+    ) {
+      retireTaskRefresh()
+      if (readState().tasksLoading) setState((current) => ({ ...current, tasksLoading: false }))
+      return Promise.resolve()
+    }
     const key = JSON.stringify([
       sessionId,
       includeCompleted,
       scope,
       activeSessionId,
-      folderSessionId === undefined ? undefined : sessionWorkspaceFolderId(folderSessionId),
+      workspaceFolderId,
+      connectionEpoch,
     ])
     if (taskRefresh?.key === key) {
       taskRefresh.dirty = true
@@ -290,29 +291,59 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
       resolve = fulfilled
       reject = failed
     })
-    const pending = { key, dirty: false, promise }
+    const controller = new AbortController()
+    const pending = { key, scope, controller, dirty: false, promise }
+    const previous = taskRefresh
     taskRefresh = pending
+    previous?.controller.abort()
     const run = async (): Promise<void> => {
-      do {
-        pending.dirty = false
-        await readTasksState(sessionId, includeCompleted, scope)
-      } while (taskRefresh === pending && pending.dirty && readState().activeSessionId === activeSessionId)
+      try {
+        if (!readState().tasksLoading) setState((current) => ({ ...current, tasksLoading: true }))
+        // Keep the same selection and loading state across coalesced reads.
+        do {
+          pending.dirty = false
+          const result = await client.featureRequest(
+            {
+              type: 'tasks.list',
+              requestId: requestId(),
+              payload: {
+                ...(scope === 'workspace' || sessionId === undefined ? {} : { sessionId }),
+                workspaceFolderId,
+                scope,
+                includeCompleted,
+                limit: 200,
+              },
+            },
+            controller.signal,
+          )
+          const current = readState()
+          if (
+            taskRefresh !== pending ||
+            current.activeSessionId !== activeSessionId ||
+            current.connectionEpoch !== connectionEpoch
+          )
+            return
+          const snapshot = parseFeatureTasksResult(result)
+          if (snapshot !== undefined)
+            setState({
+              ...current,
+              tasks: snapshot.items,
+              taskScope: snapshot.scope,
+              taskIncludeCompleted: includeCompleted,
+              tasksComplete: snapshot.complete,
+              tasksOmittedSessions: snapshot.omittedSessions,
+            })
+        } while (taskRefresh === pending && pending.dirty)
+      } catch (reason) {
+        if (!controller.signal.aborted) throw reason
+      } finally {
+        if (taskRefresh === pending) {
+          taskRefresh = undefined
+          setState((current) => ({ ...current, tasksLoading: false }))
+        }
+      }
     }
-    // Start immediately. Invalidations received during this read need only
-    // one fresh read after it, never a queue of duplicate repository pulls.
-    const finish = (): void => {
-      if (taskRefresh === pending) taskRefresh = undefined
-    }
-    void run().then(
-      () => {
-        finish()
-        resolve()
-      },
-      (reason: unknown) => {
-        finish()
-        reject(reason)
-      },
-    )
+    void run().then(resolve, reject)
     return promise
   }
   const refreshCheckpointsState = async (
@@ -665,36 +696,18 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
       })
       return parseFeatureTasksResult(result)?.items[0]
     },
-    stopTask: async (taskId, taskRevision) => {
-      if (typeof client.featureRequest !== 'function') return undefined
-      const result = await client.featureRequest<unknown>({
+    stopTask: (taskId, taskRevision) =>
+      controlTask({
         type: 'tasks.stop',
         requestId: requestId(),
         payload: { taskId, taskRevision },
-      })
-      const task = parseFeatureTasksResult(result)?.items[0]
-      if (task !== undefined)
-        setState((current) => ({
-          ...current,
-          tasks: mergeTask(current.tasks, task),
-        }))
-      return task
-    },
-    answerTask: async (taskId, interactionId, answer) => {
-      if (typeof client.featureRequest !== 'function') return undefined
-      const result = await client.featureRequest<unknown>({
+      }),
+    answerTask: (taskId, interactionId, answer) =>
+      controlTask({
         type: 'tasks.answer',
         requestId: requestId(),
         payload: { taskId, interactionId, answer },
-      })
-      const task = parseFeatureTasksResult(result)?.items[0]
-      if (task !== undefined)
-        setState((current) => ({
-          ...current,
-          tasks: mergeTask(current.tasks, task),
-        }))
-      return task
-    },
+      }),
     refreshCheckpoints: refreshCheckpointsState,
     createCheckpoint: async (label) => {
       if (typeof client.featureRequest !== 'function') return undefined
@@ -911,16 +924,14 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
       scheduleChanges(message.change.sessionId)
       return true
     }
-    if (
-      (message.name === 'tasks.updated' || message.name === 'tasks.invalidated') &&
-      (readState().taskScope === 'workspace' ||
-        (message.name === 'tasks.updated' ? message.task.sessionId : message.sessionId) ===
-          readState().activeSessionId)
-    ) {
-      const taskScope = readState().taskScope
-      void refreshTasksState(readState().activeSessionId, readState().taskIncludeCompleted, taskScope).catch(
-        () => undefined,
-      )
+    if (message.name === 'tasks.updated' || message.name === 'tasks.invalidated') {
+      const { activeSessionId, taskScope, taskIncludeCompleted } = readState()
+      const sessionId = message.name === 'tasks.updated' ? message.task.sessionId : message.sessionId
+      // Until a requested scope/filter is published, the visible snapshot
+      // still describes the previous choice. Reconcile the in-flight read.
+      if ((taskRefresh?.scope ?? taskScope) !== 'workspace' && sessionId !== activeSessionId) return false
+      if (taskRefresh !== undefined) taskRefresh.dirty = true
+      else void refreshTasksState(activeSessionId, taskIncludeCompleted, taskScope).catch(() => undefined)
       return true
     }
     if (
@@ -941,7 +952,7 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
   }
   const refreshSessionScopedStates = (sessionId: string): void => {
     scheduleChanges(sessionId)
-    void refreshTasksState(sessionId)
+    void refreshTasksState(sessionId).catch(() => undefined)
     void refreshCheckpointsState(sessionId)
     void refreshPromptTemplatesState(sessionId)
   }
@@ -964,13 +975,28 @@ export function createFeatureActions(host: FeatureActionHost): FeatureActions {
       deferredChanges = undefined
       editorContextRefreshGeneration += 1
       retireChangesRefresh()
-      tasksRefreshGeneration += 1
-      taskRefresh = undefined
+      taskViewGeneration += 1
+      retireTaskRefresh()
       checkpointsRefreshGeneration += 1
       promptTemplatesRefreshGeneration += 1
-    },
-    retirePromptTemplatesForSubagentSwitch: () => {
-      promptTemplatesRefreshGeneration += 1
+      // A failed open keeps the previous conversation on screen. Retired
+      // reads no longer own their finally blocks, so release their UI here.
+      setState((current) =>
+        current.editorContextLoading ||
+        current.changesLoading ||
+        current.tasksLoading ||
+        current.checkpointsLoading ||
+        current.promptTemplatesLoading
+          ? {
+              ...current,
+              editorContextLoading: false,
+              changesLoading: false,
+              tasksLoading: false,
+              checkpointsLoading: false,
+              promptTemplatesLoading: false,
+            }
+          : current,
+      )
     },
     discardEditorContextForSessionSwitch,
     discardEditorContextForWorkspaceChange,

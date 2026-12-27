@@ -44,7 +44,12 @@ function buildGateway(isTrusted: boolean): {
   controls: string[]
   permissionOwnership: ReturnType<typeof vi.fn<() => Promise<void>>>
   questionOwnership: ReturnType<typeof vi.fn<() => Promise<void>>>
-  replaceQuestionRepository: () => void
+  goalOwnership: ReturnType<typeof vi.fn<() => Promise<string>>>
+  replaceGoals: () => void
+  replaceInteractionRepository: () => void
+  reassignPermission: () => void
+  reissuePermission: () => void
+  replaceQuestion: () => void
 } {
   host.isTrusted = isTrusted
   host.commands = []
@@ -54,14 +59,22 @@ function buildGateway(isTrusted: boolean): {
   const controls: string[] = []
   const permissionOwnership = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
   const questionOwnership = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+  const goalOwnership = vi.fn<() => Promise<string>>().mockResolvedValue('s1')
+  let goals = {
+    sessionForGoal: () => 's1',
+    update: (_id: string, _update: unknown, _signal: AbortSignal, owner: string) => {
+      controls.push('edit:' + owner)
+      return Promise.resolve()
+    },
+  }
   const interactions = new Rc6InteractionRepository({})
   let currentInteractions = interactions
-  interactions.remember({
+  const permission = (sessionId: string, rpcId: string): BackendEvent => ({
     type: 'permission.requested',
     request: {
       id: 'permission-owned',
-      rpcId: 'permission-wire',
-      sessionId: 's1',
+      rpcId,
+      sessionId,
       title: 'Run fixture tool',
       description: 'Pending fixture operation',
       risk: 'unknown',
@@ -71,8 +84,17 @@ function buildGateway(isTrusted: boolean): {
       ],
     },
   })
+  interactions.remember(permission('s1', 'permission-wire'))
+  const question = (rpcId: string): BackendEvent => ({
+    type: 'question.requested',
+    question: { id: 'q1', sessionId: 's1', rpcId, prompt: 'Fixture question', allowFreeText: true },
+  })
+  interactions.remember(question('first'))
   const gateway = createRequestGateway({
-    postTo: () => Promise.resolve(true),
+    postTo: (_surfaceId: string, message: unknown) => {
+      sent.push(message as Sent)
+      return Promise.resolve(true)
+    },
     postEvent: () => Promise.resolve(true),
     postEventTo: () => Promise.resolve(true),
     surfaces: new WebviewSurfaceRegistry(),
@@ -96,7 +118,14 @@ function buildGateway(isTrusted: boolean): {
     requireCurrentWorkspaceSession: () => Promise.resolve({ id: 's1' }),
     requireOwnedQuestion: questionOwnership,
     requireOwnedPermission: permissionOwnership,
-    backendService: { requireBackend: () => ({ interactions: currentInteractions }) },
+    requireOwnedGoal: goalOwnership,
+    backendService: { requireBackend: () => ({ interactions: currentInteractions, goals }) },
+    advancedUseCases: {
+      clearGoal: (_id: string, _signal: AbortSignal, owner: string) => {
+        controls.push('clear:' + owner)
+        return Promise.resolve()
+      },
+    },
     sessionUseCases: {
       cancel: (id: string) => {
         controls.push(`cancel:${id}`)
@@ -106,6 +135,10 @@ function buildGateway(isTrusted: boolean): {
     interactionUseCases: {
       respondToPermission: (id: string, optionId: string) => {
         controls.push(`permission:${id}:${optionId}`)
+        return Promise.resolve()
+      },
+      respondToQuestion: (id: string) => {
+        controls.push(`answer:${id}`)
         return Promise.resolve()
       },
       cancelQuestion: (id: string) => {
@@ -121,8 +154,22 @@ function buildGateway(isTrusted: boolean): {
     controls,
     permissionOwnership,
     questionOwnership,
-    replaceQuestionRepository: () => {
+    goalOwnership,
+    replaceGoals: () => {
+      goals = { ...goals }
+    },
+    replaceInteractionRepository: () => {
       currentInteractions = new Rc6InteractionRepository({})
+      currentInteractions.remember(permission('s1', 'new-connection'))
+    },
+    reassignPermission: () => currentInteractions.remember(permission('s2', 'new-session')),
+    reissuePermission: () => {
+      currentInteractions.remember({ type: 'connection.lost', reason: 'Fixture reconnect' })
+      currentInteractions.remember(permission('s1', 'permission-wire'))
+    },
+    replaceQuestion: () => {
+      currentInteractions.remember({ type: 'question.resolved', sessionId: 's1', questionRpcId: 'first' })
+      currentInteractions.remember(question('replacement'))
     },
   }
 }
@@ -181,9 +228,66 @@ describe('request gateway workspace trust refusal', () => {
     expect(trusted.sent.every((message) => message.ok === true)).toBe(true)
   })
 
+  it.each(['goal.update', 'goal.clear'] as const)(
+    'keeps %s bound to the initiating view after asynchronous checks',
+    async (type) => {
+      const trusted = buildGateway(true)
+      const { sessionNavigation } = trusted.gateway
+      sessionNavigation.select('s1', 'editor')
+      const submit = (requestId: string): Promise<void> =>
+        trusted.gateway.router.handle(
+          {
+            protocolVersion: 1,
+            message: {
+              type,
+              requestId,
+              payload: {
+                goalId: 'shared',
+                sessionId: 's1',
+                ...(type === 'goal.update' ? { title: 'Only original' } : {}),
+              },
+            },
+          },
+          'editor',
+        )
+      trusted.goalOwnership.mockImplementationOnce(() => {
+        sessionNavigation.select('fork', 'editor')
+        return Promise.resolve('s1')
+      })
+      await submit('moved')
+      trusted.goalOwnership.mockImplementationOnce(() => {
+        sessionNavigation.select('s1', 'editor')
+        return Promise.resolve('s1')
+      })
+      await submit('not-selected-at-start')
+      trusted.goalOwnership.mockImplementationOnce(() => {
+        trusted.replaceGoals()
+        return Promise.resolve('s1')
+      })
+      await submit('reconnected')
+      trusted.goalOwnership.mockImplementationOnce(() => {
+        host.isTrusted = false
+        return Promise.resolve('s1')
+      })
+      await submit('revoked')
+      expect(trusted.controls).toEqual([])
+      expect(trusted.sent.map((reply) => reply.error?.code)).toEqual([
+        'RESOURCE_NOT_OWNED',
+        'RESOURCE_NOT_OWNED',
+        'RESOURCE_NOT_OWNED',
+        'PERMISSION_DENIED',
+      ])
+      host.isTrusted = true
+      await submit('current')
+      expect(trusted.goalOwnership).toHaveBeenLastCalledWith('shared', expect.any(AbortSignal), 's1')
+      expect(trusted.controls).toEqual([type === 'goal.update' ? 'edit:s1' : 'clear:s1'])
+      expect(trusted.sent.at(-1)?.ok).toBe(true)
+    },
+  )
+
   it('rejects a question mutation if its repository is replaced during ownership validation', async () => {
     context.questionOwnership.mockImplementationOnce(() => {
-      context.replaceQuestionRepository()
+      context.replaceInteractionRepository()
       return Promise.resolve()
     })
     const identity = { sessionId: 's1', rpcId: 'rpc-old' }
@@ -198,6 +302,30 @@ describe('request gateway workspace trust refusal', () => {
     expect(context.questionOwnership).toHaveBeenCalledWith('same', expect.any(AbortSignal), identity)
     expect(context.sent[0]?.error?.code).toBe('STALE_INTERACTION')
     expect(context.controls).toEqual([])
+  })
+
+  it('rechecks trust for an answer after ownership validation and leaves cancellation available', async () => {
+    const trusted = buildGateway(true)
+    trusted.questionOwnership.mockImplementationOnce(() => {
+      host.isTrusted = false
+      return Promise.resolve()
+    })
+    const payload = { questionId: 'q1', identity: { sessionId: 's1', rpcId: 'first' } }
+    await trusted.gateway.router.handle({
+      protocolVersion: 1,
+      message: {
+        type: 'interaction.question.respond',
+        requestId: 'answer',
+        payload: { ...payload, response: 'proceed' },
+      },
+    })
+    await trusted.gateway.router.handle({
+      protocolVersion: 1,
+      message: { type: 'interaction.question.cancel', requestId: 'cancel', payload },
+    })
+    expect(trusted.sent[0]?.error?.code).toBe('PERMISSION_DENIED')
+    expect(trusted.sent[1]?.ok).toBe(true)
+    expect(trusted.controls).toEqual(['question:q1'])
   })
 
   it('forwards explicit stop and question cancellation after workspace trust is revoked', async () => {
@@ -221,6 +349,44 @@ describe('request gateway workspace trust refusal', () => {
       payload: { interactionId: 'permission-owned', optionId },
     },
   })
+
+  it.each(['replaceInteractionRepository', 'reassignPermission', 'reissuePermission'] as const)(
+    'does not pass a previous permission choice across %s during ownership validation',
+    async (change) => {
+      const trusted = buildGateway(true)
+      trusted.permissionOwnership.mockImplementationOnce(() => {
+        trusted[change]()
+        return Promise.resolve()
+      })
+      await trusted.gateway.router.handle(permissionResponse('deny'))
+      expect(trusted.sent[0]?.error?.code).toBe('STALE_INTERACTION')
+      expect(trusted.controls).toEqual([])
+    },
+  )
+
+  it.each(['interaction.question.respond', 'interaction.question.cancel'] as const)(
+    'does not apply an item-only %s to a different live batch',
+    async (type) => {
+      const trusted = buildGateway(true)
+      trusted.questionOwnership.mockImplementationOnce(() => {
+        trusted.replaceQuestion()
+        return Promise.resolve()
+      })
+      await trusted.gateway.router.handle({
+        protocolVersion: 1,
+        message: {
+          type,
+          requestId: 'old-card',
+          payload: {
+            questionId: 'q1',
+            ...(type === 'interaction.question.respond' ? { response: 'answer' } : {}),
+          },
+        },
+      })
+      expect(trusted.sent[0]?.error?.code).toBe('STALE_INTERACTION')
+      expect(trusted.controls).toEqual([])
+    },
+  )
 
   it('admits an explicit denial after trust revocation using the actual Adapter option kind', async () => {
     await context.gateway.router.handle(permissionResponse('opaque-stop'))

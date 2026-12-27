@@ -7,11 +7,17 @@ import { walkHistoryPages } from './shared/guards.js'
 
 /** Match the official web client's 50-message history pages. */
 const HISTORY_PAGE_MESSAGES = 50
+
+interface SessionGoalRef {
+  readonly sessionId: string
+  readonly id: string
+  readonly revision: number
+}
+
 export class Rc6GoalRepository implements GoalRepository {
-  private readonly refs = new Map<
-    string,
-    { readonly sessionId: string; readonly id: string; revision: number }
-  >()
+  // The single current Goal projection belongs to a session. A fork inherits
+  // the source's Goal ID but advances its own revision independently.
+  private readonly refs = new Map<string, SessionGoalRef>()
   private readonly goalCache = new Map<string, readonly GoalView[]>()
   private readonly liveEpochs = new Map<string, number>()
   public constructor(
@@ -26,9 +32,10 @@ export class Rc6GoalRepository implements GoalRepository {
         const sessionId = payload.sessionId
         this.liveEpochs.set(sessionId, (this.liveEpochs.get(sessionId) ?? 0) + 1)
         const goal = asRecord(payload.goal)
-        const ref = typeof goal?.id === 'string' ? this.refs.get(goal.id) : undefined
+        const ref = this.refs.get(sessionId)
         if (
-          ref?.sessionId === sessionId &&
+          ref !== undefined &&
+          ref.id === goal?.id &&
           ref.revision === goal?.revision &&
           (goal?.activation === 'armed' || goal?.activation === 'disarmed')
         )
@@ -45,8 +52,12 @@ export class Rc6GoalRepository implements GoalRepository {
     )
       this.liveEpochs.set(event.sessionId, (this.liveEpochs.get(event.sessionId) ?? 0) + 1)
 
-    if (event.type === 'goal.updated') this.goalCache.set(event.sessionId, event.goals)
-    else if (event.type === 'session.projection' && event.key === 'goal') {
+    if (event.type === 'goal.updated') {
+      const ref = this.refs.get(event.sessionId)
+      if (ref !== undefined && !event.goals.some((goal) => goal.id === ref.id))
+        this.refs.delete(event.sessionId)
+      this.goalCache.set(event.sessionId, event.goals)
+    } else if (event.type === 'session.projection' && event.key === 'goal') {
       const goals = goalViewsFromProjection(event.value)
       if (goals === undefined) return
       this.goalCache.set(event.sessionId, goals)
@@ -57,7 +68,7 @@ export class Rc6GoalRepository implements GoalRepository {
     } else if (event.type === 'session.subscribed') {
       if (event.projection === undefined) {
         this.goalCache.delete(event.sessionId)
-        clearProjectionRefs(this.refs, event.sessionId)
+        this.refs.delete(event.sessionId)
         return
       }
       const goals = goalViewsFromProjection(event.projection.values)
@@ -68,12 +79,26 @@ export class Rc6GoalRepository implements GoalRepository {
       replaceProjectionRefs(this.refs, event.sessionId, event.projection.values)
     } else if (event.type === 'session.removed') {
       this.goalCache.delete(event.sessionId)
-      clearProjectionRefs(this.refs, event.sessionId)
+      this.refs.delete(event.sessionId)
     }
   }
 
-  public sessionForGoal(goalId: string): string | undefined {
-    return this.refs.get(goalId)?.sessionId
+  public sessionForGoal(goalId: string, sessionId?: string): string | undefined {
+    return this.goalRef(goalId, sessionId)?.sessionId
+  }
+
+  private goalRef(goalId: string, sessionId?: string): SessionGoalRef | undefined {
+    if (sessionId !== undefined) {
+      const ref = this.refs.get(sessionId)
+      return ref?.id === goalId ? ref : undefined
+    }
+    let unique: SessionGoalRef | undefined
+    for (const ref of this.refs.values()) {
+      if (ref.id !== goalId) continue
+      if (unique !== undefined) return undefined
+      unique = ref
+    }
+    return unique
   }
 
   public async list(sessionId: string, signal?: AbortSignal): Promise<readonly GoalView[]> {
@@ -192,16 +217,16 @@ export class Rc6GoalRepository implements GoalRepository {
       ...(maxGoalRounds === undefined ? {} : { maxGoalRounds }),
     }
     const cached = this.goalCache.get(sessionId)
-    const currentRef = this.refs.get(value.id)
+    const currentRef = this.refs.get(sessionId)
     // A successful HTTP acknowledgement may arrive after the stream has
     // updated or retired this goal. It cannot roll that authority backwards.
     if (
       epoch !== (this.liveEpochs.get(sessionId) ?? 0) &&
       ((currentRef === undefined && !cached?.some((existing) => existing.id === value.id)) ||
-        (currentRef !== undefined && currentRef.revision >= value.revision))
+        (currentRef !== undefined && (currentRef.id !== value.id || currentRef.revision >= value.revision)))
     )
       return cached?.find((existing) => existing.id === value.id) ?? goal
-    this.refs.set(value.id, { sessionId, id: value.id, revision: value.revision })
+    this.refs.set(sessionId, { sessionId, id: value.id, revision: value.revision })
     this.liveEpochs.set(sessionId, (this.liveEpochs.get(sessionId) ?? 0) + 1)
     // The host's goal.updated event can land before the HTTP receipt resolves
     // (mux vs HTTP ordering is not guaranteed); never append a second copy.
@@ -214,8 +239,9 @@ export class Rc6GoalRepository implements GoalRepository {
     goalId: string,
     update: Partial<Pick<GoalView, 'title' | 'status' | 'maxGoalRounds'>>,
     signal?: AbortSignal,
+    sessionId?: string,
   ): Promise<void> {
-    const currentRef = this.refs.get(goalId)
+    const currentRef = this.goalRef(goalId, sessionId)
     if (currentRef === undefined) throw unavailable('goal update without a current session revision')
     const ref = { ...currentRef }
     const epoch = this.liveEpochs.get(ref.sessionId) ?? 0
@@ -282,8 +308,8 @@ export class Rc6GoalRepository implements GoalRepository {
     }
   }
 
-  public async clear(goalId: string, signal?: AbortSignal): Promise<void> {
-    const ref = this.refs.get(goalId)
+  public async clear(goalId: string, signal?: AbortSignal, sessionId?: string): Promise<void> {
+    const ref = this.goalRef(goalId, sessionId)
     if (ref === undefined) throw unavailable('goal clear without a current session revision')
     const value = asRecord(
       await callRpc<unknown>(
@@ -294,8 +320,10 @@ export class Rc6GoalRepository implements GoalRepository {
       ),
     )
     if (value?.cleared !== true) throw malformedGoalResponse('clear receipt')
+    const current = this.refs.get(ref.sessionId)
+    if (current !== undefined && (current.id !== ref.id || current.revision > ref.revision)) return
     this.liveEpochs.set(ref.sessionId, (this.liveEpochs.get(ref.sessionId) ?? 0) + 1)
-    this.refs.delete(goalId)
+    this.refs.delete(ref.sessionId)
     const sessionGoals = this.goalCache.get(ref.sessionId)
     if (sessionGoals !== undefined)
       this.goalCache.set(
@@ -310,15 +338,15 @@ export class Rc6GoalRepository implements GoalRepository {
     epoch: number,
     patch: Partial<GoalView>,
   ): void {
-    const current = this.refs.get(ref.id)
-    if (current !== undefined && current.revision >= receipt.revision) return
+    const current = this.refs.get(ref.sessionId)
+    if (current !== undefined && (current.id !== ref.id || current.revision >= receipt.revision)) return
     if (
       current === undefined &&
       epoch !== (this.liveEpochs.get(ref.sessionId) ?? 0) &&
       !this.goalCache.get(ref.sessionId)?.some((goal) => goal.id === ref.id)
     )
       return
-    this.refs.set(ref.id, { ...ref, revision: receipt.revision })
+    this.refs.set(ref.sessionId, { ...ref, revision: receipt.revision })
     this.liveEpochs.set(ref.sessionId, (this.liveEpochs.get(ref.sessionId) ?? 0) + 1)
     this.patchCachedGoal(ref.sessionId, ref.id, patch)
   }
@@ -439,12 +467,8 @@ function malformedGoalResponse(part: string): AppError {
   })
 }
 
-function replaceProjectionRefs(
-  refs: Map<string, { readonly sessionId: string; readonly id: string; revision: number }>,
-  sessionId: string,
-  value: unknown,
-): void {
-  clearProjectionRefs(refs, sessionId)
+function replaceProjectionRefs(refs: Map<string, SessionGoalRef>, sessionId: string, value: unknown): void {
+  refs.delete(sessionId)
   const goal = goalSnapshotFromProjection(value)
   if (goal === undefined || goal === null) return
   const revision = goal.revision
@@ -454,14 +478,7 @@ function replaceProjectionRefs(
     Number.isInteger(revision) &&
     revision >= 1
   )
-    refs.set(goal.id, { sessionId, id: goal.id, revision })
-}
-
-function clearProjectionRefs(
-  refs: Map<string, { readonly sessionId: string; readonly id: string; revision: number }>,
-  sessionId: string,
-): void {
-  for (const [goalId, ref] of refs) if (ref.sessionId === sessionId) refs.delete(goalId)
+    refs.set(sessionId, { sessionId, id: goal.id, revision })
 }
 
 function goalSnapshotFromProjection(value: unknown): Record<string, unknown> | null | undefined {

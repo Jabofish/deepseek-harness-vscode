@@ -1747,18 +1747,20 @@ function textUpdate(
   previous: TimelineNode | undefined,
   next: TimelineNode,
 ): TranscriptTextUpdate | undefined {
+  // Compare the entire published prefix, including any sanitization. On long
+  // streams V8 compares equal slices faster than startsWith on each append.
   if (
     (next.kind !== 'assistant-message' && next.kind !== 'reasoning') ||
     previous?.kind !== next.kind ||
     !('markdown' in previous) ||
-    !next.markdown.startsWith(previous.markdown)
+    next.markdown.slice(0, previous.markdown.length) !== previous.markdown
   )
     return undefined
   const oldReasoning = previous.kind === 'assistant-message' ? (previous.reasoning?.markdown ?? '') : ''
   if (
     next.kind === 'assistant-message' &&
     next.reasoning !== undefined &&
-    !next.reasoning.markdown.startsWith(oldReasoning)
+    next.reasoning.markdown.slice(0, oldReasoning.length) !== oldReasoning
   )
     return undefined
   // Small new nodes cost less as replacements than as append envelopes.

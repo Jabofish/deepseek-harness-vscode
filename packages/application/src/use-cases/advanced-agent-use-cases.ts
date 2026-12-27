@@ -94,10 +94,10 @@ export class AdvancedAgentUseCases {
     return this.backendService.requireBackend().presets.select(sessionId, presetId, signal)
   }
 
-  public clearGoal(goalId: string, signal?: AbortSignal): Promise<void> {
+  public clearGoal(goalId: string, signal?: AbortSignal, sessionId?: string): Promise<void> {
     const repository = this.backendService.requireBackend().goals
     if (repository.clear === undefined) return Promise.reject(unavailable('goal clear'))
-    return repository.clear(goalId, signal)
+    return repository.clear(goalId, signal, sessionId)
   }
 
   public readPreset(presetId: string, signal?: AbortSignal): Promise<AgentPresetDocument> {

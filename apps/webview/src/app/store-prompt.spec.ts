@@ -140,6 +140,26 @@ describe('AppStore prompt admission', () => {
     store.dispose()
   })
 
+  it('addresses goal changes with the active session as well as the inherited goal id', async () => {
+    const client = new FakeClient(response)
+    const store = createAppStore(client as unknown as ProtocolClient)
+    try {
+      await store.openSession(session.id)
+      await store.updateGoal('shared', { title: 'Source only' })
+      await store.clearGoal('shared')
+      expect(
+        client.requests
+          .filter((request) => request.type === 'goal.update' || request.type === 'goal.clear')
+          .map((request) => request.payload),
+      ).toEqual([
+        { goalId: 'shared', sessionId: session.id, title: 'Source only' },
+        { goalId: 'shared', sessionId: session.id },
+      ])
+    } finally {
+      store.dispose()
+    }
+  })
+
   it('does not apply partial goal, todo, or queue snapshots when a row is malformed', async () => {
     const client = new FakeClient(response)
     const store = createAppStore(client as unknown as ProtocolClient)

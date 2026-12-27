@@ -7,7 +7,11 @@ import { AppError, type BackendEndpoint } from '@dsh-vscode/domain'
 
 import type { RetryPolicy } from '../../contracts.js'
 import { cancelled, normalizeTransportError } from '../../transport-errors.js'
-import { closedConnectionError as closedError, signalIsAborted } from '../../transport-internal.js'
+import {
+  closedConnectionError as closedError,
+  disposeWebSocket,
+  signalIsAborted,
+} from '../../transport-internal.js'
 import { unwrapRpcResultValue } from '../rc6/rpc.js'
 import type { SubagentAddressRegistry } from '../../repositories/shared/subagent-addresses.js'
 
@@ -116,8 +120,9 @@ export interface AssistantPreviewState {
 interface AlphaMuxStream {
   readonly endpoint: string
   readonly queue: AsyncQueue<unknown>
+  readonly release: () => boolean
   socket?: AlphaWebSocket
-  terminal: boolean
+  openSent: boolean
 }
 
 /**
@@ -127,7 +132,7 @@ interface AlphaMuxStream {
 export class AlphaRemoteMux {
   private socket: AlphaWebSocket | undefined
   private connectingSocket: AlphaWebSocket | undefined
-  private socketCleanup: (() => void) | undefined
+  private readonly socketCleanups = new Map<AlphaWebSocket, () => void>()
   private connecting: Promise<AlphaWebSocket> | undefined
   private cancelConnecting: (() => void) | undefined
   private readonly streams = new Map<string, AlphaMuxStream>()
@@ -143,56 +148,69 @@ export class AlphaRemoteMux {
     if (this.closed) throw closedError()
     if (signal?.aborted === true) return
 
+    const streamId = randomUUID()
+    let firstFrameTimer: ReturnType<typeof setTimeout> | undefined
     const state: AlphaMuxStream = {
       endpoint,
+      openSent: false,
       queue: new AsyncQueue<unknown>(
         endpoint === 'session/follow' ? SESSION_RECEIVE_QUEUE_LIMIT : RECEIVE_QUEUE_LIMIT,
       ),
-      terminal: false,
+      // A consumer paused at yield may never re-enter the generator. Retire
+      // routing and listeners at the terminal event, not on its next read.
+      release: () => {
+        if (!this.streams.delete(streamId)) return false
+        clearTimeout(firstFrameTimer)
+        signal?.removeEventListener('abort', handleAbort)
+        return true
+      },
     }
-    const streamId = randomUUID()
     this.streams.set(streamId, state)
     const handleAbort = (): void => {
-      if (state.terminal) return
-      state.terminal = true
+      if (!state.release()) return
       this.sendCancel(streamId, state)
-      state.queue.end()
+      state.queue.cancel()
     }
     signal?.addEventListener('abort', handleAbort, { once: true })
 
-    let firstFrameTimer: ReturnType<typeof setTimeout> | undefined
     try {
       let socket: AlphaWebSocket
       try {
-        socket = await this.ensureSocket(signal)
+        socket = await this.ensureSocket(state, signal)
       } catch (error) {
         if (error instanceof AppError && error.code === 'REQUEST_CANCELLED') return
         throw error
       }
-      if (state.terminal || this.closed) return
-      state.socket = socket
-      this.send(socket, {
-        type: 'open',
-        streamId,
-        endpoint,
-        payload: { args },
-      })
-      if (
-        ['job/list', 'job/follow', 'session/follow', 'session/control', 'workspace/follow'].includes(endpoint)
-      ) {
-        firstFrameTimer = setTimeout(() => {
-          if (state.terminal) return
-          state.terminal = true
-          this.sendCancel(streamId, state)
-          state.queue.fail(
-            new AppError({
-              code: 'BACKEND_UNREACHABLE',
-              message: 'DSH did not send the stream baseline before the deadline.',
-              retryable: true,
-              context: { method: endpoint, timedOut: true },
-            }),
+      if (this.closed || signalIsAborted(signal)) return
+      // The socket can fail after 'open' but before this await resumes. Read the
+      // queued failure without sending a logical open or arming its deadline.
+      if (this.streams.has(streamId)) {
+        // An immediate terminal response must be able to clear this deadline.
+        if (
+          ['job/list', 'job/follow', 'session/follow', 'session/control', 'workspace/follow'].includes(
+            endpoint,
           )
-        }, this.options.requestTimeoutMs)
+        ) {
+          firstFrameTimer = setTimeout(() => {
+            if (!state.release()) return
+            this.sendCancel(streamId, state)
+            state.queue.fail(
+              new AppError({
+                code: 'BACKEND_UNREACHABLE',
+                message: 'DSH did not send the stream baseline before the deadline.',
+                retryable: true,
+                context: { method: endpoint, timedOut: true },
+              }),
+            )
+          }, this.options.requestTimeoutMs)
+        }
+        state.openSent = true
+        this.send(socket, {
+          type: 'open',
+          streamId,
+          endpoint,
+          payload: { args },
+        })
       }
       for await (const item of state.queue) {
         if (this.closed || signalIsAborted(signal)) return
@@ -201,14 +219,7 @@ export class AlphaRemoteMux {
         yield item
       }
     } finally {
-      clearTimeout(firstFrameTimer)
-      signal?.removeEventListener('abort', handleAbort)
-      if (!state.terminal) {
-        state.terminal = true
-        this.sendCancel(streamId, state)
-        state.queue.end()
-      }
-      this.streams.delete(streamId)
+      handleAbort()
     }
   }
 
@@ -216,29 +227,26 @@ export class AlphaRemoteMux {
     this.closed = true
     this.cancelConnecting?.()
     for (const state of this.streams.values()) {
-      state.terminal = true
-      state.queue.end()
+      state.release()
+      state.queue.cancel()
     }
-    this.streams.clear()
 
-    const socket = this.socket ?? this.connectingSocket
     this.socket = undefined
     this.connectingSocket = undefined
-    this.socketCleanup?.()
-    this.socketCleanup = undefined
-    if (socket !== undefined && (socket.readyState === 0 || socket.readyState === 1)) {
-      try {
-        socket.close()
-      } catch {
-        /* disposal is best effort */
-      }
+    // A previous carrier may still be closing after its replacement opened.
+    for (const [socket, cleanup] of this.socketCleanups) {
+      cleanup()
+      disposeWebSocket(socket)
     }
     return Promise.resolve()
   }
 
-  private async ensureSocket(signal?: AbortSignal): Promise<AlphaWebSocket> {
+  private async ensureSocket(state: AlphaMuxStream, signal?: AbortSignal): Promise<AlphaWebSocket> {
     if (this.closed) throw closedError()
-    if (this.socket?.readyState === 1) return this.socket
+    if (this.socket?.readyState === 1) {
+      state.socket = this.socket
+      return this.socket
+    }
     const pending =
       this.connecting ??
       (() => {
@@ -254,6 +262,9 @@ export class AlphaRemoteMux {
         )
         return connection
       })()
+    // Bind before awaiting: failure can follow the physical open in the same
+    // tick, before any logical open has been sent.
+    if (this.connectingSocket !== undefined) state.socket = this.connectingSocket
     return this.waitFor(pending, signal)
   }
 
@@ -291,7 +302,7 @@ export class AlphaRemoteMux {
         socket.removeEventListener('message', handleMessage)
         socket.removeEventListener('error', handleError)
         socket.removeEventListener('close', handleClose)
-        if (this.socketCleanup === removeListeners) this.socketCleanup = undefined
+        this.socketCleanups.delete(socket)
         if (this.cancelConnecting === cancelConnecting) this.cancelConnecting = undefined
       }
       const failBeforeOpen = (error: unknown): void => {
@@ -299,11 +310,7 @@ export class AlphaRemoteMux {
         settled = true
         if (this.connectingSocket === socket) this.connectingSocket = undefined
         removeListeners()
-        try {
-          if (socket.readyState === 0 || socket.readyState === 1) socket.close()
-        } catch {
-          /* close is best effort after a failed handshake */
-        }
+        disposeWebSocket(socket)
         reject(
           error instanceof Error ? error : new Error('The alpha DSH handshake failed.', { cause: error }),
         )
@@ -322,7 +329,7 @@ export class AlphaRemoteMux {
         if (timerState.timer !== undefined) clearTimeout(timerState.timer)
         this.socket = socket
         if (this.cancelConnecting === cancelConnecting) this.cancelConnecting = undefined
-        this.socketCleanup = removeListeners
+        this.socketCleanups.set(socket, removeListeners)
         resolve(socket)
       }
       const handleMessage = (event: unknown): void => {
@@ -394,16 +401,16 @@ export class AlphaRemoteMux {
     }
     const state = this.streams.get(streamId)
     // A late frame for a cancelled logical stream cannot break its siblings.
-    if (state === undefined || state.terminal) return
+    if (state?.socket !== socket || !state.openSent) return
     switch (frame.type) {
       case 'item':
         if (!state.queue.push(frame.value, chars)) {
-          state.terminal = true
+          state.release()
           this.sendCancel(streamId, state)
         }
         return
       case 'end':
-        state.terminal = true
+        state.release()
         state.queue.end()
         return
       case 'error':
@@ -411,7 +418,7 @@ export class AlphaRemoteMux {
           this.failStream(streamId, state, malformedResponse('remote.mux stream error'))
           return
         }
-        state.terminal = true
+        state.release()
         state.queue.fail(alphaStreamError(frame.error, this.options.normalizeErrorCode))
         return
       default:
@@ -420,27 +427,20 @@ export class AlphaRemoteMux {
   }
 
   private failStream(streamId: string, state: AlphaMuxStream, error: unknown): void {
-    state.terminal = true
+    state.release()
     this.sendCancel(streamId, state)
     state.queue.fail(error)
-  }
-
-  private failAll(error: unknown): void {
-    for (const state of this.streams.values()) {
-      state.terminal = true
-      state.queue.fail(error)
-    }
   }
 
   private failSocket(socket: AlphaWebSocket, error: unknown, cleanup: () => void): void {
     cleanup()
     if (this.socket === socket) this.socket = undefined
-    if (!this.closed) this.failAll(error)
-    try {
-      if (socket.readyState === 0 || socket.readyState === 1) socket.close()
-    } catch {
-      /* close is best effort after a transport failure */
+    for (const state of this.streams.values()) {
+      if (state.socket !== socket) continue
+      state.release()
+      state.queue.fail(error)
     }
+    disposeWebSocket(socket)
   }
 
   private send(socket: AlphaWebSocket, message: Record<string, unknown>): void {
@@ -455,7 +455,7 @@ export class AlphaRemoteMux {
 
   private sendCancel(streamId: string, state: AlphaMuxStream): void {
     const socket = state.socket
-    if (socket === undefined || socket.readyState !== 1) return
+    if (!state.openSent || socket === undefined || socket.readyState !== 1) return
     try {
       socket.send(JSON.stringify({ type: 'cancel', streamId }))
     } catch {
@@ -538,6 +538,12 @@ class AsyncQueue<T> implements AsyncIterable<T> {
     }
     waiter.resolve({ value, done: false })
     return true
+  }
+
+  public cancel(): void {
+    this.values.length = 0
+    this.chars = 0
+    this.end()
   }
 
   public end(): void {

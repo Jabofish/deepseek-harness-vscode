@@ -11,9 +11,12 @@ describe.skipIf(process.env.DSH_LIVE_SMOKE !== '1')('live archive restoration', 
     async () => {
       const home = await mkdtemp(path.join(os.tmpdir(), 'dsh-archive-home-'))
       let runtime: ManagedLiveRuntime | undefined
+      let unsubscribe: (() => void) | undefined
       try {
         runtime = await startManagedRuntime({ dshHome: home, removeDshHomeOnStop: true })
         const { backend } = runtime
+        // The Host opens the event stream before session creation reads the permission catalog.
+        unsubscribe = backend.events.subscribe(() => undefined)
         const workspace = await backend.workspaces.create({
           name: 'Archive test',
           path: runtime.snapshot.workspace,
@@ -46,6 +49,7 @@ describe.skipIf(process.env.DSH_LIVE_SMOKE !== '1')('live archive restoration', 
           })
         }
       } finally {
+        unsubscribe?.()
         await runtime?.stop()
       }
     },

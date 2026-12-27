@@ -135,16 +135,19 @@ export class DshWebviewViewProvider implements vscode.WebviewViewProvider, Webvi
   }
 
   /** Focusing can finish before VS Code resolves the view or loads its script. */
-  public waitUntilReady(timeoutMs = 10_000): Promise<boolean> {
-    if (this.disposed) return Promise.resolve(false)
+  public waitUntilReady(timeoutMs = 10_000, signal?: AbortSignal): Promise<boolean> {
+    if (this.disposed || signal?.aborted) return Promise.resolve(false)
     if (this.isReady) return Promise.resolve(true)
     return new Promise((resolve) => {
       const finish = (ready: boolean): void => {
         clearTimeout(timer)
+        signal?.removeEventListener('abort', cancel)
         this.readyWaiters.delete(finish)
         resolve(ready)
       }
-      const timer = setTimeout(() => finish(false), timeoutMs)
+      const cancel = (): void => finish(false)
+      const timer = setTimeout(cancel, timeoutMs)
+      signal?.addEventListener('abort', cancel, { once: true })
       this.readyWaiters.add(finish)
     })
   }

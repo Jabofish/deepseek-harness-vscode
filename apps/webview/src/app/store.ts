@@ -1286,6 +1286,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
       accountActions.invalidate()
       invalidateFeedback()
       unsubscribeHostEvents()
+      featureActions.retireForSessionSwitch()
       client.dispose()
       subscriptions.clear()
     },

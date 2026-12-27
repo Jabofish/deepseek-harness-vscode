@@ -60,6 +60,10 @@ describe.skipIf(process.env.DSH_LIVE_SMOKE !== '1')('live DSH session follow pol
         policy.surfaceDisplaysSession('editor', session.id)
         await waitFor(() => countFor(session.id) === 2, 'displaying a session must subscribe again')
         policy.surfaceVisibilityChanged('sidebar', false)
+        // A backpressure pulse that clears in the same turn must not interrupt
+        // the editor's healthy stream or replay the session's bounded history.
+        policy.surfaceCapacityChanged('editor', false)
+        policy.surfaceCapacityChanged('editor', true)
         await settle(400)
         backend.events.watchSession?.(session.id)
         await settle(200)

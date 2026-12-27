@@ -16,6 +16,7 @@ type FeatureResponsePayload = Extract<FeatureResponse, { readonly ok: true }>['p
 
 interface TaskFeatureDependencies {
   readonly taskUseCases: TaskUseCases
+  readonly assertCurrent: (sessionId?: string) => void
   readonly requireCurrentWorkspaceSession: (sessionId: string, signal: AbortSignal) => Promise<SessionDetail>
   readonly featureWorkspaceFolderId: (
     requestedWorkspaceFolderId: string | undefined,
@@ -44,6 +45,15 @@ export async function handleTaskFeatureRequest(
     setTaskListScope,
   } = dependencies
   if (request.type === 'tasks.list') {
+    const checkCancelled = (): void => {
+      if (signal.aborted)
+        throw new AppError({
+          code: 'REQUEST_CANCELLED',
+          message: 'The task request was cancelled.',
+          retryable: true,
+        })
+    }
+    checkCancelled()
     const scope = request.payload.scope ?? 'current-session'
     if (scope === 'workspace') {
       if (request.payload.sessionId !== undefined)
@@ -86,7 +96,9 @@ export async function handleTaskFeatureRequest(
         message: 'Open a session before viewing tasks.',
         retryable: false,
       })
+    dependencies.assertCurrent(sessionId)
     const session = await requireCurrentWorkspaceSession(sessionId, signal)
+    checkCancelled()
     const currentWorkspaceId = featureWorkspaceFolderId(request.payload.workspaceFolderId, session)
     setTaskSessionId(sessionId)
     setTaskListScope('current-session')
@@ -112,7 +124,8 @@ export async function handleTaskFeatureRequest(
       const session = await requireCurrentWorkspaceSession(task.sessionId, signal)
       featureWorkspaceFolderId(task.workspaceFolderId, session)
     }
-    setTaskSessionId(task.sessionId)
+    // Looking up a row never selects its session, especially in workspace scope.
+    dependencies.assertCurrent()
     return featureTaskList({
       scope: 'current-session',
       source: 'current-session',
@@ -128,7 +141,6 @@ export async function handleTaskFeatureRequest(
       const session = await requireCurrentWorkspaceSession(current.sessionId, signal)
       featureWorkspaceFolderId(current.workspaceFolderId, session)
     }
-    setTaskSessionId(current.sessionId)
     const task = await taskUseCases.stop(request.payload.taskId, request.payload.taskRevision, signal)
     return featureTaskList({
       scope: 'current-session',
@@ -145,7 +157,6 @@ export async function handleTaskFeatureRequest(
       const session = await requireCurrentWorkspaceSession(current.sessionId, signal)
       featureWorkspaceFolderId(current.workspaceFolderId, session)
     }
-    setTaskSessionId(current.sessionId)
     const task = await taskUseCases.answer(
       request.payload.taskId,
       request.payload.interactionId,

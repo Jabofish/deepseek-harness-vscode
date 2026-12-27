@@ -300,6 +300,56 @@ describe('DshConnectionCoordinator', () => {
     expect(process.stop).toHaveBeenCalled()
   })
 
+  it('closes a late backend and stops its managed child when the caller cancels initialization', async () => {
+    const controller = new AbortController()
+    const process = managedProcess()
+    const close = vi.fn(async () => undefined)
+    let notifyStarted: (() => void) | undefined
+    let release: (() => void) | undefined
+    const started = new Promise<void>((resolve) => {
+      notifyStarted = resolve
+    })
+    const deps = dependencies({
+      processSupervisor: { start: async () => process },
+      probe: { probe: async () => fakeConnectedBackend(process.endpoint.port) },
+      backendFactory: {
+        connect: async (connection) => {
+          await new Promise<void>((resolve) => {
+            release = resolve
+            notifyStarted?.()
+          })
+          return { ...backend(connection), close }
+        },
+      },
+    })
+    const coordinator = new DshConnectionCoordinator(deps)
+
+    const operation = coordinator.connect({ mode: 'new-isolated', autoStart: true }, controller.signal)
+    await started
+    controller.abort()
+    release?.()
+
+    await expect(operation).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' })
+    expect(close).toHaveBeenCalledTimes(1)
+    expect.soft(process.stop).toHaveBeenCalledTimes(1)
+    expect(coordinator.getState()).toEqual({ kind: 'idle' })
+  })
+
+  it('stops the managed child when backend initialization fails after a successful probe', async () => {
+    const process = managedProcess()
+    const error = new Error('Backend initialization failed')
+    const deps = dependencies({
+      processSupervisor: { start: async () => process },
+      probe: { probe: async () => fakeConnectedBackend(process.endpoint.port) },
+      backendFactory: { connect: () => Promise.reject(error) },
+    })
+    const coordinator = new DshConnectionCoordinator(deps)
+
+    await expect(coordinator.connect({ mode: 'new-isolated', autoStart: true })).rejects.toBe(error)
+    expect(coordinator.getState()).toMatchObject({ kind: 'failed' })
+    expect(process.stop).toHaveBeenCalledTimes(1)
+  })
+
   it('preserves both close and stop failures and retries both retained handles', async () => {
     const closeError = new Error('temporary close failure')
     const stopError = new Error('temporary stop failure')

@@ -147,7 +147,7 @@ interface HangingAlphaTransport extends DshTransport {
   readonly announce: (frame: unknown) => void
   readonly jobRows: (sessionId: string, signal: AbortSignal) => AsyncIterable<unknown>
   openWorkspaceStream(signal: AbortSignal): AsyncIterable<unknown>
-  openSessionStream(sessionId: string, signal: AbortSignal): AsyncIterable<unknown>
+  openSessionStream(sessionId: string, signal: AbortSignal, preview?: boolean): AsyncIterable<unknown>
 }
 
 function hangingAlphaTransport(): HangingAlphaTransport {
@@ -245,6 +245,32 @@ function hangingAlphaTransport(): HangingAlphaTransport {
 }
 
 describe('AlphaEventSource follow policy', () => {
+  it.each(['pulse', 'replaced', 'starting'] as const)(
+    'does not replay history for a redundant preview transition (%s)',
+    async (scenario) => {
+      const transport = hangingAlphaTransport()
+      const open = vi.spyOn(transport, 'openSessionStream')
+      const source = new AlphaEventSource(transport as unknown as AlphaLoopbackApiClient & DshTransport)
+      const unsubscribe = source.subscribe(() => undefined)
+      try {
+        source.watchSession('s1')
+        if (scenario !== 'starting') await waitForAtMost(() => open.mock.calls.length === 1, 1000)
+        source.setSessionPreview('s1', false)
+        if (scenario === 'pulse') source.setSessionPreview('s1', true)
+        if (scenario === 'replaced') {
+          source.unwatchSession('s1')
+          source.watchSession('s1')
+        }
+        await vi.advanceTimersByTimeAsync(100)
+        const demand = open.mock.calls.map(([, , preview]) => preview)
+        expect(demand).toEqual(scenario === 'replaced' ? [true, true] : [scenario === 'pulse'])
+      } finally {
+        unsubscribe()
+        await source.close()
+      }
+    },
+  )
+
   it.each(['session', 'workspace', 'job', 'host'] as const)(
     'preserves live question ownership across a %s stream failure only when the host remains connected',
     async (scope) => {
@@ -351,6 +377,36 @@ describe('AlphaEventSource follow policy', () => {
     },
   )
 
+  it('can watch only background job rows and share them with a later full follow', async () => {
+    const transport = hangingAlphaTransport()
+    const source = new AlphaEventSource(
+      transport as unknown as AlphaLoopbackApiClient & DshTransport,
+      undefined,
+      undefined,
+      transport.jobRows,
+    )
+    const unsubscribe = source.subscribe(() => undefined)
+    try {
+      expect(source.watchJobRows('s1')).toBe(true)
+      expect(source.watchJobRows('s1')).toBe(true)
+      await waitForAtMost(() => transport.liveJobStreams.has('s1'), 1000)
+      expect(transport.sessionStreamOpens.size).toBe(0)
+      source.watchSession('s1')
+      await waitForAtMost(() => transport.liveSessionStreams.has('s1'), 1000)
+      expect(source.watchJobRows('s1')).toBe(false)
+      expect(transport.jobStreamOpens.get('s1')).toBe(1)
+      source.unwatchSession('s1')
+      await waitForAtMost(
+        () => transport.liveJobStreams.size === 0 && transport.liveSessionStreams.size === 0,
+        1000,
+      )
+    } finally {
+      unsubscribe()
+      await source.close()
+    }
+    expect(source.watchJobRows('s1')).toBe(false)
+  })
+
   it('keepJobRows releases the conversation stream but preserves Job row updates', async () => {
     const transport = hangingAlphaTransport()
     const source = new AlphaEventSource(
@@ -386,5 +442,49 @@ describe('AlphaEventSource follow policy', () => {
 
     unsubscribe()
     await source.close()
+  })
+
+  it('retries a broken Job-only stream without fetching conversation history or invalidating the host', async () => {
+    const transport = hangingAlphaTransport()
+    let attempts = 0
+    const source = new AlphaEventSource(
+      transport as unknown as AlphaLoopbackApiClient & DshTransport,
+      undefined,
+      undefined,
+      async function* (sessionId, signal) {
+        if (++attempts === 1) throw new Error('Fixture job/list interrupted')
+        yield {
+          type: 'jobs.updated',
+          sessionId,
+          jobs: [
+            {
+              id: 'build-1',
+              kind: 'build',
+              label: 'Build',
+              status: 'running',
+              progress: 'compiling',
+              startedAt: 1,
+            },
+          ],
+        }
+        yield* transport.jobRows(sessionId, signal)
+      },
+    )
+    const events: BackendEvent[] = []
+    const unsubscribe = source.subscribe((event) => events.push(event))
+    try {
+      expect(source.watchJobRows('s1')).toBe(true)
+      await waitForAtMost(() => events.some((event) => event.type === 'jobs.updated'), 5000)
+      expect(events.filter((event) => event.type === 'notice')).toHaveLength(1)
+      expect(events.some((event) => event.type === 'connection.lost')).toBe(false)
+      expect(events.find((event) => event.type === 'jobs.updated')).toMatchObject({
+        sessionId: 's1',
+        jobs: [{ id: 'build-1', progress: 'compiling' }],
+      })
+      expect(transport.sessionStreamOpens.size).toBe(0)
+    } finally {
+      unsubscribe()
+      await source.close()
+    }
   })
 })

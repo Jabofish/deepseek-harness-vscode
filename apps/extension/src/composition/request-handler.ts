@@ -1,4 +1,4 @@
-import { AppError } from '@dsh-vscode/domain'
+import { AppError, type QuestionRequestIdentity } from '@dsh-vscode/domain'
 import type { WebviewRequest } from '@dsh-vscode/webview-protocol'
 import { DSH_PACKAGE_NAME } from '@dsh-vscode/dsh-adapter/contracts'
 import * as vscode from 'vscode'
@@ -25,6 +25,7 @@ import { questionResponse } from './session-payload.js'
 import { createSessionRequestHandler, isSessionRequest } from './session-request-handler.js'
 import { requiresTrustedWorkspace } from './workspace-guards.js'
 import { createSessionNavigation, type SessionNavigation } from './session-navigation.js'
+import { SurfaceStartup } from './surface-startup.js'
 import { createDiagnosticsTimingReporter, elapsedTimingMs, timingNow } from './session-open-timing.js'
 export type { RequestGatewayDependencies } from './request-gateway-dependencies.js'
 
@@ -241,11 +242,25 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
   const sessionRequestFor = (
     surfaceId: string | undefined,
   ): ReturnType<typeof createSessionRequestHandler> => {
-    const surfaceKind =
-      surfaces.get(surfaceId ?? SIDEBAR_SURFACE_ID)?.kind ?? (surfaceId === undefined ? 'sidebar' : undefined)
+    const target = surfaceId ?? SIDEBAR_SURFACE_ID
+    const prepare = deps.prepareEditorSession
+    const surfaceKind = surfaces.get(target)?.kind ?? (surfaceId === undefined ? 'sidebar' : undefined)
     return createSessionRequestHandler({
-      ...(deps.prepareEditorSession === undefined ? {} : { prepareEditorSession: deps.prepareEditorSession }),
-      transcript: deps.transcript.forSurface(surfaceId ?? SIDEBAR_SURFACE_ID),
+      ...(prepare === undefined
+        ? {}
+        : {
+            prepareEditorSession: (sessionId, signal) => {
+              const surface = surfaces.get(target)
+              if (signal.aborted || surface === undefined) throw editorNavigationCancelled()
+              // A background send can finish authorisation after the user
+              // switches chats. Admit it without taking over the new view.
+              const displayed = surface.sessionId ?? sessionNavigation.selectionForSurface(target)
+              if (displayed !== undefined && displayed !== sessionId) return Promise.resolve()
+              return prepare(sessionId, signal, target)
+            },
+          }),
+      transcript: deps.transcript.forSurface(target),
+      advancedUseCases,
       backendService,
       workspaceUseCases,
       sessionUseCases,
@@ -264,6 +279,11 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       requireCurrentWorkspaceId,
       requireOwnedQueuedInput,
       sessionWatch: deps.sessionWatch,
+      previewDemand: (sessionId, opening) => {
+        const surface = surfaces.get(target)
+        const joining = opening && surface?.visible === true && surface.isReady
+        return sessionWatch.wantsPreview(sessionId, joining ? target : undefined)
+      },
       publicValue,
       reportOpenTiming: (timing) =>
         reportTiming({ ...timing, ...(surfaceKind === undefined ? {} : { surface: surfaceKind }) }),
@@ -280,12 +300,16 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
   // Assigned after the router exists (the manager routes panel messages through
   // it); no request can arrive before the gateway has finished composing.
   const editorChatSurfaces: { current?: EditorChatSurfaceManager } = {}
-  const selectionRequests = new Map<string, { readonly read?: AbortController }>()
+  const startup = new SurfaceStartup(connect, () => coordinator.getState().kind)
+  const selectionRequests = new Map<string, { readonly read: AbortController; readonly sessionId: string }>()
   const retireSelection = (surfaceId: string): void => {
-    selectionRequests.get(surfaceId)?.read?.abort()
+    selectionRequests.get(surfaceId)?.read.abort()
     selectionRequests.delete(surfaceId)
   }
-  const editorOpenRequests = new Map<string, object>()
+  const pendingSessionReads = new Map<
+    string | symbol,
+    { readonly sessionId: string; readonly read: AbortController; connecting: boolean }
+  >()
   const syncSessionDisplay = (surfaceId: string): void => {
     const surface = surfaces.get(surfaceId)
     sessionWatch.surfaceVisibilityChanged(surfaceId, surface?.visible === true && surface.isReady)
@@ -294,6 +318,28 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     const surface = surfaces.get(surfaceId)
     if (surface === undefined) return
     sessionWatch.surfaceDisplaysSession(surfaceId, sessionId, surface.visible && surface.isReady)
+  }
+  // Ownership checks can await workspace I/O. Even on the same backend a
+  // reconnect can reissue an event ID, or a new question can reuse an item ID.
+  const guardDelivery = (
+    kind: 'permission' | 'question',
+    id: string,
+    identity?: QuestionRequestIdentity,
+  ): (() => void) => {
+    const { interactions } = backendService.requireBackend()
+    const delivery = interactions.responseBinding?.(kind, id, identity)
+    return () => {
+      if (
+        backendService.requireBackend().interactions !== interactions ||
+        (interactions.responseBinding !== undefined &&
+          (delivery === undefined || interactions.responseBinding(kind, id, identity) !== delivery))
+      )
+        throw new AppError({
+          code: 'STALE_INTERACTION',
+          message: 'The DSH interaction changed. Review the current request before responding.',
+          retryable: true,
+        })
+    }
   }
   const surfaceRoutesUnavailable = (): AppError =>
     new AppError({
@@ -307,6 +353,33 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       message: 'The editor chat changed while the operation was in progress.',
       retryable: false,
     })
+  const retireSessionRead = (key: string | symbol): void => {
+    const pending = pendingSessionReads.get(key)
+    pendingSessionReads.delete(key)
+    pending?.read.abort(editorNavigationCancelled())
+  }
+  // An editor has a single navigation intent. Independent drops, sidebar opens
+  // and prompt checks can coexist, but a revocation cancels all matching reads.
+  const beginSessionRead = (
+    sessionId: string,
+    signal: AbortSignal,
+    key: string | symbol = Symbol(),
+  ): { read: AbortSignal; connectForDrop: () => Promise<void>; dispose: () => void } => {
+    retireSessionRead(key)
+    const pending = { sessionId, read: new AbortController(), connecting: false }
+    pendingSessionReads.set(key, pending)
+    return {
+      read: AbortSignal.any([signal, pending.read.signal]),
+      connectForDrop: async () => {
+        pending.connecting = true
+        await startup.wait(signal)
+        pending.connecting = false
+      },
+      dispose: () => {
+        if (pendingSessionReads.get(key) === pending) pendingSessionReads.delete(key)
+      },
+    }
+  }
   const moveChatToSidebar = async (surfaceId?: string, signal?: AbortSignal): Promise<void> => {
     const manager = editorChatSurfaces.current
     if (manager === undefined) throw surfaceRoutesUnavailable()
@@ -320,26 +393,19 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       sessionId: surface.sessionId,
     }))
     const sessionId = source?.sessionId
-    const assertSourceUnchanged = (): void => {
-      if (
-        signal?.aborted === true ||
-        (source !== undefined &&
-          (surfaces.get(source.surfaceId) !== source || source.sessionId !== sessionId))
-      )
-        throw editorNavigationCancelled()
+    const sourceCurrent = (): boolean =>
+      signal?.aborted !== true &&
+      (source === undefined || (surfaces.get(source.surfaceId) === source && source.sessionId === sessionId))
+    if (sessionId !== undefined) {
+      await sessionNavigation.openInSidebar(sessionId, signal ?? new AbortController().signal, sourceCurrent)
+    } else {
+      if (!sourceCurrent()) throw editorNavigationCancelled()
+      await vscode.commands.executeCommand(`${VIEW_ID}.focus`)
+      const ready = await provider.waitUntilReady(undefined, signal)
+      if (!sourceCurrent()) throw editorNavigationCancelled()
+      if (!ready) throw surfaceRoutesUnavailable()
     }
-    if (sessionId !== undefined)
-      await requireSessionNavigation(sessionId, signal ?? new AbortController().signal)
-    assertSourceUnchanged()
-    await vscode.commands.executeCommand(`${VIEW_ID}.focus`)
-    if (!(await provider.waitUntilReady())) throw surfaceRoutesUnavailable()
-    assertSourceUnchanged()
-    if (
-      sessionId !== undefined &&
-      !(await postEventTo(SIDEBAR_SURFACE_ID, 'ui.surface.openInSidebar', { sessionId }))
-    )
-      throw surfaceRoutesUnavailable()
-    assertSourceUnchanged()
+    if (!sourceCurrent()) throw editorNavigationCancelled()
     for (const entry of moving) {
       if (
         surfaces.get(entry.surface.surfaceId) === entry.surface &&
@@ -349,7 +415,6 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     }
   }
 
-  let openingConnection: { readonly abort: AbortController; readonly promise: Promise<unknown> } | undefined
   /**
    * Renderer focus per live Webview. A session can be shown by the sidebar and
    * an editor tab at once, so the receipt's own signal is not enough: a visible
@@ -357,6 +422,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
    * renders the same answer first.
    */
   const surfaceFocus = new Map<string, boolean>()
+  const surfaceHandshakes = new WeakMap<WebviewSurface, object>()
   const cueContext = (sessionId: string): { focused: boolean; surfaceId?: string } => {
     let visible: string | undefined
     let any: string | undefined
@@ -381,8 +447,8 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
   const openSessionIds = (): readonly string[] => {
     const ids = new Set<string>()
     for (const surface of surfaces.list()) {
-      if (!surface.isReady || !deps.transcript.hasSurface(surface.surfaceId)) continue
-      const active = deps.transcript.forSurface(surface.surfaceId).activeSessionId()
+      if (!surface.isReady) continue
+      const active = sessionNavigation.selectionForSurface(surface.surfaceId)
       if (active !== undefined) ids.add(active)
     }
     return [...ids]
@@ -444,57 +510,80 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     if (request.type === 'app.ready') {
       // Keep the renderer focus report: the Webview may have sent it before
       // this handshake, and the next focus change refreshes it.
-      if (surfaceId !== undefined) deps.forgetHostSurface?.(surfaceId)
-      const opening = openingConnection
-      if (request.payload?.snapshotOnly === true) {
-        // Delivery recovery rereads authority; it never starts or reconnects DSH.
-      } else if (opening !== undefined && !opening.abort.signal.aborted) {
-        try {
-          await opening.promise
-        } finally {
-          if (openingConnection === opening) openingConnection = undefined
-        }
-      } else if (coordinator.getState().kind !== 'connected') await connect(signal)
+      if (surfaceId !== undefined) {
+        deps.releaseTaskSurface?.(surfaceId)
+        deps.forgetHostSurface?.(surfaceId)
+      }
+      // Delivery recovery rereads authority; it never starts or reconnects DSH.
+      if (request.payload?.snapshotOnly !== true && startup.needed)
+        await startup.wait(signal, surfaceId === SIDEBAR_SURFACE_ID)
       signal.throwIfAborted()
-      const current = coordinator.getState()
       const surface = surfaceId === undefined ? undefined : surfaces.get(surfaceId)
+      // A resync resets this surface's mailbox. Its predecessor can wake up
+      // from a dropped receipt and must not repopulate the replacement queue.
+      const handshake = {}
+      const ownsSurface = (): boolean =>
+        !signal.aborted &&
+        (surface === undefined ||
+          (surfaces.get(surface.surfaceId) === surface && surfaceHandshakes.get(surface) === handshake))
       if (surface !== undefined) {
-        await announceSurface(surface, signal)
+        surfaceHandshakes.set(surface, handshake)
+        await announceSurface(surface, ownsSurface)
       } else {
-        await postEvent('connection.snapshot', publicState(current, diagnostics.connectionOutput?.()))
+        await postEvent(
+          'connection.snapshot',
+          publicState(coordinator.getState(), diagnostics.connectionOutput?.()),
+        )
       }
       // Joining a surface must not reattach shared services, stop Job follows
       // or broadcast a connection transition to existing chats.
+      const current = coordinator.getState()
       if (current.kind === 'connected') {
-        for (const event of backendService.replayEvents()) {
+        // Each control receipt yields to live events. Neither a replacement
+        // backend nor a reloaded surface may inherit this replay's remaining items.
+        const generation = current.backend.connectionGeneration
+        const isCurrent = (): boolean => {
+          if (!ownsSurface()) return false
+          const state = coordinator.getState()
+          if (state.kind !== 'connected' || state.backend.connectionGeneration !== generation) return false
+          try {
+            return backendService.requireBackend().connection.connectionGeneration === generation
+          } catch {
+            return false // Coordinator readiness can precede BackendService.attach.
+          }
+        }
+        for (const cached of backendService.replayEvents()) {
           signal.throwIfAborted()
+          if (!isCurrent()) break
+          const event = backendService.currentReplayEvent(cached)
+          if (event === undefined) continue
           if (surfaceId === undefined) await postEvent(event.type, publicValue(event))
-          else await postEventTo(surfaceId, event.type, publicValue(event))
+          else
+            await postEventTo(
+              surfaceId,
+              event.type,
+              publicValue(event),
+              () => isCurrent() && backendService.currentReplayEvent(event) !== undefined,
+            )
         }
         signal.throwIfAborted()
-        await Promise.all(
-          (deps.subagentActivitySnapshots?.() ?? []).map((activity) =>
-            surfaceId === undefined
-              ? postEvent('subagent.activity', activity)
-              : postEventTo(
-                  surfaceId,
-                  'subagent.activity',
-                  activity,
-                  () => !signal.aborted && surfaces.get(surfaceId) === surface,
-                ),
-          ),
-        )
+        if (isCurrent())
+          await Promise.all(
+            (deps.subagentActivitySnapshots?.() ?? []).map((activity) =>
+              surfaceId === undefined
+                ? postEvent('subagent.activity', activity)
+                : postEventTo(surfaceId, 'subagent.activity', activity, isCurrent),
+            ),
+          )
       }
-      return { connected: current.kind === 'connected' }
+      return { connected: coordinator.getState().kind === 'connected' }
     }
     if (request.type === 'connection.configure') {
-      openingConnection?.abort.abort()
-      openingConnection = undefined
+      startup.cancel()
       return configureConnection(request.payload, signal)
     }
     if (request.type === 'connection.retry') {
-      openingConnection?.abort.abort()
-      openingConnection = undefined
+      startup.cancel()
       return reconnect(signal)
     }
     if (request.type === 'view.openLink') return openMarkdownLink(request.payload.href)
@@ -561,32 +650,26 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       const source = surfaceId === undefined ? undefined : surfaces.get(surfaceId)
       const editor = source?.kind === 'editor' ? source : undefined
       if (replaceCurrent === true && editor === undefined) throw surfaceRoutesUnavailable()
-      const navigation = {}
-      if (editor !== undefined) editorOpenRequests.set(editor.surfaceId, navigation)
+      const { read, dispose } = beginSessionRead(sessionId, signal, editor?.surfaceId)
       try {
         await timeEditorPreopenRead<unknown>('surface.openInEditor', () =>
-          requireSessionNavigation(sessionId, signal),
+          requireSessionNavigation(sessionId, read),
         )
-        if (
-          signal.aborted ||
-          (editor !== undefined && editorOpenRequests.get(editor.surfaceId) !== navigation)
-        )
-          throw editorNavigationCancelled()
+        if (read.aborted) throw editorNavigationCancelled()
         if (replaceCurrent === true && editor !== undefined) {
           const previousSessionId = editor.sessionId
           const surface = manager.bind(editor.surfaceId, sessionId, editorTabTitle(title))
           const rebound = surface === editor
           if (rebound && previousSessionId !== sessionId) retireSelection(editor.surfaceId)
           selectDisplayedSession(surface.surfaceId, sessionId)
-          sessionNavigation.select(sessionId)
+          sessionNavigation.select(sessionId, surface.surfaceId)
           return { surface: 'editor' as const, rebound }
         }
         const surface = manager.open(sessionId, editorTabTitle(title))
         selectDisplayedSession(surface.surfaceId, sessionId)
         return { surface: 'editor' as const }
       } finally {
-        if (editor !== undefined && editorOpenRequests.get(editor.surfaceId) === navigation)
-          editorOpenRequests.delete(editor.surfaceId)
+        dispose()
       }
     }
     if (request.type === 'surface.moveToSidebar') {
@@ -596,18 +679,17 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     if (isSessionRequest(request)) {
       const targetSurface = surfaceId ?? SIDEBAR_SURFACE_ID
       const editor = surfaces.get(targetSurface)?.kind === 'editor'
-      const selection =
-        request.type === 'session.open'
-          ? { read: new AbortController() }
-          : !editor && (request.type === 'session.create' || request.type === 'session.fork')
-            ? {}
-            : undefined
-      if (selection !== undefined) {
+      const opening = request.type === 'session.open' || request.type === 'subagent.history'
+      const selection = opening
+        ? { read: new AbortController(), sessionId: request.payload.sessionId }
+        : undefined
+      // Create/fork supersede a pending sidebar restore, but their receipt
+      // does not display a transcript. The subsequent open can still fail.
+      if (opening || (!editor && (request.type === 'session.create' || request.type === 'session.fork')))
         retireSelection(targetSurface)
-        selectionRequests.set(targetSurface, selection)
-      }
+      if (selection !== undefined) selectionRequests.set(targetSurface, selection)
       const requestSignal =
-        selection?.read === undefined ? signal : AbortSignal.any([signal, selection.read.signal])
+        selection === undefined ? signal : AbortSignal.any([signal, selection.read.signal])
       const currentSelection = (): boolean =>
         selection !== undefined &&
         selectionRequests.get(targetSurface) === selection &&
@@ -618,11 +700,21 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
         if (!currentSelection() || (binding !== undefined && binding !== sessionId))
           throw editorNavigationCancelled()
       }
-      const result = await sessionRequestFor(surfaceId)(request, requestSignal, assertOpenCurrent)
+      const handleSession = sessionRequestFor(surfaceId)
+      if (request.type === 'session.sendPrompt') {
+        const { read, dispose } = beginSessionRead(request.payload.sessionId, signal)
+        try {
+          return await handleSession(request, signal, assertOpenCurrent, read)
+        } finally {
+          dispose()
+        }
+      }
+      const result = await handleSession(request, requestSignal, assertOpenCurrent)
       // A rename is the one session mutation that changes a tab label while the
       // tab is open; the Host applies the accepted title so a second Webview
       // (the editor tab) does not have to observe the catalog change.
       if (request.type === 'session.rename') {
+        signal.throwIfAborted()
         const title = (result as { readonly title?: unknown } | undefined)?.title
         const accepted = typeof title === 'string' ? editorTabTitle(title) : undefined
         if (accepted !== undefined) {
@@ -633,20 +725,13 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       }
       // Only an accepted current selection owns display demand; an obsolete
       // open reply must not replace the session a rapid switch already chose.
-      if (request.type === 'session.open' && currentSelection()) {
+      if (opening) {
+        assertOpenCurrent(request.payload.sessionId)
+        // A → B → A can complete before B asks for tasks. Retire A's
+        // previous grants on acceptance, not on a later list or a failed open.
+        deps.releaseTaskSurface?.(targetSurface)
         selectDisplayedSession(targetSurface, request.payload.sessionId)
-        sessionNavigation.select(request.payload.sessionId)
-      }
-      if (
-        (request.type === 'session.create' || request.type === 'session.fork') &&
-        typeof result === 'object' &&
-        result !== null &&
-        'id' in result &&
-        typeof result.id === 'string' &&
-        currentSelection()
-      ) {
-        selectDisplayedSession(targetSurface, result.id)
-        sessionNavigation.select(result.id)
+        sessionNavigation.select(request.payload.sessionId, targetSurface)
       }
       if (
         [
@@ -835,7 +920,9 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     if (request.type === 'plugin.credential.remove')
       return backendService.requireBackend().credentials.unsetReference(request.payload.ref, signal)
     if (request.type === 'interaction.permission.respond') {
+      const assertCurrent = guardDelivery('permission', request.payload.interactionId)
       await requireOwnedPermission(request.payload.interactionId, signal)
+      assertCurrent()
       if (
         !vscode.workspace.isTrusted &&
         backendService
@@ -850,32 +937,20 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
         signal,
       )
     }
-    if (request.type === 'interaction.question.respond') {
-      const backend = backendService.requireBackend()
-      await requireOwnedQuestion(request.payload.questionId, signal, request.payload.identity)
-      if (backendService.requireBackend().interactions !== backend.interactions)
-        throw new AppError({
-          code: 'STALE_INTERACTION',
-          message: 'The DSH question connection changed.',
-          retryable: true,
-        })
+    if (request.type === 'interaction.question.respond' || request.type === 'interaction.question.cancel') {
+      const { questionId, identity } = request.payload
+      const assertCurrent = guardDelivery('question', questionId, identity)
+      await requireOwnedQuestion(questionId, signal, identity)
+      assertCurrent()
+      if (request.type === 'interaction.question.cancel')
+        return interactionUseCases.cancelQuestion(questionId, signal, identity)
+      if (!vscode.workspace.isTrusted) throw workspaceTrustRequired()
       return interactionUseCases.respondToQuestion(
-        request.payload.questionId,
+        questionId,
         questionResponse(request.payload.response),
         signal,
-        request.payload.identity,
+        identity,
       )
-    }
-    if (request.type === 'interaction.question.cancel') {
-      const backend = backendService.requireBackend()
-      await requireOwnedQuestion(request.payload.questionId, signal, request.payload.identity)
-      if (backendService.requireBackend().interactions !== backend.interactions)
-        throw new AppError({
-          code: 'STALE_INTERACTION',
-          message: 'The DSH question connection changed.',
-          retryable: true,
-        })
-      return interactionUseCases.cancelQuestion(request.payload.questionId, signal, request.payload.identity)
     }
     if (request.type === 'settings.read') return publicValue(await settingsUseCases.read(signal))
     if (request.type === 'settings.openDocument') return settingsUseCases.openDocument(signal)
@@ -928,10 +1003,29 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       await requireCurrentWorkspaceSession(request.payload.sessionId, signal)
       return publicList(await advancedUseCases.listGoals(request.payload.sessionId, signal))
     }
-    if (request.type === 'goal.update') {
-      await requireOwnedGoal(request.payload.goalId, signal)
-      return backendService.requireBackend().goals.update(
-        request.payload.goalId,
+    if (request.type === 'goal.update' || request.type === 'goal.clear') {
+      const { goalId, sessionId } = request.payload
+      // The transcript buffers the next open before it is accepted. Only the
+      // confirmed selection may own a write, both before and after the lookup.
+      const selected = surfaceId === undefined ? undefined : sessionNavigation.selectionForSurface(surfaceId)
+      const { goals } = backendService.requireBackend()
+      const owner = await requireOwnedGoal(goalId, signal, sessionId)
+      signal.throwIfAborted()
+      if (!vscode.workspace.isTrusted) throw workspaceTrustRequired()
+      if (
+        backendService.requireBackend().goals !== goals ||
+        goals.sessionForGoal?.(goalId, sessionId) !== owner ||
+        (surfaceId !== undefined &&
+          (selected !== owner || sessionNavigation.selectionForSurface(surfaceId) !== owner))
+      )
+        throw new AppError({
+          code: 'RESOURCE_NOT_OWNED',
+          message: 'The goal no longer belongs to this conversation.',
+          retryable: true,
+        })
+      if (request.type === 'goal.clear') return advancedUseCases.clearGoal(goalId, signal, owner)
+      return goals.update(
+        goalId,
         {
           ...(request.payload.title === undefined ? {} : { title: request.payload.title }),
           ...(request.payload.status === undefined ? {} : { status: request.payload.status }),
@@ -940,11 +1034,8 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
             : { maxGoalRounds: request.payload.maxGoalRounds }),
         },
         signal,
+        owner,
       )
-    }
-    if (request.type === 'goal.clear') {
-      await requireOwnedGoal(request.payload.goalId, signal)
-      return advancedUseCases.clearGoal(request.payload.goalId, signal)
     }
     if (request.type === 'job.list') {
       await requireCurrentWorkspaceSession(request.payload.sessionId, signal)
@@ -989,26 +1080,6 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
           .map((entry) => entry.id),
       )
       return publicValue(catalog)
-    }
-    if (request.type === 'subagent.history') {
-      const detail = await requireCurrentWorkspaceSession(request.payload.sessionId, signal)
-      const surfaceTranscript = deps.transcript.forSurface(surfaceId ?? SIDEBAR_SURFACE_ID)
-      const generation = surfaceTranscript.begin(request.payload.sessionId, true)
-      try {
-        const page = await advancedUseCases.listSubagentHistory(request.payload.sessionId, {}, signal)
-        const transcript = surfaceTranscript.installPage(
-          request.payload.sessionId,
-          page,
-          generation,
-          detail.cwd,
-        )
-        return publicValue({
-          transcript,
-          ...(page.projection === undefined ? {} : { projection: page.projection }),
-        })
-      } finally {
-        surfaceTranscript.cancel(generation)
-      }
     }
     if (request.type === 'subagent.send') {
       await requireCurrentWorkspaceSession(request.payload.sessionId, signal)
@@ -1100,7 +1171,10 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     postMessage: (message, targetSurfaceId) =>
       targetSurfaceId === undefined ? post(message) : postTo(targetSurfaceId, message),
     handleRequest,
-    handleFeatureRequest,
+    // The transcript can already be buffering an unapproved open. Task rows
+    // follow only accepted selections, including across async ownership reads.
+    handleFeatureRequest: (request, signal, surfaceId) =>
+      handleFeatureRequest(request, signal, surfaceId, sessionNavigation.selectionForSurface),
     // Unexpected (non-AppError) handler failures must stay diagnosable: the
     // Webview only sees a generic INTERNAL_ERROR, so keep the redacted cause
     // in the output channel the error message points users at.
@@ -1122,14 +1196,15 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
   }
   const onSurfaceWorkCancelled = (disposedSurfaceId: string): void => {
     retireSelection(disposedSurfaceId)
-    editorOpenRequests.delete(disposedSurfaceId)
+    retireSessionRead(disposedSurfaceId)
     surfaceFocus.delete(disposedSurfaceId)
     sessionWatch.surfaceReleased(disposedSurfaceId)
+    deps.releaseTaskSurface?.(disposedSurfaceId)
     deps.forgetHostSurface?.(disposedSurfaceId)
     deps.transcript.remove(disposedSurfaceId)
     router.cancelSurface(disposedSurfaceId)
     runSharedSurfaceTeardownIfIdle()
-    sessionNavigation.surfacesChanged()
+    sessionNavigation.releaseSurface(disposedSurfaceId)
   }
   // A surface that becomes ready after a handoff broadcast never saw it, so the
   // current editor-tab count is re-announced together with the surface identity.
@@ -1150,9 +1225,8 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       () => surfaces.get(surface.surfaceId) === surface && surface.visible === visible,
     )
   }
-  const announceSurface = async (surface: WebviewSurface, signal: AbortSignal): Promise<void> => {
+  const announceSurface = async (surface: WebviewSurface, isCurrent: () => boolean): Promise<void> => {
     const { surfaceId, kind } = surface
-    const isCurrent = (): boolean => !signal.aborted && surfaces.get(surfaceId) === surface
     // Send the existing connection before the assignment starts session.open.
     // A new editor should immediately show its chat instead of startup UI.
     const snapshotDelivered = await postEventTo(
@@ -1164,7 +1238,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     // The surface just completed its ready handshake, so a dropped control frame
     // must not silently strand the indicator: retry the authoritative snapshot
     // once before giving up, re-reading state so the payload stays fresh.
-    if (!snapshotDelivered) {
+    if (!snapshotDelivered && isCurrent()) {
       await postEventTo(
         surfaceId,
         'connection.snapshot',
@@ -1173,6 +1247,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
       )
     }
     if (kind === 'editor' && isCurrent()) await publishEditorVisibility(surface)
+    if (!isCurrent()) return
     const { sessionId } = surface
     const parentSessionId =
       kind === 'editor' && sessionId !== undefined ? editorParentSessionId(sessionId) : undefined
@@ -1191,24 +1266,13 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
   const provider = new DshWebviewViewProvider({
     extensionUri: context.extensionUri,
     onMessage: (message) => router.handle(message, SIDEBAR_SURFACE_ID),
-    onViewOpened: () => {
-      if (
-        openingConnection !== undefined ||
-        !['idle', 'failed', 'runtime-missing', 'port-conflict'].includes(coordinator.getState().kind)
-      )
-        return
-      const abort = new AbortController()
-      const promise = connect(abort.signal)
-      openingConnection = { abort, promise }
-      void promise.catch(() => undefined)
-    },
+    onViewOpened: () => startup.warmSidebar(provider.isReady),
     onBecameReady: () => {
       deps.transcript.setVisible(SIDEBAR_SURFACE_ID, provider.visible)
       syncSessionDisplay(SIDEBAR_SURFACE_ID)
     },
     onViewDisposed: () => {
-      openingConnection?.abort.abort()
-      openingConnection = undefined
+      startup.closeSidebar()
       onSurfaceWorkCancelled(SIDEBAR_SURFACE_ID)
     },
     onSurfaceClosed: () => {
@@ -1257,18 +1321,32 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     title?: string,
   ): Promise<void> => {
     if (!vscode.workspace.isTrusted) throw workspaceTrustRequired()
-    if (coordinator.getState().kind !== 'connected') await connect(signal)
-    await timeEditorPreopenRead('editor.openDroppedSession', async () => {
-      if (title === undefined) title = (await requireCurrentWorkspaceSession(sessionId, signal)).title
-      else await requireSessionNavigation(sessionId, signal)
-    })
-    if (signal.aborted) return
-    const surface = editorSurfaceManager.open(sessionId, editorTabTitle(title), column)
-    selectDisplayedSession(surface.surfaceId, sessionId)
+    const { read, connectForDrop, dispose } = beginSessionRead(sessionId, signal)
+    try {
+      if (startup.needed) await connectForDrop()
+      if (read.aborted) return
+      await timeEditorPreopenRead('editor.openDroppedSession', async () => {
+        if (title === undefined) title = (await requireCurrentWorkspaceSession(sessionId, read)).title
+        else await requireSessionNavigation(sessionId, read)
+      })
+      if (read.aborted) return
+      const surface = editorSurfaceManager.open(sessionId, editorTabTitle(title), column)
+      selectDisplayedSession(surface.surfaceId, sessionId)
+    } finally {
+      dispose()
+    }
   }
   const sessionNavigation = createSessionNavigation(
     {
       ...deps,
+      cancelPendingSelections: (ids, phase) => {
+        for (const [surface, request] of selectionRequests)
+          if (ids === undefined || ids.has(request.sessionId)) retireSelection(surface)
+        for (const [key, request] of pendingSessionReads) {
+          if (phase === 'connecting' && request.connecting) continue
+          if (ids === undefined || ids.has(request.sessionId)) retireSessionRead(key)
+        }
+      },
       retitleEditorTab: (sessionId, title) => {
         const accepted = editorTabTitle(title)
         if (accepted !== undefined) editorSurfaceManager.retitle(sessionId, accepted)
