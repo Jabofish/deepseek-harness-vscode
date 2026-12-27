@@ -9,6 +9,7 @@ import { canConnect, LIVE_TIMEOUT_MS, startManagedRuntime, runtimePackageRoot } 
 import { AlphaLoopbackApiClient } from '../../packages/dsh-adapter/src/versions/alpha/transport.js'
 import { unwrapRpcResultValue } from '../../packages/dsh-adapter/src/versions/rc6/rpc.js'
 import { scopedSchedule } from '../../apps/extension/src/schedules/schedule-scope.js'
+import { dsh040Protocols, isDsh040 } from '../dsh-040-versions.js'
 
 /** Native delivery and persistence run normally; reject the Agent step before any model request. */
 function deliveryProbe(moduleUrl: (name: string) => string): string {
@@ -61,7 +62,7 @@ const protocols: Readonly<Record<string, string>> = {
   '0.3.0-rc.3': 'rc303',
   '0.3.0-rc.4': 'rc304',
   '0.3.0-rc.5': 'rc305',
-  '0.4.0-alpha.1': 'alpha401',
+  ...dsh040Protocols,
 }
 
 const enabled = process.env.DSH_LIVE_SMOKE === '1' && protocols[version] !== undefined
@@ -232,7 +233,7 @@ describe.skipIf(!enabled)('native Host Schedule lifecycle', () => {
           kind: 'after',
           status: 'active',
           target: { kind: 'new_once' },
-          ...(version === '0.4.0-alpha.1'
+          ...(isDsh040(version)
             ? { workspaceId: workspace.id }
             : { targetWorkingDirectory: runtime.snapshot.workspace }),
         })

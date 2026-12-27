@@ -12,6 +12,7 @@ import type { AlphaEventSource } from '../../packages/dsh-adapter/src/versions/a
 import { unwrapRpcResultValue } from '../../packages/dsh-adapter/src/versions/rc6/rpc.js'
 import { redactText } from '../../packages/dsh-adapter/src/redaction.js'
 import { canConnect, startManagedRuntime, spawnManagedChild, runtimePackageRoot } from './harness.js'
+import { dsh040Protocols } from '../dsh-040-versions.js'
 
 const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
 const blockingApproval = [
@@ -32,7 +33,7 @@ const blockingApproval = [
   '0.3.0-rc.3',
   '0.3.0-rc.4',
   '0.3.0-rc.5',
-  '0.4.0-alpha.1',
+  ...Object.keys(dsh040Protocols),
 ].includes(version)
 const enabled =
   process.env.DSH_LIVE_SMOKE === '1' &&

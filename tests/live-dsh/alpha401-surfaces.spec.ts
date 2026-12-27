@@ -1,12 +1,69 @@
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, it, vi } from 'vitest'
+import type { DshBackend } from '@dsh-vscode/domain'
 import { scopedSchedule } from '../../apps/extension/src/schedules/schedule-scope.js'
+import { dsh040Protocols, isDsh040 } from '../dsh-040-versions.js'
 import { canConnect, LIVE_TIMEOUT_MS, startManagedRuntime } from './harness.js'
 import { AlphaLoopbackApiClient } from '../../packages/dsh-adapter/src/versions/alpha/transport.js'
 import { unwrapRpcResultValue } from '../../packages/dsh-adapter/src/versions/rc6/rpc.js'
 
-const enabled = process.env.DSH_LIVE_SMOKE === '1' && process.env.DSH_LIVE_RUNTIME_VERSION === '0.4.0-alpha.1'
+const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
+const protocol = isDsh040(version) ? dsh040Protocols[version] : undefined
+const enabled = process.env.DSH_LIVE_SMOKE === '1' && protocol !== undefined
+const search = 'lighthouse'
+const title = 'Fixture lighthouse review'
+
+/**
+ * packages/api/session-controller/src/{index,types,list}.ts: searchStream,
+ * SessionSearchStreamRequest and SessionSearchFrame. Title hits are new in:
+ * dsh-v0.4.0-alpha.2 22f5e5ba5fe4990824a6d5101e75d752763d9ac0
+ * dsh-v0.4.0-alpha.3 aea4633933c8dbe57e6f1dec92d368e28f117ce4
+ * dsh-v0.4.0-rc.1    a27af8b2726eccfcbdbffc1c79b5100248bb81bc
+ */
+async function checkStreamedSearch(
+  backend: DshBackend,
+  raw: AlphaLoopbackApiClient,
+  sessionId: string,
+  workspaceId: string,
+): Promise<void> {
+  // Wait for the disposable SQLite index to cover the persisted title. A
+  // disabled provider, a refusal or an empty result must not pass as a hit.
+  const active = { search, archived: false, workspaceId }
+  await vi.waitFor(
+    async () => {
+      const page = await backend.sessions.list(active)
+      expect(page.items.map((item) => item.id)).toEqual([sessionId])
+      expect(page.searchHasMore).toBe(false)
+    },
+    { timeout: 15_000, interval: 250 },
+  )
+  const frames: unknown[] = []
+  for await (const frame of raw.openRemoteStream(
+    'session/searchStream',
+    { request: { query: search } },
+    AbortSignal.timeout(10_000),
+  )) {
+    expect(frames.length).toBeLessThan(2)
+    frames.push(frame)
+  }
+  expect(frames).toMatchObject([
+    { type: 'matches', items: [{ sessionId, field: 'title', snippet: title }] },
+    { type: 'done', available: true, complete: true, hasMore: false },
+  ])
+  expect(await backend.sessions.list({ ...active, search: 'nonexistentfixture' })).toMatchObject({
+    items: [],
+    searchHasMore: false,
+  })
+  await backend.sessions.setArchived(sessionId, true)
+  try {
+    expect((await backend.sessions.list({ search, archived: false })).items).toEqual([])
+    const archived = await backend.sessions.list({ search, archived: true })
+    expect(archived.items.map((item) => item.id)).toEqual([sessionId])
+  } finally {
+    await backend.sessions.setArchived(sessionId, false)
+  }
+}
 
 it.skipIf(!enabled)(
   'reads session/events and follows an environment without exposing secondary directories',
@@ -16,7 +73,12 @@ it.skipIf(!enabled)(
     let raw: AlphaLoopbackApiClient | undefined
     let unsubscribe: (() => void) | undefined
     try {
-      expect(backend.connection.capabilities.protocolVersion).toBe('alpha401')
+      expect(backend.connection.capabilities).toMatchObject({
+        dshVersion: version,
+        adapterId: `dsh-${version}`,
+        protocolVersion: protocol,
+        compatibilityMode: 'exact',
+      })
       const settings = await backend.settings.readSnapshot()
       expect(settings.schema.namespaces.length).toBeGreaterThan(0)
       const primary = runtime.snapshot.workspace
@@ -68,6 +130,7 @@ it.skipIf(!enabled)(
       expect(JSON.stringify(list)).not.toContain('secondary-fixture')
       const session = await backend.sessions.create({
         workspaceId: workspace.id,
+        title,
         configuration: {
           preset: '',
           toolMode: 'native',
@@ -85,6 +148,12 @@ it.skipIf(!enabled)(
       expect(earlier.events.every((row) => row.sequence < 1)).toBe(true)
       const transcript = await backend.sessions.history(session.id)
       expect(JSON.stringify(transcript.events)).not.toContain(environmentId)
+      const titleRow = page.events.find(
+        (row) => row.event.type === 'session.title' && row.event.title === title,
+      )
+      expect(titleRow?.event).toMatchObject({ type: 'session.title', sessionId: session.id, title })
+      expect(transcript.events).toContainEqual(titleRow)
+      if (protocol !== 'alpha401') await checkStreamedSearch(backend, raw, session.id, workspace.id)
       const schedules = backend.schedules
       if (!schedules?.create) throw new Error('Missing project schedules')
       const task = await schedules.create({
@@ -102,6 +171,11 @@ it.skipIf(!enabled)(
         expect(moved.path).toContain('secondary-fixture')
         const other = await backend.workspaces.create({ name: 'Replacement project', path: primary })
         expect(other.id).not.toBe(workspace.id)
+        if (protocol !== 'alpha401') {
+          const matches = await backend.sessions.list({ search, workspaceId: workspace.id })
+          expect(matches.items.map((item) => item.id)).toEqual([session.id])
+          expect((await backend.sessions.list({ search, workspaceId: other.id })).items).toEqual([])
+        }
         const entry = (await schedules.catalog()).find((item) => item.id === task.id)
         if (!entry) throw new Error('Missing project schedule')
         expect(scopedSchedule(entry, [other])).toBeUndefined()

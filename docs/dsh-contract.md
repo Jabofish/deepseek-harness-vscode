@@ -12,7 +12,9 @@
 
 ## 上游来源与安装默认
 
-本仓库记录的最新发布包为 `@deepseek-ai/dsh@0.4.0-alpha.1`。扩展引导安装默认包为 `@deepseek-ai/dsh@0.3.0-rc.5`，即最新已验证的 RC。两个值分别由 `LATEST_PUBLISHED_DSH_VERSION` 和 `DEFAULT_INSTALL_DSH_VERSION` 维护。npm 的实时 dist-tag 需另行查询。安装和更新检查所选包的 Node 版本要求，并验证 npm 全局启动器报告的精确版本，独立于用户配置和 PATH 中的运行时。启动器验证失败时，可在设置中重装该包。隔离运行方法见[质量流程](quality.md)，验收状态见[能力矩阵](capability-matrix.md)。
+本仓库记录的最新发布包为 `@deepseek-ai/dsh@0.4.0-rc.1`，扩展引导安装默认包为 `@deepseek-ai/dsh@0.4.0-rc.1`。两个值分别由 `LATEST_PUBLISHED_DSH_VERSION` 和 `DEFAULT_INSTALL_DSH_VERSION` 维护。适配时 npm 的 `latest` 仍指向 `0.3.0-rc.5`，引导安装使用精确版本，不跟随该标签。
+
+安装和更新检查所选包的 Node 版本要求，并验证 npm 全局启动器报告的精确版本，独立于用户配置和 PATH 中的运行时。启动器验证失败时，可在设置中重装该包。隔离运行方法见[质量流程](quality.md)，验收状态见[能力矩阵](capability-matrix.md)。
 
 历史 Host API 的固定基线是提交 [`47f943859bef60e4160492346772ded9b24f765a`](https://github.com/deepseek-ai/deepseek-harness/tree/47f943859bef60e4160492346772ded9b24f765a)：[RPC map](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/packages/host/apiproxy/src/api/rpc-map.ts)、[events](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/packages/host/apiproxy/src/api/events.ts)、[tool catalog](https://github.com/deepseek-ai/deepseek-harness/tree/47f943859bef60e4160492346772ded9b24f765a/packages/core/tools)。它只证明该 Host API 家族；较新的 Connection/Gateway、typed Remote 和 Session Controller 必须从**目标版本自己的 tag/commit 和实际存在的接口文件**核对。尤其 `0.1.5-rc.2` 与 `0.1.5-rc.3` 的 wire 比较不能引用上述已不存在的旧 RPC 文件；两者被适配器消费的 Session Controller、typed Remote、Connection/Gateway 与工具运行时源码相同，仍保留各自精确身份。
 
@@ -62,8 +64,11 @@
 | `0.3.0-rc.2`                                                                        | `rc302`                                         | 精确沿用 `rc301` 的 Gateway、Session V4、Host Remote、预设与成对阻塞授权契约。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                 |
 | `0.3.0-rc.3`                                                                        | `rc303`                                         | 精确沿用 `rc302` 的 Gateway、Session V4、Host Remote、预设与成对阻塞授权契约。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                 |
 | `0.3.0-rc.4`                                                                        | `rc304`                                         | 精确沿用 `rc302` 的 Gateway、Session V4、Host Remote、预设与成对阻塞授权契约。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                 |
-| `0.3.0-rc.5`                                                                        | `rc305`                                         | 精确沿用 `rc302` 的 Gateway、Session V4、Host Remote、预设与成对阻塞授权契约，并作为引导安装默认版本。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                         |
+| `0.3.0-rc.5`                                                                        | `rc305`                                         | 精确沿用 `rc302` 的 Gateway、Session V4、Host Remote、预设与成对阻塞授权契约。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                 |
 | `0.4.0-alpha.1`                                                                     | `alpha401`                                      | 会话历史改用 `session/events`，适配工作区环境与项目定时任务。 Node `^24.22.3 \|\| >=26.13.1`                                                                          |
+| `0.4.0-alpha.2`                                                                     | `alpha402`                                      | 会话内容搜索由 `session/search` 改为 `session/searchStream`。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                                  |
+| `0.4.0-alpha.3`                                                                     | `alpha403`                                      | 沿用 `alpha402` 的流式搜索与 Session V4 历史契约。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                                             |
+| `0.4.0-rc.1`                                                                        | `rc401`                                         | 沿用 `alpha402` 的流式搜索与 Session V4 历史契约。引导安装默认版本。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                           |
 
 `0.1.7-rc.2` 的固定源码是 [tag `dsh-v0.1.7-rc.2`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.1.7-rc.2)，提交 `477b4f420553e8a52c2fbccc464d7561b239c443`。其他新增版本也必须在 fixture 注明 tag、commit、文件和类型；版本身份、schema、错误词汇、启动参数与能力声明一起核对。
 
@@ -281,7 +286,7 @@ Adapter 消费的 Gateway、Session V4、Host 模型与桌面文件 Remote、预
 
 [dsh-v0.3.0-rc.3](https://github.com/deepseek-ai/deepseek-harness/tree/181d6850adc0aee018af2e4d66def7f42f23e3be) · [dsh-v0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/tree/22a53e17f6b4c38096bfa655da76c46f2f9887b3) · [dsh-v0.3.0-rc.5](https://github.com/deepseek-ai/deepseek-harness/tree/42235f1263a2e7bd2e07617d27f498dcbb77a261)
 
-三个精确适配器沿用 rc.2 的 Gateway、Session V4 和预设调用。rc.3 将聊天预设的工具限制为网页搜索和抓取。阻塞提问可携带 Host 截止时间，扩展处理提问及 Host 取消事件，不向 Webview 传递超时标识。暂不支持倒计时和暂停超时（`watchTimeout`、`holdTimeout`）。rc.4 允许回放缺少描述的单次 Bash 调用，终端卡片显示命令。rc.5 将这一行为扩展到 PowerShell。回放时依据记录的绝对工作目录识别单次调用，只保留判断结果。转入后台的命令不显示最终退出码。引导安装默认使用 rc.5。
+三个精确适配器沿用 rc.2 的 Gateway、Session V4 和预设调用。rc.3 将聊天预设的工具限制为网页搜索和抓取。阻塞提问可携带 Host 截止时间，扩展处理提问及 Host 取消事件，不向 Webview 传递超时标识。暂不支持倒计时和暂停超时（`watchTimeout`、`holdTimeout`）。rc.4 允许回放缺少描述的单次 Bash 调用，终端卡片显示命令。rc.5 将这一行为扩展到 PowerShell。回放时依据记录的绝对工作目录识别单次调用，只保留判断结果。转入后台的命令不显示最终退出码。当时引导安装默认使用 rc.5。
 
 ### `0.4.0-alpha.1`
 
@@ -289,7 +294,27 @@ Adapter 消费的 Gateway、Session V4、Host 模型与桌面文件 Remote、预
 
 主会话的被动历史读取与向前翻页使用 `session/events`。子代理首屏读取 `session/follow` 快照，向前翻页时通过 `session/events` 指定子会话地址和快照游标。会话中的 `environment/change` 引用不授予编辑器权限。默认环境的首个目录必须与工作区路径一致。环境变更时刷新工作区列表，附加目录不扩大编辑器的可信范围。扩展未提供编辑环境目录、检查资源可用性或调用 `session/resumeQueue` 的操作。
 
-项目定时任务仅发送宿主授权的 `workspaceId`。仅指定 `cwd` 的任务即使目录相同也不归属项目。引导安装仍默认选择已验证的 RC。
+项目定时任务仅发送宿主授权的 `workspaceId`。仅指定 `cwd` 的任务即使目录相同也不归属项目。当时引导安装仍使用 `0.3.0-rc.5`。
+
+### `0.4.0-alpha.2` / `0.4.0-alpha.3` / `0.4.0-rc.1`
+
+[dsh-v0.4.0-alpha.2](https://github.com/deepseek-ai/deepseek-harness/tree/22f5e5ba5fe4990824a6d5101e75d752763d9ac0) · [dsh-v0.4.0-alpha.3](https://github.com/deepseek-ai/deepseek-harness/tree/aea4633933c8dbe57e6f1dec92d368e28f117ce4) · [dsh-v0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/tree/a27af8b2726eccfcbdbffc1c79b5100248bb81bc)
+
+`alpha402`、`alpha403` 和 `rc401` 只接纳各自的精确版本，不参与未知版本回退。三个版本沿用 `alpha401` 的 `session/events`、`session/follow`、工作区环境和项目定时任务契约。[alpha.3 的类型声明](https://github.com/deepseek-ai/deepseek-harness/blob/aea4633933c8dbe57e6f1dec92d368e28f117ce4/packages/api/session-controller/src/types.ts)调整了类型导入，未改变搜索请求或响应帧。[rc.1 的 Session Controller](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/api/session-controller/src/index.ts) 保留相同接口。
+
+[alpha.1](https://github.com/deepseek-ai/deepseek-harness/blob/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/packages/api/session-controller/src/index.ts) 使用一元 `session/search`。从 [alpha.2](https://github.com/deepseek-ai/deepseek-harness/blob/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/packages/api/session-controller/src/index.ts) 起，`session/searchStream` 取代该调用。在 [`/api/remote.mux`](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/api/gateway/src/stream-protocol.ts) 上以 `payload: { args: { request } }` 打开逻辑流，用 `cancel` 取消该流。搜索不会恢复 Agent。
+
+- [`SessionSearchStreamRequest`](https://github.com/deepseek-ai/deepseek-harness/blob/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/packages/api/session-controller/src/list.ts)：`query` 去除首尾空白后须为 1–500 个 UTF-16 码元，不能含 NUL。`archived` 默认 `exclude`，也接受 `include` 或 `only`。首页请求 20 条，受索引服务的 `maxLimit` 限制。上游另支持 `expanded`、`seen` 和 `continuation`。
+- [`SessionSearchFrame`](https://github.com/deepseek-ai/deepseek-harness/blob/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/packages/api/session-controller/src/types.ts)：成功时依次返回零个或多个 `{ type: 'matches', items }` 和一个 `{ type: 'done', hasMore, available, complete, progress? }`。命中项按相关性排序，逐条过滤无权访问的会话。每条命中含 `sessionId`、可选的 `title`、`field`、`snippet` 和 `highlights`。高亮区间以原始摘要的 UTF-16 码元计，按 `[start, end)` 升序排列且互不重叠。
+- `done.hasMore` 表示权限过滤前是否超出结果上限；`complete: false` 表示索引未覆盖全部历史，可附 `progress.state`（`indexing`、`settled` 或 `failed`）。索引缺失或禁用时只返回 `done`，其中 `available: false`、`complete: true`、`hasMore: false`。适配器将其映射为 `CAPABILITY_UNAVAILABLE`，与零命中区分。
+
+[适配器](../packages/dsh-adapter/src/versions/alpha402/search.ts) 只读取首页，搜索归档会话时发送 `archived: 'only'`。它先校验原始摘要（最多 4096 个 Unicode 码点）及高亮，再向既有 `session.search` 返回会话 ID 和最多 240 个 Unicode 码点的摘要。命中 ID 只用于筛选已授权范围内的会话列表。`hasMore || !complete` 标记结果不完整。
+
+重复 ID、畸形帧或流在 `done` 前正常结束均为协议错误。`remote-access/denied` 映射为 `PERMISSION_DENIED`。超时或取消时释放该逻辑流，不重试旧的一元接口。
+
+上游 `workspaceFiles` 改用 [`WorkspaceLocation`](https://github.com/deepseek-ai/deepseek-harness/blob/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/packages/api/workspace-files/src/types.ts)（`path`、可选的 `hostId`），不扩大编辑器文件访问权限。[`WorkspaceRegistry.deleteSession`](https://github.com/deepseek-ai/deepseek-harness/blob/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/packages/workspace/workspace/src/index.ts) 是上游内部操作，不是 [Workspace Controller](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/api/workspace-controller/src/index.ts) 公开的永久删除会话接口。
+
+隔离运行测试逐版覆盖标题命中、空结果、归档会话、工作区隔离及历史读取。这些测试不能替代 VS Code 界面验收，相关能力保持 `PARTIAL`。
 
 ### 历史 master 预适配
 

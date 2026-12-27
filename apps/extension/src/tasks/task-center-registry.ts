@@ -351,7 +351,7 @@ export class TaskCenterRegistry implements TaskRepository {
     if (!this.isCurrentAttachment(backend, attachmentGeneration))
       throw unavailable('the current DSH connection')
 
-    const tasks = this.projectSessionTasks({ session, workspaceFolderId, jobs, goals, subagents })
+    const tasks = this.projectSessionTasks({ session, workspaceFolderId, jobs, goals, subagents }, this.now())
     return {
       scope: 'current-session',
       source: 'current-session',
@@ -424,6 +424,8 @@ export class TaskCenterRegistry implements TaskRepository {
       }
     }
 
+    // Untimed rows must tie across sessions so clock ticks cannot reorder pages.
+    const fallbackTime = this.now()
     // A run can finish while later batches load. Refresh display metadata
     // without opening history; it must never expand the original folder grant.
     const tasks = groups.flatMap((group) => {
@@ -437,7 +439,7 @@ export class TaskCenterRegistry implements TaskRepository {
         omittedSessions += 1
         return []
       }
-      return this.projectSessionTasks({ ...group, session })
+      return this.projectSessionTasks({ ...group, session }, fallbackTime)
     })
     return {
       scope: 'workspace',
@@ -481,19 +483,14 @@ export class TaskCenterRegistry implements TaskRepository {
     return { session, workspaceFolderId, jobs, goals, subagents }
   }
 
-  private projectSessionTasks({
-    session,
-    workspaceFolderId,
-    jobs,
-    goals,
-    subagents,
-  }: SessionTaskData): ProjectedTask[] {
+  private projectSessionTasks(data: SessionTaskData, fallbackTime: number): ProjectedTask[] {
+    const { session, workspaceFolderId, jobs, goals, subagents } = data
     return [
-      this.sessionTask(session, workspaceFolderId, subagents),
-      ...goals.map((goal) => this.goalTask(goal, session, workspaceFolderId)),
+      this.sessionTask(session, workspaceFolderId, subagents, fallbackTime),
+      ...goals.map((goal) => this.goalTask(goal, session, workspaceFolderId, fallbackTime)),
       ...jobs.map((job) => this.jobTask(job, session, workspaceFolderId)),
-      ...this.subagentTasks(subagents, session, workspaceFolderId),
-      ...this.interactionTasks(session, workspaceFolderId),
+      ...this.subagentTasks(subagents, session, workspaceFolderId, fallbackTime),
+      ...this.interactionTasks(session, workspaceFolderId, fallbackTime),
     ]
   }
 
@@ -678,6 +675,7 @@ export class TaskCenterRegistry implements TaskRepository {
     session: SessionSummary,
     workspaceFolderId: string,
     subagents: SubagentCatalog,
+    fallbackTime: number,
   ): ProjectedTask {
     const status = sessionStatus(session.status)
     return {
@@ -693,8 +691,8 @@ export class TaskCenterRegistry implements TaskRepository {
       ...(boundedOptional(session.modelLabel) === undefined
         ? {}
         : { modelLabel: boundedOptional(session.modelLabel) as string }),
-      startedAt: parseTime(session.createdAt, this.now()),
-      updatedAt: parseTime(session.updatedAt, this.now()),
+      startedAt: parseTime(session.createdAt, fallbackTime),
+      updatedAt: parseTime(session.updatedAt, fallbackTime),
       childCount: subagents.entries.filter((entry) => entry.kind === 'child').length,
       canOpen: true,
       canAnswer: false,
@@ -704,7 +702,12 @@ export class TaskCenterRegistry implements TaskRepository {
     }
   }
 
-  private goalTask(goal: GoalView, session: SessionSummary, workspaceFolderId: string): ProjectedTask {
+  private goalTask(
+    goal: GoalView,
+    session: SessionSummary,
+    workspaceFolderId: string,
+    fallbackTime: number,
+  ): ProjectedTask {
     const status: TaskSummaryStatus =
       goal.status === 'in-progress'
         ? 'running'
@@ -727,7 +730,7 @@ export class TaskCenterRegistry implements TaskRepository {
       needsUserAction: status === 'blocked',
       ...(status === 'blocked' ? { actionKind: 'none' as const } : {}),
       startedAt: 0,
-      updatedAt: this.now(),
+      updatedAt: fallbackTime,
       childCount: 0,
       canOpen: true,
       canAnswer: false,
@@ -775,6 +778,7 @@ export class TaskCenterRegistry implements TaskRepository {
     catalog: SubagentCatalog,
     session: SessionSummary,
     workspaceFolderId: string,
+    fallbackTime: number,
   ): readonly ProjectedTask[] {
     return catalog.entries.map((entry): ProjectedTask => {
       if (entry.kind === 'diagnostic')
@@ -790,7 +794,7 @@ export class TaskCenterRegistry implements TaskRepository {
           status: 'unknown',
           needsUserAction: false,
           startedAt: 0,
-          updatedAt: this.now(),
+          updatedAt: fallbackTime,
           childCount: 0,
           canOpen: false,
           canAnswer: false,
@@ -815,7 +819,7 @@ export class TaskCenterRegistry implements TaskRepository {
         status,
         needsUserAction: false,
         startedAt: 0,
-        updatedAt: this.now(),
+        updatedAt: fallbackTime,
         childCount: entry.hasChildren ? 1 : 0,
         canOpen: true,
         canAnswer: false,
@@ -826,7 +830,11 @@ export class TaskCenterRegistry implements TaskRepository {
     })
   }
 
-  private interactionTasks(session: SessionSummary, workspaceFolderId: string): readonly ProjectedTask[] {
+  private interactionTasks(
+    session: SessionSummary,
+    workspaceFolderId: string,
+    fallbackTime: number,
+  ): readonly ProjectedTask[] {
     const values: ProjectedTask[] = []
     for (const interaction of this.interactions.values()) {
       if (interaction.sessionId !== session.id) continue
@@ -844,7 +852,7 @@ export class TaskCenterRegistry implements TaskRepository {
         actionKind: interaction.kind,
         interactionId: interaction.interactionId,
         startedAt: 0,
-        updatedAt: this.now(),
+        updatedAt: fallbackTime,
         childCount: 0,
         canOpen: true,
         canAnswer: true,

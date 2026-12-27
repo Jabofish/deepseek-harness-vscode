@@ -10,6 +10,7 @@ import {
   wrappedResponse,
 } from '../packages/dsh-adapter/test/support/contract-harness.js'
 import { FakeWebSocket } from '../packages/dsh-adapter/test/support/fake-web-socket.js'
+import { dsh040Protocols } from './dsh-040-versions.js'
 
 const exportFileSystem = {
   stat: () => Promise.reject(new Error('unused')),
@@ -32,9 +33,9 @@ describe.each([
   { version: '0.3.0-rc.1', protocol: 'rc301' },
   { version: '0.3.0-rc.4', protocol: 'rc304' },
   { version: '0.3.0-rc.5', protocol: 'rc305' },
-  { version: '0.4.0-alpha.1', protocol: 'alpha401' },
   { version: '0.3.0-rc.3', protocol: 'rc303' },
   { version: '0.3.0-rc.2', protocol: 'rc302' },
+  ...Object.entries(dsh040Protocols).map(([version, protocol]) => ({ version, protocol })),
 ])('$protocol production Adapter assembly', ({ version, protocol }) => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())

@@ -8,6 +8,7 @@ import type { BackendEvent } from '@dsh-vscode/domain'
 import { AlphaLoopbackApiClient } from '../../packages/dsh-adapter/src/versions/alpha/transport.js'
 import { unwrapRpcResultValue } from '../../packages/dsh-adapter/src/versions/rc6/rpc.js'
 import { canConnect, LIVE_TIMEOUT_MS, startManagedRuntime, runtimePackageRoot } from './harness.js'
+import { dsh040Protocols } from '../dsh-040-versions.js'
 
 const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
 const enabled =
@@ -23,7 +24,7 @@ const enabled =
     '0.3.0-rc.3',
     '0.3.0-rc.4',
     '0.3.0-rc.5',
-    '0.4.0-alpha.1',
+    ...Object.keys(dsh040Protocols),
   ].includes(version)
 
 /** Use the pinned Host directory service to write the new event without running a model. */

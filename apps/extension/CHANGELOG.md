@@ -4,12 +4,25 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 历史条目描述对应版本，`Unreleased` 不代表已经发布；当前使用方式、兼容范围和可下载资产分别以上述入口为准。
 
-## Unreleased
+## 0.5.3
 
-- Support session history and project schedules on DSH `0.4.0-alpha.1`. Reflect external changes to multi-directory workspaces and show workspace names in the schedule list and details. Guided installation still defaults to `0.3.0-rc.5`.
-- 适配 DSH `0.4.0-alpha.1` 的会话历史和项目定时任务。同步外部对多目录工作区的变更，在定时任务列表和详情中显示工作区名称。引导安装仍默认使用 `0.3.0-rc.5`。
+### Changes
+
+- Added exact support for DSH `0.4.0-alpha.1`, `0.4.0-alpha.2`, `0.4.0-alpha.3` and `0.4.0-rc.1`. Guided installation now defaults to `0.4.0-rc.1`. Session search uses the new streaming API from alpha.2 onwards.
+- Session history and project schedules follow external changes to multi-directory workspaces. Schedule lists and details show workspace names.
 - Add the opt-in Flow tab, shown when **Developer Tools** is enabled in JaboDSH's General settings. It renders agent invocations, model requests and tool calls as a causal graph with nested agent contexts, collapsible containers, role colour/icons/labels/status, title search (Enter), zoom, a details pane and complete list, on-demand message and tool payloads, and structured agent preset names. Flow stays hidden when **Developer Tools** is off.
+- Tool calls show their local start time and duration when DSH supplies them. Compact view keeps timing hidden.
+- Fixed stale session and task ownership after switching sessions or reconnecting. Reduced repeated work when updating the transcript.
+- Added integrity checks for local DSH packages and launchers. Configure prompts with `dsh.runtime.integrityPolicy`.
+
+### 更新内容
+
+- 新增对 DSH `0.4.0-alpha.1`、`0.4.0-alpha.2`、`0.4.0-alpha.3` 和 `0.4.0-rc.1` 的精确适配，引导安装默认使用 `0.4.0-rc.1`。从 alpha.2 起，会话搜索使用新版流式接口。
+- 适配会话历史和项目定时任务，同步外部对多目录工作区的变更，在定时任务列表和详情中显示工作区名称。
 - 新增按需启用的 **流程** 标签页，需在 JaboDSH 常规设置中启用 **代码工作工具** 后显示。它以带嵌套智能体上下文的因果图呈现智能体调用、模型请求与工具调用，支持折叠容器、角色颜色/图标/标签/状态、按 Enter 搜索标题、缩放、详情面板与完整列表、按需加载消息与工具载荷，以及结构化智能体预设名称。关闭 **代码工作工具** 时流程标签页保持隐藏。
+- 工具调用按 DSH 提供的数据展示本地开始时间和耗时，紧凑模式保持隐藏。
+- 修复切换会话或重连后会话和任务归属未及时更新的问题，减少对话记录更新时的重复处理。
+- 新增本地 DSH 软件包和启动器完整性检查，可通过 `dsh.runtime.integrityPolicy` 配置提示策略。
 
 ## 0.5.2
 

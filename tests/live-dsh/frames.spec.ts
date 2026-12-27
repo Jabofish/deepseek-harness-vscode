@@ -9,6 +9,7 @@ import type { AppError } from '../../packages/domain/src/errors.js'
 import type { AgentConfiguration } from '../../packages/domain/src/models.js'
 import type { SessionDetail } from '../../packages/domain/src/sessions.js'
 import { LIVE_TIMEOUT_MS, canConnect, startManagedRuntime, type ManagedLiveRuntime } from './harness.js'
+import { dsh040Protocols } from '../dsh-040-versions.js'
 
 /** Identities that cannot exist on a throwaway home, used to reach the wire without committing a write. */
 const ABSENT_SESSION = 'dsh-vsc-live-absent-session'
@@ -255,7 +256,7 @@ async function absentIdentityFrames(
       'rc303',
       'rc304',
       'rc305',
-      'alpha401',
+      ...Object.values(dsh040Protocols),
     ].includes(backend.connection.capabilities.protocolVersion)
   ) {
     // These hosts read a full image reference without checking log ownership.
