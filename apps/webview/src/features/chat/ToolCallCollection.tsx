@@ -22,15 +22,18 @@ import { ToolSearchPreview } from './ToolSearchPreview.js'
 import { ToolTerminalPreview } from './ToolTerminalPreview.js'
 import { ToolWebPreview } from './ToolWebPreview.js'
 import { useConversationLayout } from '../../app/ConversationLayoutProvider.js'
+import type { TranscriptViewMode } from '../../app/ui-preferences.js'
 import { useAnswerableQuestionCallIds } from '../../app/answerable-questions.js'
 import { useQuietActivity } from '../../app/AccessibilityProvider.js'
 import { QuietToolActivity } from './QuietToolActivity.js'
+import { ToolCallTiming } from './ToolCallTiming.js'
 import type { ExpandedDetailsSetter } from './timeline-shared.js'
 
 export type ToolTimelineNode = Extract<TimelineNode, { readonly kind: 'tool' }>
 
 export interface ToolCallCollectionProps {
   readonly tools: readonly ToolTimelineNode[]
+  readonly transcriptView?: TranscriptViewMode
   readonly expanded: ReadonlySet<string>
   readonly onExpandedChange: ExpandedDetailsSetter
   readonly translate: Translate
@@ -142,6 +145,7 @@ function renderToolCard(tree: ToolCallTreeNode, props: ToolCallCollectionProps):
   return (
     <ToolCardView
       tree={tree}
+      showTiming={props.transcriptView !== 'compact'}
       expanded={props.expanded}
       onExpandedChange={props.onExpandedChange}
       translate={props.translate}
@@ -159,6 +163,7 @@ function treeHasFailure(tree: ToolCallTreeNode): boolean {
 
 interface ToolCardViewProps {
   readonly tree: ToolCallTreeNode
+  readonly showTiming: boolean
   readonly expanded: ReadonlySet<string>
   readonly onExpandedChange: ExpandedDetailsSetter
   readonly translate: Translate
@@ -197,6 +202,7 @@ const ToolCardView = memo(function ToolCardView(props: ToolCardViewProps): React
         answerableQuestionCallIds,
         ...(props.onOpenLink === undefined ? {} : { onOpenLink: props.onOpenLink }),
       })}
+      {props.showTiming ? <ToolCallTiming tool={node.tool} /> : null}
       {expanded && (node.tool.images?.length ?? 0) > 0 ? (
         <MessageImages
           images={node.tool.images ?? []}
@@ -215,6 +221,7 @@ const ToolCardView = memo(function ToolCardView(props: ToolCardViewProps): React
             <ToolCardView
               key={child.node.id}
               tree={child}
+              showTiming={props.showTiming}
               expanded={expandedKeys}
               onExpandedChange={onExpandedChange}
               translate={props.translate}
@@ -254,6 +261,7 @@ function toolCollectionEqual(previous: ToolCallCollectionProps, next: ToolCallCo
     previous.onOpenLink !== next.onOpenLink ||
     previous.onLoadImage !== next.onLoadImage ||
     previous.translate !== next.translate ||
+    previous.transcriptView !== next.transcriptView ||
     previous.grouped !== next.grouped ||
     previous.tools.length !== next.tools.length
   )
@@ -273,6 +281,7 @@ function toolCardViewEqual(previous: ToolCardViewProps, next: ToolCardViewProps)
   return (
     previous.tree.node === next.tree.node &&
     previous.tree.children === next.tree.children &&
+    previous.showTiming === next.showTiming &&
     previous.onExpandedChange === next.onExpandedChange &&
     previous.onOpenLink === next.onOpenLink &&
     previous.onLoadImage === next.onLoadImage &&

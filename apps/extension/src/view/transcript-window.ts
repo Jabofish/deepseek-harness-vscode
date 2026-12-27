@@ -467,6 +467,24 @@ export class TranscriptWindowService {
         throw stale()
       const older = this.project(sessionId, page, previous.child, before, previous.cwd)
       const currentIds = new Set(previous.timeline.nodes.map((node) => node.id))
+      // A history boundary can split a call from its result. Keep the newer
+      // row and its position; only recover a missing start from the older call.
+      const starts = new Map<string, string>()
+      const nodes = older.timeline.nodes.filter((node) => {
+        if (!currentIds.has(node.id)) return true
+        if (node.kind === 'tool' && node.tool.startedAt !== undefined)
+          starts.set(node.id, node.tool.startedAt)
+        return false
+      })
+      const rawChars = new Map([...older.rawChars, ...previous.rawChars])
+      for (const node of previous.timeline.nodes) {
+        const startedAt = starts.get(node.id)
+        if (startedAt !== undefined && node.kind === 'tool' && node.tool.startedAt === undefined) {
+          const timed = { ...node, tool: { ...node.tool, startedAt } }
+          nodes.push(timed)
+          rawChars.set(node.id, { node: timed, chars: JSON.stringify(timed).length })
+        } else nodes.push(node)
+      }
       const turnTimings =
         older.timeline.turnTimings === undefined
           ? previous.timeline.turnTimings
@@ -489,15 +507,12 @@ export class TranscriptWindowService {
         timeline: {
           ...previous.timeline,
           ...(turnTimings === undefined ? {} : { turnTimings }),
-          nodes: [
-            ...older.timeline.nodes.filter((node) => !currentIds.has(node.id)),
-            ...previous.timeline.nodes,
-          ],
+          nodes,
           nodeChangeStart: 0,
         },
         hasMore: older.hasMore,
         sources: new Map([...older.sources, ...previous.sources]),
-        rawChars: new Map([...older.rawChars, ...previous.rawChars]),
+        rawChars,
         omitted: new Set([...older.omitted, ...previous.omitted]),
         facts: [
           ...new Map([...older.facts, ...previous.facts].map((fact) => [fact.id, fact])).values(),

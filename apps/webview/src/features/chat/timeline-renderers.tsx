@@ -92,6 +92,7 @@ function renderNode(
       return (
         <ToolCallCollection
           tools={[node]}
+          transcriptView={transcriptView}
           expanded={expanded}
           onExpandedChange={setExpanded}
           translate={t}
@@ -888,6 +889,7 @@ function renderAssistantBlocks(
         ) : (
           <ToolCallCollection
             tools={tools}
+            transcriptView={transcriptView}
             expanded={expanded}
             onExpandedChange={setExpanded}
             translate={t}

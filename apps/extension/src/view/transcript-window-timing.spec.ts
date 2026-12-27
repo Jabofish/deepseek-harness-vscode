@@ -11,6 +11,48 @@ const row = (sequence: number, event: BackendEvent): SessionHistoryEvent => ({
 })
 
 describe('Turn timing pagination', () => {
+  it.each([false, true])(
+    'recovers a split tool start without replacing its result (child: %s)',
+    async (child) => {
+      const tool = { id: 'call', name: 'read', category: 'read', title: 'Read', metadata: {} } as const
+      const startedAt = '2026-12-23T00:00:00.000Z'
+      const completedAt = '2026-12-23T00:00:01.250Z'
+      const service = new TranscriptWindowService({
+        read: () =>
+          Promise.resolve({
+            events: [
+              row(10, { type: 'tool.updated', sessionId, tool: { ...tool, status: 'running', startedAt } }),
+            ],
+            hasMore: false,
+          }),
+        publicValue: (value) => sanitizePublicValue(value),
+        post: () => Promise.resolve(true),
+      })
+      try {
+        const result = { ...tool, status: 'completed', completedAt, outputSummary: 'result' } as const
+        const current = service.installPage(
+          sessionId,
+          {
+            events: [row(90, { type: 'tool.updated', sessionId, tool: result })],
+            hasMore: true,
+            beforeSequence: 50,
+          },
+          service.begin(sessionId, child),
+        )
+        const expanded = await service.navigate(
+          sessionId,
+          'older',
+          current.revision,
+          new AbortController().signal,
+        )
+        expect(expanded.nodes).toMatchObject([{ kind: 'tool', tool: { ...result, startedAt } }])
+        expect(current.nodes[0]).not.toHaveProperty('tool.startedAt')
+      } finally {
+        service.dispose()
+      }
+    },
+  )
+
   it('preserves turn.started when its timing record is split across transcript pages', async () => {
     const read = vi
       .fn<

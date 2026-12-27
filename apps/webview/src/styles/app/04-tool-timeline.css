@@ -410,6 +410,19 @@
   min-width: 0;
 }
 
+.dsh-timeline__tool-timing {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  column-gap: var(--dsh-space-2);
+  min-width: 0;
+  color: var(--dsh-muted);
+  font-size: var(--dsh-font-size-xs);
+  line-height: var(--dsh-line-height-body);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .dsh-timeline__tool-subcalls {
   display: flex;
   flex-direction: column;
