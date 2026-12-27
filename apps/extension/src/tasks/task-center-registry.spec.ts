@@ -336,6 +336,32 @@ describe('TaskCenterRegistry', () => {
     expect(tasks.every((task) => task.workspaceFolderId === 'folder-1')).toBe(true)
   })
 
+  it('shares one fallback time across current-session rows without replacing source times', async () => {
+    const [summary] = (await backend().sessions.list()).items
+    const session = { ...summary!, createdAt: '' }
+    const current = backend({ session })
+    let time = 2_000
+    const registry = new TaskCenterRegistry({ now: () => time++ })
+    registry.attach(current, () => 'folder-1')
+    try {
+      current.events.emit({
+        type: 'question.requested',
+        question: { id: 'q', sessionId: session.id, prompt: 'Continue?', allowFreeText: true },
+      })
+      const rows = await registry.list({ sessionId: session.id })
+      expect(rows.map(({ kind, updatedAt }) => [kind, updatedAt])).toEqual([
+        ['session', Date.parse(session.updatedAt)],
+        ['goal', 2_000],
+        ['interaction', 2_000],
+        ['subagent', 2_000],
+        ['job', 1],
+      ])
+      expect(rows[0]?.startedAt).toBe(2_000)
+    } finally {
+      registry.dispose()
+    }
+  })
+
   it('keeps readable workspace tasks bounded when one task metadata read fails', async () => {
     const background: SessionSummary = {
       id: 'session-2',
@@ -485,16 +511,22 @@ describe('TaskCenterRegistry', () => {
   it('only grants workspace lookup for rows on the published page', async () => {
     const [summary] = (await backend().sessions.list()).items
     const current = backend({ sessions: [summary!, { ...summary!, id: 'second' }] })
-    const registry = new TaskCenterRegistry({ resolveSessionWorkspaceFolderId: () => 'folder-1' })
+    let time = Date.parse(summary!.updatedAt) + 1
+    const now = vi.fn(() => time)
+    const registry = new TaskCenterRegistry({ now, resolveSessionWorkspaceFolderId: () => 'folder-1' })
     registry.attach(current, () => 'folder-1')
     try {
       const [shown] = await registry.list({ scope: 'workspace', limit: 1 })
+      expect(shown?.taskId).toBe('goal:second:goal-1')
       expect(await registry.get(shown!.taskId)).toBe(shown)
       const hidden = shown!.sessionId === summary!.id ? 'second' : summary!.id
       await expect(registry.get('session:' + hidden)).rejects.toMatchObject({ code: 'TASK_NOT_OWNED' })
+      // The first scan fits in one millisecond; the next crosses a tick on every read.
+      now.mockImplementation(() => ++time)
       const [next] = await registry.list({ scope: 'workspace', limit: 1, cursor: '1' })
       expect(await registry.get(next!.taskId)).toBe(next)
       await expect(registry.get(shown!.taskId)).rejects.toMatchObject({ code: 'TASK_NOT_OWNED' })
+      expect(next?.taskId).toBe('goal:session-1:goal-1')
     } finally {
       registry.dispose()
     }
