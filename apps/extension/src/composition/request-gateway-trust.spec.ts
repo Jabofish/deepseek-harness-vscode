@@ -45,7 +45,6 @@ function buildGateway(isTrusted: boolean): {
   permissionOwnership: ReturnType<typeof vi.fn<() => Promise<void>>>
   questionOwnership: ReturnType<typeof vi.fn<() => Promise<void>>>
   goalOwnership: ReturnType<typeof vi.fn<() => Promise<string>>>
-  transcript: ReturnType<typeof transcriptWindowFixture>
   replaceGoals: () => void
   replaceInteractionRepository: () => void
   reassignPermission: () => void
@@ -61,7 +60,6 @@ function buildGateway(isTrusted: boolean): {
   const permissionOwnership = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
   const questionOwnership = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
   const goalOwnership = vi.fn<() => Promise<string>>().mockResolvedValue('s1')
-  const transcript = transcriptWindowFixture()
   let goals = {
     sessionForGoal: () => 's1',
     update: (_id: string, _update: unknown, _signal: AbortSignal, owner: string) => {
@@ -100,7 +98,7 @@ function buildGateway(isTrusted: boolean): {
     postEvent: () => Promise.resolve(true),
     postEventTo: () => Promise.resolve(true),
     surfaces: new WebviewSurfaceRegistry(),
-    transcript,
+    transcript: transcriptWindowFixture(),
     sessionWatch: sessionWatchFixture(),
     post: (message: unknown) => {
       sent.push(message as Sent)
@@ -157,7 +155,6 @@ function buildGateway(isTrusted: boolean): {
     permissionOwnership,
     questionOwnership,
     goalOwnership,
-    transcript,
     replaceGoals: () => {
       goals = { ...goals }
     },
@@ -235,9 +232,8 @@ describe('request gateway workspace trust refusal', () => {
     'keeps %s bound to the initiating view after asynchronous checks',
     async (type) => {
       const trusted = buildGateway(true)
-      const active = vi
-        .spyOn(trusted.transcript.forSurface('editor'), 'activeSessionId')
-        .mockReturnValue('s1')
+      const { sessionNavigation } = trusted.gateway
+      sessionNavigation.select('s1', 'editor')
       const submit = (requestId: string): Promise<void> =>
         trusted.gateway.router.handle(
           {
@@ -255,11 +251,15 @@ describe('request gateway workspace trust refusal', () => {
           'editor',
         )
       trusted.goalOwnership.mockImplementationOnce(() => {
-        active.mockReturnValue('fork')
+        sessionNavigation.select('fork', 'editor')
         return Promise.resolve('s1')
       })
       await submit('moved')
-      active.mockReturnValue('s1')
+      trusted.goalOwnership.mockImplementationOnce(() => {
+        sessionNavigation.select('s1', 'editor')
+        return Promise.resolve('s1')
+      })
+      await submit('not-selected-at-start')
       trusted.goalOwnership.mockImplementationOnce(() => {
         trusted.replaceGoals()
         return Promise.resolve('s1')
@@ -272,6 +272,7 @@ describe('request gateway workspace trust refusal', () => {
       await submit('revoked')
       expect(trusted.controls).toEqual([])
       expect(trusted.sent.map((reply) => reply.error?.code)).toEqual([
+        'RESOURCE_NOT_OWNED',
         'RESOURCE_NOT_OWNED',
         'RESOURCE_NOT_OWNED',
         'PERMISSION_DENIED',

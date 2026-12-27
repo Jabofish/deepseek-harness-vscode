@@ -1005,6 +1005,9 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
     }
     if (request.type === 'goal.update' || request.type === 'goal.clear') {
       const { goalId, sessionId } = request.payload
+      // The transcript buffers the next open before it is accepted. Only the
+      // confirmed selection may own a write, both before and after the lookup.
+      const selected = surfaceId === undefined ? undefined : sessionNavigation.selectionForSurface(surfaceId)
       const { goals } = backendService.requireBackend()
       const owner = await requireOwnedGoal(goalId, signal, sessionId)
       signal.throwIfAborted()
@@ -1013,8 +1016,7 @@ export function createRequestGateway(deps: RequestGatewayDependencies): RequestG
         backendService.requireBackend().goals !== goals ||
         goals.sessionForGoal?.(goalId, sessionId) !== owner ||
         (surfaceId !== undefined &&
-          (!deps.transcript.hasSurface(surfaceId) ||
-            deps.transcript.forSurface(surfaceId).activeSessionId() !== owner))
+          (selected !== owner || sessionNavigation.selectionForSurface(surfaceId) !== owner))
       )
         throw new AppError({
           code: 'RESOURCE_NOT_OWNED',

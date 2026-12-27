@@ -25,6 +25,7 @@ const host = vi.hoisted(() => {
     listSubagentHistory: vi.fn<() => Promise<SubagentHistoryPage>>(),
     prepareEditor: vi.fn<(sessionId: string, signal: AbortSignal, surfaceId: string) => Promise<void>>(),
     releaseTaskSurface: vi.fn<(surfaceId: string) => void>(),
+    writeGoal: vi.fn<(sessionId: string) => void>(),
     handleFeatureRequest: vi.fn<FeatureRequestHandler['handleFeatureRequest']>(),
     sendPrompt: vi.fn<(input: unknown, mode: string, signal: AbortSignal) => Promise<void>>(),
     commands: [] as string[],
@@ -208,6 +209,7 @@ function buildGateway(): Harness {
   host.listSubagentHistory.mockReset().mockResolvedValue({ events: [], hasMore: false })
   host.prepareEditor.mockReset().mockResolvedValue(undefined)
   host.releaseTaskSurface.mockReset()
+  host.writeGoal.mockReset()
   host.handleFeatureRequest.mockReset().mockResolvedValue(undefined)
   host.sendPrompt.mockReset().mockResolvedValue(undefined)
   host.sessionGate = undefined
@@ -253,6 +255,10 @@ function buildGateway(): Harness {
           blankSessionReuse: host.reuseBlank,
         },
       }
+    },
+    goals: {
+      sessionForGoal: (_id: string, sessionId: string) => sessionId,
+      update: (_id: string, _patch: unknown, _signal: AbortSignal, owner: string) => host.writeGoal(owner),
     },
     sessions: {
       rename: host.rename,
@@ -346,7 +352,12 @@ function buildGateway(): Harness {
     listCurrentWorkspaces: () => Promise.resolve([{ id: 'w1', sessionIds: ['session-1'] }]),
     ensureCurrentWorkspace: () => Promise.resolve({ id: 'w1' }),
     modelUseCases: { resolveSessionConfiguration: () => Promise.resolve(detail('new').configuration) },
-    advancedUseCases: { listSubagentHistory: host.listSubagentHistory },
+    // Both sessions own a fork of the same Goal in this workspace.
+    requireOwnedGoal: (_id: string, _signal: AbortSignal, owner: string) => Promise.resolve(owner),
+    advancedUseCases: {
+      listSubagentHistory: host.listSubagentHistory,
+      clearGoal: (_id: string, _signal: AbortSignal, owner: string) => host.writeGoal(owner),
+    },
     sessionUseCases: {
       sendPrompt: host.sendPrompt,
       setArchived: host.setArchived,
@@ -855,6 +866,46 @@ describe('request gateway editor surface routes', () => {
     expect(harness.sent.find((message) => message.requestId === 'child-open')?.ok).toBe(true)
     expect(host.releaseTaskSurface.mock.calls).toEqual([['sidebar'], ['sidebar'], ['sidebar']])
   })
+
+  it.each([
+    ['goal.update', true],
+    ['goal.update', false],
+    ['goal.clear', true],
+    ['goal.clear', false],
+  ] as const)(
+    'binds %s to the confirmed session while opening a fork (success: %s)',
+    async (type, success) => {
+      harness.openSidebar()
+      const { router } = harness.gateway
+      const submit = async (id: string, sessionId: string): Promise<void> => {
+        const payload = { goalId: 'shared', sessionId, ...(type === 'goal.update' ? { title: 'Edit' } : {}) }
+        await router.handle(request(type, id, payload), 'sidebar')
+      }
+      await router.handle(request('session.open', 'first', { sessionId: 'a' }), 'sidebar')
+      if (!success) harness.rejectSession('b')
+      const gate = deferred()
+      host.sessionGate = gate.promise
+      const opening = router.handle(request('session.open', 'switch', { sessionId: 'b' }), 'sidebar')
+      try {
+        expect(harness.transcript.forSurface('sidebar').activeSessionId()).toBe('b')
+        await submit('pending', 'b')
+        await submit('visible', 'a')
+        expect(harness.sent.find((reply) => reply.requestId === 'pending')?.error?.code).toBe(
+          'RESOURCE_NOT_OWNED',
+        )
+        expect(harness.sent.find((reply) => reply.requestId === 'visible')?.ok).toBe(true)
+        expect(host.writeGoal.mock.calls).toEqual([['a']])
+      } finally {
+        gate.resolve()
+        await opening
+      }
+      expect(harness.sent.find((reply) => reply.requestId === 'switch')?.ok).toBe(success)
+      const accepted = success ? 'b' : 'a'
+      await submit('after', accepted)
+      expect(harness.sent.find((reply) => reply.requestId === 'after')?.ok).toBe(true)
+      expect(host.writeGoal.mock.calls).toEqual([['a'], [accepted]])
+    },
+  )
 
   it('keeps tasks bound to the accepted session while the next open is pending or rejected', async () => {
     harness.openSidebar()
