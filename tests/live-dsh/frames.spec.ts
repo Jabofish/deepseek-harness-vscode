@@ -369,6 +369,16 @@ async function modelSelectionFrame(
 /** `session.fork` on a published Session: a distinct Session, or a business refusal. */
 async function forkFrame(backend: DshBackend, session: SessionDetail, steps: string[]): Promise<void> {
   const forked = await frame('session.fork on a published session', () => backend.sessions.fork(session.id))
+  const { protocolVersion } = backend.connection.capabilities
+  if (protocolVersion === 'rc402' || protocolVersion === 'alpha411') {
+    // Without atSeq, SessionCommands.fork requires a stored turn/end. The
+    // published blank session exists but has no completed turn.
+    expect(forked).toMatchObject({
+      accepted: false,
+      code: 'fork-unavailable',
+      appCode: 'INVALID_CONFIGURATION',
+    })
+  }
   if (!forked.accepted) {
     steps.push(`sessions.fork refused ${forked.code}`)
     return

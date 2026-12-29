@@ -24,6 +24,8 @@ import { Alpha401VersionAdapter } from '../src/versions/alpha401/adapter.js'
 import { Alpha402VersionAdapter } from '../src/versions/alpha402/adapter.js'
 import { Alpha403VersionAdapter } from '../src/versions/alpha403/adapter.js'
 import { Rc401VersionAdapter } from '../src/versions/rc401/adapter.js'
+import { Rc402VersionAdapter } from '../src/versions/rc402/adapter.js'
+import { Alpha411VersionAdapter } from '../src/versions/alpha411/adapter.js'
 import {
   candidate,
   endpoint,
@@ -46,6 +48,8 @@ const releases: readonly {
   { AdapterBase: Alpha402VersionAdapter, version: '0.4.0-alpha.2', protocol: 'alpha402' },
   { AdapterBase: Alpha403VersionAdapter, version: '0.4.0-alpha.3', protocol: 'alpha403' },
   { AdapterBase: Rc401VersionAdapter, version: '0.4.0-rc.1', protocol: 'rc401' },
+  { AdapterBase: Rc402VersionAdapter, version: '0.4.0-rc.2', protocol: 'rc402' },
+  { AdapterBase: Alpha411VersionAdapter, version: '0.4.1-alpha.1', protocol: 'alpha411' },
   { AdapterBase: Rc303VersionAdapter, version: '0.3.0-rc.3', protocol: 'rc303' },
   { AdapterBase: Rc302VersionAdapter, version: '0.3.0-rc.2', protocol: 'rc302' },
   { AdapterBase: Rc301VersionAdapter, version: '0.3.0-rc.1', protocol: 'rc301' },
@@ -111,6 +115,9 @@ describe.each(releases)('published upstream $version', ({ AdapterBase, version: 
         '0.4.0-alpha.3',
         '0.4.0-rc.1',
         '0.4.0-rc.2',
+        '0.4.0-rc.3',
+        '0.4.1-alpha.1',
+        '0.4.1-alpha.2',
         '0.4.0',
         '0.3.0-rc.6',
       ].filter((v) => v !== release),

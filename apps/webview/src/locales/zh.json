@@ -1153,6 +1153,8 @@
   "settings.providerCreateIncomplete": "服务商配置尚未完成。",
   "settings.providerCreateMalformed": "无法确认服务商是否已添加，请刷新列表后检查。",
   "settings.retryProviderCredential": "重新配置 API Key",
+  "settings.autoDefaultConfirm": "将 Auto 设为默认权限",
+  "settings.autoDefaultPrompt": "新会话将在没有沙箱隔离的环境中运行。Auto 使用实验性自动审查器，可能在未询问你的情况下误批危险操作。",
   "settings.fullAccessAria": "确认完全访问",
   "settings.fullAccessPrompt": "完全访问允许代理无需询问即可使用所有工具。确认设为默认值吗？",
   "settings.fullAccessAck": "我了解完全访问将移除权限询问。",

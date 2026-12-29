@@ -137,6 +137,7 @@ function mapRpcError(code: string): AppErrorCode {
     case 'command-error':
     case 'session-conflict':
     case 'title-invalid':
+    case 'workspace/installation-directory':
     case 'workspace-invalid-path':
     case 'workspace-name-conflict':
     case 'workspace-move-invalid':
@@ -274,6 +275,8 @@ function safeRpcMessage(
         return known[code] ?? `DSH method ${method} failed.`
     }
   }
+  if (code === 'workspace/installation-directory')
+    return 'DSH updates replace files in the installation directory. Choose another workspace directory.'
   const fallback = known[code] ?? `DSH method ${method} failed.`
   const detail = safeRpcDiagnostic(message)
   if (detail === undefined || detail === fallback) return fallback

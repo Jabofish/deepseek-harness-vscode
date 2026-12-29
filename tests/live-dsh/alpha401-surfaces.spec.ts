@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, it, vi } from 'vitest'
 import type { DshBackend } from '@dsh-vscode/domain'
+import { AccountLifecycleUseCases } from '../../packages/application/src/use-cases/account-lifecycle-use-cases.js'
 import { scopedSchedule } from '../../apps/extension/src/schedules/schedule-scope.js'
 import { dsh040Protocols, isDsh040 } from '../dsh-040-versions.js'
 import { canConnect, LIVE_TIMEOUT_MS, startManagedRuntime } from './harness.js'
@@ -14,12 +15,34 @@ const enabled = process.env.DSH_LIVE_SMOKE === '1' && protocol !== undefined
 const search = 'lighthouse'
 const title = 'Fixture lighthouse review'
 
+// packages/account/{deepseek-account,deepseek-account-notifications}/src/index.ts
+// on the pinned releases below: signed-out calls never contact the account API.
+async function checkSignedOutNotifications(backend: DshBackend, namespace: string): Promise<void> {
+  if (!backend.account) throw new Error('Missing account lifecycle repository')
+  const account = new AccountLifecycleUseCases(backend.account)
+  expect(account.supportsNotifications).toBe(true)
+  expect(await account.getState()).toMatchObject({ status: 'signed-out' })
+  const client = { version, locale: 'en', timezoneOffsetSeconds: 0 }
+  const requests = vi.spyOn(AlphaLoopbackApiClient.prototype, 'remoteRequest')
+  try {
+    expect(await account.readNotifications(client)).toBeNull()
+    expect(await account.reportNotificationEvent('fixture-notice', 'displayed', client)).toBe(false)
+    expect(
+      requests.mock.calls.map(([method]) => method).filter((method) => method.includes('Notification')),
+    ).toEqual([`${namespace}/getNotifications`, `${namespace}/reportNotificationEvent`])
+  } finally {
+    requests.mockRestore()
+  }
+}
+
 /**
  * packages/api/session-controller/src/{index,types,list}.ts: searchStream,
- * SessionSearchStreamRequest and SessionSearchFrame. Title hits are new in:
+ * SessionSearchStreamRequest and SessionSearchFrame. Releases with title hits:
  * dsh-v0.4.0-alpha.2 22f5e5ba5fe4990824a6d5101e75d752763d9ac0
  * dsh-v0.4.0-alpha.3 aea4633933c8dbe57e6f1dec92d368e28f117ce4
  * dsh-v0.4.0-rc.1    a27af8b2726eccfcbdbffc1c79b5100248bb81bc
+ * dsh-v0.4.0-rc.2    29eacede0b60be1d4943f53ab40854d55a207ffd
+ * dsh-v0.4.1-alpha.1 c66d0951286d8351e85186dc50d660ae2703ba4c
  */
 async function checkStreamedSearch(
   backend: DshBackend,
@@ -79,6 +102,11 @@ it.skipIf(!enabled)(
         protocolVersion: protocol,
         compatibilityMode: 'exact',
       })
+      if (protocol === 'rc402' || protocol === 'alpha411')
+        await checkSignedOutNotifications(
+          backend,
+          protocol === 'alpha411' ? 'accountNotifications' : 'account',
+        )
       const settings = await backend.settings.readSnapshot()
       expect(settings.schema.namespaces.length).toBeGreaterThan(0)
       const primary = runtime.snapshot.workspace

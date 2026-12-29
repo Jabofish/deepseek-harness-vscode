@@ -198,6 +198,24 @@ describe.skipIf(!enabled)('native transcript delivery recovery', () => {
           { timeout: 15_000, interval: 250 },
         )
       }
+      const { protocolVersion } = backend.connection.capabilities
+      if (protocolVersion === 'rc402' || protocolVersion === 'alpha411') {
+        // packages/api/session-controller/src/fork-cut.ts: the default cut
+        // includes standalone events after turn/end. Fork after the search
+        // assertion because the child will also contain the fixture answer.
+        const title = 'Renamed after the completed turn'
+        await backend.sessions.rename(session.id, title)
+        const child = await backend.sessions.fork(session.id)
+        expect(child.id).not.toBe(session.id)
+        const inherited = await backend.sessions.history(child.id)
+        const replyIndex = inherited.events.findIndex(
+          ({ event }) => event.type === 'message.completed' && event.markdown === answer,
+        )
+        expect(replyIndex).toBeGreaterThanOrEqual(0)
+        expect(
+          inherited.events.findIndex(({ event }) => event.type === 'session.title' && event.title === title),
+        ).toBeGreaterThan(replyIndex)
+      }
       console.info(
         `[dsh-live-delivery] ${version}: native append/persistence -> Adapter event -> Host retained reply -> recovered delivery passed; no model call`,
       )

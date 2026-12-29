@@ -64,7 +64,10 @@ export class Rc222AccountLifecycleRepository extends Alpha215AccountLifecycleRep
     ) => this.reportNotificationEvent(id, event, client, signal),
   }
   private readonly revision: () => number
-  public constructor(private readonly remote: AccountRemoteTransport) {
+  public constructor(
+    private readonly remote: AccountRemoteTransport,
+    private readonly notificationService: 'account' | 'accountNotifications' = 'account',
+  ) {
     let revision = 0
     super({
       remoteRequest: (endpoint, args, signal) => remote.remoteRequest(endpoint, args, signal),
@@ -122,9 +125,10 @@ export class Rc222AccountLifecycleRepository extends Alpha215AccountLifecycleRep
     client: AccountClientMetadata,
     signal?: AbortSignal,
   ): Promise<AccountNotificationBatch | null> {
+    const endpoint = `${this.notificationService}/getNotifications`
     const value = unwrapRpcResultValue<unknown>(
-      await this.remote.remoteRequest('account/getNotifications', { client }, signal),
-      'account/getNotifications',
+      await this.remote.remoteRequest(endpoint, { client }, signal),
+      endpoint,
     )
     if (value === null) return null
     const result = batchSchema.safeParse(value)
@@ -153,9 +157,10 @@ export class Rc222AccountLifecycleRepository extends Alpha215AccountLifecycleRep
   ): Promise<boolean> {
     if (!identifier.safeParse(id).success || !['displayed', 'cta_clicked', 'dismissed'].includes(event))
       throw malformed()
+    const endpoint = `${this.notificationService}/reportNotificationEvent`
     const value = unwrapRpcResultValue<unknown>(
-      await this.remote.remoteRequest('account/reportNotificationEvent', { id, event, client }, signal),
-      'account/reportNotificationEvent',
+      await this.remote.remoteRequest(endpoint, { id, event, client }, signal),
+      endpoint,
     )
     if (typeof value !== 'boolean') throw malformed()
     return value

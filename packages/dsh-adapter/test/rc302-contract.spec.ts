@@ -7,6 +7,8 @@ import { Alpha401VersionAdapter } from '../src/versions/alpha401/adapter.js'
 import { Alpha402VersionAdapter } from '../src/versions/alpha402/adapter.js'
 import { Alpha403VersionAdapter } from '../src/versions/alpha403/adapter.js'
 import { Rc401VersionAdapter } from '../src/versions/rc401/adapter.js'
+import { Rc402VersionAdapter } from '../src/versions/rc402/adapter.js'
+import { Alpha411VersionAdapter } from '../src/versions/alpha411/adapter.js'
 import { Rc302VersionAdapter } from '../src/versions/rc302/adapter.js'
 import {
   alpha301BlockingApprovalRememberFrame,
@@ -106,8 +108,10 @@ describe.each([
   [Alpha402VersionAdapter, '0.4.0-alpha.2', 'alpha402'],
   [Alpha403VersionAdapter, '0.4.0-alpha.3', 'alpha403'],
   [Rc401VersionAdapter, '0.4.0-rc.1', 'rc401'],
+  [Rc402VersionAdapter, '0.4.0-rc.2', 'rc402'],
+  [Alpha411VersionAdapter, '0.4.1-alpha.1', 'alpha411'],
 ] as const)('%s exact contract', (Adapter, version, protocol) => {
-  const historyRemote = version.startsWith('0.4.0-') ? 'session/events' : 'session/page'
+  const historyRemote = version.startsWith('0.4.') ? 'session/events' : 'session/page'
   it('reads change rows, older pages and saved selections without a follow snapshot', async () => {
     const calls: unknown[] = []
     const adapter = new Adapter(

@@ -12,7 +12,7 @@
 
 ## 上游来源与安装默认
 
-本仓库记录的最新发布包为 `@deepseek-ai/dsh@0.4.0-rc.1`，扩展引导安装默认包为 `@deepseek-ai/dsh@0.4.0-rc.1`。两个值分别由 `LATEST_PUBLISHED_DSH_VERSION` 和 `DEFAULT_INSTALL_DSH_VERSION` 维护。适配时 npm 的 `latest` 仍指向 `0.3.0-rc.5`，引导安装使用精确版本，不跟随该标签。
+本仓库记录的最新发布包为 `@deepseek-ai/dsh@0.4.1-alpha.1`，扩展引导安装默认包为 `@deepseek-ai/dsh@0.4.0-rc.2`。两个值分别由 `LATEST_PUBLISHED_DSH_VERSION` 和 `DEFAULT_INSTALL_DSH_VERSION` 维护。引导安装使用精确版本，不跟随 npm 的 `latest` 标签。
 
 安装和更新检查所选包的 Node 版本要求，并验证 npm 全局启动器报告的精确版本，独立于用户配置和 PATH 中的运行时。启动器验证失败时，可在设置中重装该包。隔离运行方法见[质量流程](quality.md)，验收状态见[能力矩阵](capability-matrix.md)。
 
@@ -68,7 +68,9 @@
 | `0.4.0-alpha.1`                                                                     | `alpha401`                                      | 会话历史改用 `session/events`，适配工作区环境与项目定时任务。 Node `^24.22.3 \|\| >=26.13.1`                                                                          |
 | `0.4.0-alpha.2`                                                                     | `alpha402`                                      | 会话内容搜索由 `session/search` 改为 `session/searchStream`。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                                  |
 | `0.4.0-alpha.3`                                                                     | `alpha403`                                      | 沿用 `alpha402` 的流式搜索与 Session V4 历史契约。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                                             |
-| `0.4.0-rc.1`                                                                        | `rc401`                                         | 沿用 `alpha402` 的流式搜索与 Session V4 历史契约。引导安装默认版本。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                           |
+| `0.4.0-rc.1`                                                                        | `rc401`                                         | 沿用 `alpha402` 的流式搜索与 Session V4 历史契约。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                                             |
+| `0.4.0-rc.2`                                                                        | `rc402`                                         | 引导安装默认版本。沿用流式搜索和 Session V4 历史；账户通知走 `account`。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                       |
+| `0.4.1-alpha.1`                                                                     | `alpha411`                                      | 最新记录版本。账户通知迁至 `accountNotifications`；新增准入状态和安装目录保护。Node 要求为 `^24.22.3 \|\| >=26.13.1`。                                                |
 
 `0.1.7-rc.2` 的固定源码是 [tag `dsh-v0.1.7-rc.2`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.1.7-rc.2)，提交 `477b4f420553e8a52c2fbccc464d7561b239c443`。其他新增版本也必须在 fixture 注明 tag、commit、文件和类型；版本身份、schema、错误词汇、启动参数与能力声明一起核对。
 
@@ -315,6 +317,32 @@ Adapter 消费的 Gateway、Session V4、Host 模型与桌面文件 Remote、预
 上游 `workspaceFiles` 改用 [`WorkspaceLocation`](https://github.com/deepseek-ai/deepseek-harness/blob/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/packages/api/workspace-files/src/types.ts)（`path`、可选的 `hostId`），不扩大编辑器文件访问权限。[`WorkspaceRegistry.deleteSession`](https://github.com/deepseek-ai/deepseek-harness/blob/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/packages/workspace/workspace/src/index.ts) 是上游内部操作，不是 [Workspace Controller](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/api/workspace-controller/src/index.ts) 公开的永久删除会话接口。
 
 隔离运行测试逐版覆盖标题命中、空结果、归档会话、工作区隔离及历史读取。这些测试不能替代 VS Code 界面验收，相关能力保持 `PARTIAL`。
+
+### `0.4.0-rc.2` / `0.4.1-alpha.1`
+
+[dsh-v0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/tree/29eacede0b60be1d4943f53ab40854d55a207ffd) · [dsh-v0.4.1-alpha.1](https://github.com/deepseek-ai/deepseek-harness/tree/c66d0951286d8351e85186dc50d660ae2703ba4c)
+
+[Rc402VersionAdapter](../packages/dsh-adapter/src/versions/rc402/adapter.ts) 和 [Alpha411VersionAdapter](../packages/dsh-adapter/src/versions/alpha411/adapter.ts) 分别只接纳各自的精确版本，均不参与未知版本回退。[RC.2](https://github.com/deepseek-ai/deepseek-harness/blob/29eacede0b60be1d4943f53ab40854d55a207ffd/apps/cli/package.json) 和 [Alpha.1](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/apps/cli/package.json) 的 CLI 都以 `lib/bin.js` 启动 `dsh`。
+
+[RC.2 Session Controller](https://github.com/deepseek-ai/deepseek-harness/blob/29eacede0b60be1d4943f53ab40854d55a207ffd/packages/api/session-controller/src/index.ts) 和 [Alpha.1 Session Controller](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/api/session-controller/src/index.ts) 都用一元 `session/events` 读取 Session V4 历史，在 [Gateway](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/api/gateway/src/stream-protocol.ts) 的 `/api/remote.mux` 上使用 `session/follow` 和 `session/searchStream`。搜索仍返回零个或多个 `matches` 批次和一个 `done` 终帧。两者都公开 [`session/fork`](https://github.com/deepseek-ai/deepseek-harness/blob/29eacede0b60be1d4943f53ab40854d55a207ffd/packages/api/session-controller/src/commands.ts)：`atSeq` 指定包含该事件的切点，省略时取最近一次已完成的回合；没有符合条件的切点返回 `session/fork-unavailable`。
+
+**破坏性变更：账户通知。** [RC.2 账户服务](https://github.com/deepseek-ai/deepseek-harness/blob/29eacede0b60be1d4943f53ab40854d55a207ffd/packages/account/deepseek-account/src/index.ts) 的三个方法在 [Alpha.1 的账户服务](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/account/deepseek-account/src/index.ts) 中已移除，改由[独立通知服务](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/account/deepseek-account-notifications/src/index.ts) 提供。仅通知更换命名空间；登录、`account/getProfile`、`account/getBalance`、`account/watch` 和 `account/watchExpiry` 保持原路由。
+
+| `rc402`                           | `alpha411`                                     | `args`                  | 返回值                             |
+| --------------------------------- | ---------------------------------------------- | ----------------------- | ---------------------------------- |
+| `account/getNotifications`        | `accountNotifications/getNotifications`        | `{ client }`            | `AccountNotificationBatch \| null` |
+| `account/getNotificationContent`  | `accountNotifications/getNotificationContent`  | `{ id, client }`        | `AccountNotification \| null`      |
+| `account/reportNotificationEvent` | `accountNotifications/reportNotificationEvent` | `{ id, event, client }` | `boolean`                          |
+
+扩展读取通知列表并上报交互，按版本选择路由。未登录或授权在请求期间失效时，读取返回 `null`，上报返回 `false`。[Gateway](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/api/gateway/src/index.ts) 找不到已导出的方法时可返回 `gateway/invocation-unavailable`。不能把路由错误当成空列表，也不能切换命名空间重放上报。
+
+**Alpha.1 的其他差异：**
+
+- [输入回执](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/api/session-controller/src/commands.ts)：`session/prompt` 保留 `{ accepted: true }`，直接进入步骤处理时可附 `admitted: true`。这不代表已写入 `user/message`；重复的 `requestId` 也可只返回 `accepted`。[新增的 `admitting` 投影](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent-loop/src/inbox.ts) 与 `session/control` 中的 `inbox` 并存，包含正在准入的消息和最近最多 16 条 `settled` 记录（`id`、可选 `rpcId`、`outcome` 为 `committed` 或 `canceled`、`seq`）。
+- [安装目录保护](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/api/workspace-controller/src/commands.ts)：Host 配置了 Windows 安装目录时，`workspace/create` 在该目录及其子目录新建工作区、`workspace/updateEnvironment` 新增其中的目录，未经确认都会返回 `workspace/installation-directory`。已有工作区和已保留的目录不受此限制。`workspace/checkResources` 可附加 `insideInstallationDirectory`。不得自动补发 `acceptInstallationDirectory: true`，也不得向 Webview 转发错误中的绝对路径。
+- [Agent 预设](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/preset/agent-preset-registry/src/index.ts)：Web 配置的默认值从 [RC.2 的 `standard`](https://github.com/deepseek-ai/deepseek-harness/blob/29eacede0b60be1d4943f53ab40854d55a207ffd/packages/bundle/web-app/cordis.patch.yml) 改为 [Alpha.1 的 `ptc`](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/bundle/web-app/cordis.patch.yml)；`standard` 属于 Legacy，`minimal` 隐藏。`agentPresets/list` 的 `presets` 不再列出隐藏项，可另带 `legacyEnabled`、`legacyIds`、`unavailable`。历史标识 `cordis` 仅在没有同名声明时解析为 `standard`。隐藏项的显示信息不代表可选。
+- [权限目录](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/interaction/permission-presets/src/index.ts)：`permissionPresets/catalog` 的 `defaultOptions` 可包含已加载的 `auto`。标有 `requiresConfirmation: true` 的选项需要风险确认；无法展示警告时不提供该选项。
+- [浏览器端解码](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/client/connection/src/client/rpc.ts)：一元 Remote 返回值中的二进制附件由 `Uint8Array` 改为 `Blob`。依赖旧返回类型的浏览器调用方需要调整；这不改变扩展的 JSON 搜索帧。
 
 ### 历史 master 预适配
 

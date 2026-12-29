@@ -4,6 +4,20 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 历史条目描述对应版本，`Unreleased` 不代表已经发布；当前使用方式、兼容范围和可下载资产分别以上述入口为准。
 
+## 0.5.4
+
+### Changes
+
+- Added exact support and package integrity records for DSH `0.4.0-rc.2` and `0.4.1-alpha.1`. Guided installation defaults to `0.4.0-rc.2`; choose the Alpha explicitly in Settings.
+- Confirm Auto before making it the default permission for new sessions. You can switch back to a more restrictive preset without confirming Auto again.
+- On Alpha, account notifications use the new service. Pending prompt text and automatic review details stay out of generic session updates. If DSH rejects a workspace inside its installation directory, choose a different folder.
+
+### 更新内容
+
+- 新增 DSH `0.4.0-rc.2` 和 `0.4.1-alpha.1` 的精确适配及软件包完整性校验记录。引导安装默认使用 `0.4.0-rc.2`，可在设置中手动选择 Alpha 版。
+- 将 Auto 设为新会话的默认权限前需要确认。切回更严格的权限时，无需再次确认 Auto。
+- Alpha 版的账户通知改用新服务。通用会话更新不再携带准入中的提示词正文或自动审核详情。若 DSH 拒绝在安装目录内创建工作区，插件会提示选择其他文件夹。
+
 ## 0.5.3
 
 ### Changes

@@ -95,6 +95,10 @@ export function apply(ctx) {
         }).catch(error => { state.failure = String(error); state.done = true })
         return {started:true}
       }
+      if (request.op === 'idle') {
+        await agent.whenIdle()
+        return {idle:true}
+      }
       if (request.op === 'hold') {
         await agent.whenIdle()
         agent.steer(createUserMessage({source:{kind:'user'},content:[{type:'text',text:'fixture pre-step gate'}]}))
@@ -379,7 +383,26 @@ describe.skipIf(!enabled)('real DSH question lifecycle in an isolated profile', 
         timeout: 10000,
       })
       expect((await invoke('status', { callId: lateCall })).failure).toBeNull()
-      await invoke('hold')
+      const { protocolVersion } = backend.connection.capabilities
+      if (protocolVersion === 'rc402' || protocolVersion === 'alpha411') {
+        // packages/api/session-controller/src/{commands,types}.ts: an idle
+        // Agent claims this input synchronously. The existing pre-step gate
+        // holds it before generation; only alpha411 reports direct admission.
+        await invoke('idle')
+        const receipt = await transport.remoteRequest('session/prompt', {
+          request: {
+            requestId: randomUUID(),
+            sessionId: session.id,
+            mode: 'steer',
+            content: [{ type: 'text', text: 'fixture pre-step gate' }],
+          },
+        })
+        expect(unwrapRpcResultValue(receipt, 'session/prompt')).toEqual(
+          protocolVersion === 'alpha411' ? { accepted: true, admitted: true } : { accepted: true },
+        )
+      } else {
+        await invoke('hold')
+      }
       await vi.waitFor(async () => expect((await invoke('status')).gate).toBe(true), { timeout: 10000 })
       const lateAnswer = {
         answers: [

@@ -20,7 +20,6 @@ import {
   renderFontSizeControl,
   visibleGeneralRows,
   type DshSettingsState,
-  type RiskPending,
 } from './general-controls.js'
 import {
   DSH_UPDATE_PROGRESS_TOTAL_STAGES,
@@ -36,10 +35,6 @@ import { ActivityPresentationControl } from '../../app/ActivityPresentationContr
 import { EditorIntegrationSettings } from './EditorIntegrationSettings.js'
 
 const LOCALE_OPTIONS: readonly Locale[] = ['en', 'zh']
-
-function isRiskValue(value: string): boolean {
-  return value === 'danger-full-access'
-}
 
 interface GeneralSettingsTabProps {
   readonly props: SettingsDrawerProps
@@ -74,10 +69,6 @@ interface GeneralSettingsTabProps {
   readonly dshSettingsSnapshotFresh: boolean
   readonly retryDshSettings: () => void
   readonly savingPath: string | undefined
-  readonly riskPending: RiskPending | undefined
-  readonly setRiskPending: Dispatch<SetStateAction<RiskPending | undefined>>
-  readonly riskAcknowledged: boolean
-  readonly setRiskAcknowledged: Dispatch<SetStateAction<boolean>>
   readonly saveSetting: (path: string, value: unknown) => void
   readonly saveError: string | undefined
   readonly busyField: string | undefined
@@ -121,10 +112,6 @@ export function GeneralSettingsTab(input: GeneralSettingsTabProps): ReactElement
     dshSettingsSnapshotFresh,
     retryDshSettings,
     savingPath,
-    riskPending,
-    setRiskPending,
-    riskAcknowledged,
-    setRiskAcknowledged,
     saveSetting,
     saveError,
     busyField,
@@ -640,25 +627,7 @@ export function GeneralSettingsTab(input: GeneralSettingsTabProps): ReactElement
                     savingPath !== undefined ||
                     !dshSettingsSnapshotFresh
                   }
-                  riskPending={riskPending?.path === row.path ? riskPending : undefined}
-                  riskAcknowledged={riskAcknowledged}
-                  onPick={(value) => {
-                    if (isRiskValue(value)) {
-                      setRiskAcknowledged(false)
-                      setRiskPending({ path: row.path, value })
-                      return
-                    }
-                    saveSetting(row.path, value)
-                  }}
-                  onConfirmRisk={() => {
-                    if (riskPending === undefined || !riskAcknowledged) return
-                    saveSetting(riskPending.path, riskPending.value)
-                  }}
-                  onRiskAcknowledgedChange={setRiskAcknowledged}
-                  onCancelRisk={() => {
-                    setRiskAcknowledged(false)
-                    setRiskPending(undefined)
-                  }}
+                  onPick={(value) => saveSetting(row.path, value)}
                 />
               ))}
             </ul>

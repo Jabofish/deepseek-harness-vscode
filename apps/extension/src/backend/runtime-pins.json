@@ -26,5 +26,13 @@
   "0.4.0-rc.1": {
     "archive": "eaf28241648509bf3ad284941bfa80487603cc80f654664f317a8c3d11ead6ce",
     "tree": "b9a121226a26044fdba58d33209eab9696d497035ec8bfc3ebadb990e1d740eb"
+  },
+  "0.4.0-rc.2": {
+    "archive": "133eac8e5a8d5b85da6c9d8f1c1197d0d6390f3837a6c80b3d9fc2ed28e66c07",
+    "tree": "f153c66e188f08ff7ade778c96f9d19464c0b41212f2968c860419e2214ad1f3"
+  },
+  "0.4.1-alpha.1": {
+    "archive": "42307a853a5a604aa22c688b7c6462a57e9ad93ccf941d89dca024d6eea34c30",
+    "tree": "f2e7a9d299f10a83aac2853fc4d8c5b925bc39745e0c1f2a9ec74d67b116b944"
   }
 }

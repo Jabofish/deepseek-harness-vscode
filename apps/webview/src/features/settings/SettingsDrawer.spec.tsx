@@ -129,6 +129,36 @@ function dshSettingsFixture(): DshSettingsSnapshot {
   }
 }
 
+function permissionDrawerProps(
+  defaultPreset = 'workspace-write',
+): Pick<
+  Parameters<typeof SettingsDrawer>[0],
+  'permissionDefaultOptions' | 'onLoadDshSettings' | 'onUpdateDshSetting'
+> {
+  const fixture = dshSettingsFixture()
+  const snapshot: DshSettingsSnapshot = {
+    ...fixture,
+    values: { permission: { defaultPreset } },
+    schema: {
+      ...fixture.schema,
+      fields: [
+        {
+          path: 'permission.defaultPreset',
+          label: 'defaultPreset',
+          type: 'string',
+          required: false,
+          restartRequired: false,
+        },
+      ],
+    },
+  }
+  return {
+    permissionDefaultOptions: ['read-only', 'workspace-write', 'danger-full-access', 'auto'],
+    onLoadDshSettings: vi.fn().mockResolvedValue(snapshot),
+    onUpdateDshSetting: vi.fn().mockResolvedValue(undefined),
+  }
+}
+
 function drawerElement(
   overrides: Partial<Parameters<typeof SettingsDrawer>[0]> = {},
   localized = false,
@@ -374,6 +404,67 @@ describe('SettingsDrawer', () => {
     fireEvent.click(confirm)
     await waitFor(() =>
       expect(onUpdateDshSetting).toHaveBeenCalledWith('permission.defaultPreset', 'danger-full-access', 1),
+    )
+  })
+
+  it('requires fresh acknowledgement after cancelling an Auto default', async () => {
+    const props = permissionDrawerProps()
+    renderDrawer(props)
+    const group = within(await screen.findByRole('group', { name: 'Permission' }))
+    const auto = group.getByRole('button', { name: /auto/i })
+    fireEvent.click(auto)
+    expect(props.onUpdateDshSetting).not.toHaveBeenCalled()
+    expect(auto.getAttribute('aria-pressed')).toBe('false')
+    const dialog = within(screen.getByRole('alertdialog', { name: 'Set Auto as default' }))
+    expect(dialog.getByText(/without a sandbox/)).toBeDefined()
+    fireEvent.click(dialog.getByRole('checkbox'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    fireEvent.click(auto)
+    const confirm = screen.getByRole<HTMLButtonElement>('button', { name: 'Set Auto as default' })
+    expect(confirm.disabled).toBe(true)
+    expect(props.onUpdateDshSetting).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.click(confirm)
+    await waitFor(() =>
+      expect(props.onUpdateDshSetting).toHaveBeenCalledExactlyOnceWith('permission.defaultPreset', 'auto', 1),
+    )
+  })
+
+  it('revokes Auto acknowledgement when switching presets or losing the live default option', async () => {
+    document.documentElement.lang = 'zh-CN'
+    const props = permissionDrawerProps()
+    const { rerender } = renderDrawer(props, true)
+    const group = within(await screen.findByRole('group', { name: '权限' }))
+    fireEvent.click(group.getByRole('button', { name: /Auto/ }))
+    const dialog = within(screen.getByRole('alertdialog', { name: '将 Auto 设为默认权限' }))
+    expect(dialog.getByText(/沙箱/)).toBeDefined()
+    fireEvent.click(dialog.getByRole('checkbox'))
+    fireEvent.click(group.getByRole('button', { name: '完全访问' }))
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '确认完全访问' }).disabled).toBe(true)
+    fireEvent.click(group.getByRole('button', { name: /Auto/ }))
+    fireEvent.click(screen.getByRole('checkbox'))
+    rerender(drawerElement({ ...props, permissionDefaultOptions: ['workspace-write'] }, true))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(group.queryByRole('button', { name: /Auto/ })).toBeNull()
+    rerender(drawerElement(props, true))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(props.onUpdateDshSetting).not.toHaveBeenCalled()
+  })
+
+  it('lets users revert an existing Auto default without confirming Auto again', async () => {
+    const props = permissionDrawerProps('auto')
+    renderDrawer(props)
+    const group = within(await screen.findByRole('group', { name: 'Permission' }))
+    expect(group.getByRole('button', { name: /Auto/ }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(group.getByRole('button', { name: 'Workspace Write' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await waitFor(() =>
+      expect(props.onUpdateDshSetting).toHaveBeenCalledExactlyOnceWith(
+        'permission.defaultPreset',
+        'workspace-write',
+        1,
+      ),
     )
   })
 

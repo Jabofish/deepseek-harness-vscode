@@ -18,6 +18,10 @@ import { isDsh040 } from '../dsh-040-versions.js'
 
 const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
 const registryTools = version === '0.3.0-rc.5' || isDsh040(version)
+// dsh-v0.4.1-alpha.1 / c66d0951286d8351e85186dc50d660ae2703ba4c:
+// packages/bundle/web-app/cordis.patch.yml selects ptc. Its registry exposes
+// run_code directly and the Agent's scoped registrations as SDK bindings.
+const ptcTools = version === '0.4.1-alpha.1'
 const enabled = process.env.DSH_LIVE_SMOKE === '1' && process.env.DSH_LIVE_EDITOR_COMPANION === '1'
 describe.skipIf(!enabled)('DSH published editor companion (isolated real runtime)', () => {
   it(
@@ -48,13 +52,37 @@ export function apply(ctx) {
     constructor(ctx) { super(ctx, 'editorBridgeProbe') }
     async invoke(request, signal) {
       const agent = ctx.agents.get(request.sessionId) ?? (await ctx.agents.resume({ resumeSessionId: request.sessionId })).agent
-      const catalogue = ${registryTools ? 'ctx.tools.getAll(scopeOf(agent))' : 'ctx.tools.schemas(scopeOf(agent))'}
-      if (!${JSON.stringify(Object.keys(EDITOR_COMPANION_TOOLS))}.every(name => catalogue.some(tool => tool.name === name))) return { ok: false, reason: 'not-catalogued' }
+      const names = ${JSON.stringify(Object.keys(EDITOR_COMPANION_TOOLS))}
+      const name = request.name ?? 'vscode_get_editor_state'
+      if (!names.includes(name)) return { ok: false, reason: 'unknown-editor-tool' }
+      const args = request.arguments ?? {}
+      const catalogue = ${registryTools ? 'ctx.tools.getAll(agent)' : 'ctx.tools.schemas(scopeOf(agent))'}
+      if (${JSON.stringify(ptcTools)}) {
+        if (!catalogue.some(tool => tool.name === 'run_code') ||
+            !names.every(key => ctx.tools.getRegistration(key, agent))) return { ok: false, reason: 'missing-ptc-binding' }
+        // Observe only this program's nested tool result, not rendered logs.
+        const id = crypto.randomUUID()
+        let nested
+        const dispose = ctx.on('tools/result', (exec, result) => {
+          if (exec.agent === agent && exec.rootCallId === id && exec.name === name) nested = result
+        }, { global: true })
+        try {
+          const code = 'await tools.' + name + '(JSON.parse(' + JSON.stringify(JSON.stringify(args)) + '))'
+          const call = { type: 'tool-call', id, name: 'run_code', arguments: JSON.stringify({ code, description: 'Exercise editor companion' }) }
+          const outer = (await ctx.tools.execute({ calls: [call], agent, signal })).results[0].result
+          if (outer.isError) return { ok: false, reason: outer.error.info?.code ?? 'program-failed' }
+          if (!nested || nested.isError) return { ok: false, reason: nested?.error.info?.code ?? 'missing-tool-result' }
+          return { ok: true, snapshot: nested.value }
+        } finally {
+          dispose()
+        }
+      }
+      if (!names.every(key => catalogue.some(tool => tool.name === key))) return { ok: false, reason: 'not-catalogued' }
       // The pinned alpha release changes Registry execution to ordered batches.
       const result = ${JSON.stringify(registryTools || ['0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.1', '0.2.3-alpha.2'].includes(version))}
-        ? (await ctx.tools.execute({ calls: [{type:'tool-call',id:'fixture-editor-call',name:request.name ?? 'vscode_get_editor_state',arguments:JSON.stringify(request.arguments ?? {})}],agent,signal })).results[0].result
-        : await ctx.tools.execute({ name: request.name ?? 'vscode_get_editor_state', arguments: request.arguments ?? {}, callId: 'fixture-editor-call', agent, signal })
-      return result.isError ? { ok: false, reason: result.error.code } : { ok: true, snapshot: result.value }
+        ? (await ctx.tools.execute({ calls: [{type:'tool-call',id:'fixture-editor-call',name,arguments:JSON.stringify(args)}],agent,signal })).results[0].result
+        : await ctx.tools.execute({ name, arguments: args, callId: 'fixture-editor-call', agent, signal })
+      return result.isError ? { ok: false, reason: result.error.info?.code ?? result.error.code ?? 'tool-failed' } : { ok: true, snapshot: result.value }
     }
   }
   new Probe(ctx)
@@ -89,8 +117,8 @@ export function apply(ctx) {
               'add',
               bundle,
               '--ignore-scripts',
-              '--fetch-retries=0',
-              '--fetch-timeout=10000',
+              '--config.fetch-retries=0',
+              '--config.fetch-timeout=10000',
             ],
             home,
             { DSH_HOME: home },
