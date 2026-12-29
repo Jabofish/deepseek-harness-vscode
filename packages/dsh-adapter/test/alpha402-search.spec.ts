@@ -5,6 +5,8 @@ import { Alpha401VersionAdapter } from '../src/versions/alpha401/adapter.js'
 import { Alpha402VersionAdapter } from '../src/versions/alpha402/adapter.js'
 import { Alpha403VersionAdapter } from '../src/versions/alpha403/adapter.js'
 import { Rc401VersionAdapter } from '../src/versions/rc401/adapter.js'
+import { Rc402VersionAdapter } from '../src/versions/rc402/adapter.js'
+import { Alpha411VersionAdapter } from '../src/versions/alpha411/adapter.js'
 import { callRpc } from '../src/versions/rc6/rpc.js'
 import { firstHit, secondHit, done, disabled, incomplete, searchRequest } from './fixtures/alpha402-search.js'
 import { bodyText, endpoint, transportOptions, wrappedResponse } from './support/contract-harness.js'
@@ -69,33 +71,36 @@ async function opened(index = 0): Promise<{
 const matches = (...items: unknown[]): { type: 'matches'; items: unknown[] } => ({ type: 'matches', items })
 
 describe('session.search across the searchStream boundary', () => {
-  it.each([Alpha402VersionAdapter, Alpha403VersionAdapter, Rc401VersionAdapter])(
-    '%s projects authorized batches in order through the authenticated mux',
-    async (Adapter) => {
-      transport = connect(Adapter)
-      const result = search()
-      const { socket, frame, streamId, item, end } = await opened()
-      expect(socket.url).toBe('ws://127.0.0.1:4567/api/remote.mux')
-      expect(socket.options).toMatchObject({ headers: { Cookie: 'fixture=yes' } })
-      expect(frame).toEqual({
-        type: 'open',
-        streamId,
-        endpoint: 'session/searchStream',
-        payload: { args: { request: searchRequest } },
-      })
-      item(matches(secondHit))
-      item(matches(firstHit))
-      item(done)
-      end()
-      await expect(result).resolves.toEqual({
-        items: [secondHit, firstHit].map(({ sessionId, snippet }) => ({ sessionId, snippet })),
-        hasMore: false,
-      })
-      expect(socket.sent).toHaveLength(1)
-      expect(fetch).not.toHaveBeenCalled()
-      expect(vi.getTimerCount()).toBe(0)
-    },
-  )
+  it.each([
+    Alpha402VersionAdapter,
+    Alpha403VersionAdapter,
+    Rc401VersionAdapter,
+    Rc402VersionAdapter,
+    Alpha411VersionAdapter,
+  ])('%s projects authorized batches in order through the authenticated mux', async (Adapter) => {
+    transport = connect(Adapter)
+    const result = search()
+    const { socket, frame, streamId, item, end } = await opened()
+    expect(socket.url).toBe('ws://127.0.0.1:4567/api/remote.mux')
+    expect(socket.options).toMatchObject({ headers: { Cookie: 'fixture=yes' } })
+    expect(frame).toEqual({
+      type: 'open',
+      streamId,
+      endpoint: 'session/searchStream',
+      payload: { args: { request: searchRequest } },
+    })
+    item(matches(secondHit))
+    item(matches(firstHit))
+    item(done)
+    end()
+    await expect(result).resolves.toEqual({
+      items: [secondHit, firstHit].map(({ sessionId, snippet }) => ({ sessionId, snippet })),
+      hasMore: false,
+    })
+    expect(socket.sent).toHaveLength(1)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
 
   it('keeps the adjacent alpha.1 unary request and response intact', async () => {
     transport = connect(Alpha401VersionAdapter)

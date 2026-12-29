@@ -117,6 +117,15 @@ describe.skipIf(!enabled)('native chat preset and remembered approvals', () => {
 
         const roster = await backend.presets.list()
         expect(roster.presets.some((preset) => preset.id === 'chat')).toBe(true)
+        if (protocols[version] === 'alpha411') {
+          // Web's clean profile hides legacy standard (including its historical
+          // cordis alias) and minimal. Display metadata is not a picker entry.
+          const ids = roster.presets.map((preset) => preset.id)
+          expect(ids).toContain('ptc')
+          expect(ids).not.toContain('standard')
+          expect(ids).not.toContain('cordis')
+          expect(ids).not.toContain('minimal')
+        }
 
         const workspace = await backend.workspaces.create({
           name: 'Alpha 0.3.0 fixture',

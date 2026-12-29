@@ -1,4 +1,4 @@
-import { AppError, type PermissionPresetCatalog } from '@dsh-vscode/domain'
+import { AppError, isRiskyPermissionDefault, type PermissionPresetCatalog } from '@dsh-vscode/domain'
 import type { DshTransport } from '../../contracts.js'
 import { recordOrUndefined } from '../../repositories/shared/guards.js'
 import { unwrapRpcResultValue } from '../rc6/rpc.js'
@@ -40,9 +40,16 @@ export async function readPermissionCatalogSnapshot(
       message: 'DSH returned a malformed default permission preset.',
       retryable: false,
     })
-  // rc.5 publishes the new-session default choices separately from the
-  // session choices (`defaultOptions` omits session-only Auto).
-  const defaults = defaultOptions === undefined ? undefined : presetIds(defaultOptions)
+  // Auto is session-only on older hosts. Only offer a gated default if the
+  // client has a matching warning; never promote session choices to defaults.
+  const defaults =
+    defaultOptions === undefined
+      ? undefined
+      : presetIds(
+          defaultOptions.filter(
+            (option) => !option.requiresConfirmation || isRiskyPermissionDefault(option.value),
+          ),
+        )
   return {
     items,
     ...(defaultPreset === undefined ? {} : { defaultPreset }),
@@ -50,7 +57,12 @@ export async function readPermissionCatalogSnapshot(
   }
 }
 
-function validOptionList(value: unknown): value is readonly { readonly value: string }[] {
+interface PresetOption {
+  readonly value: string
+  readonly requiresConfirmation?: true
+}
+
+function validOptionList(value: unknown): value is readonly PresetOption[] {
   return (
     Array.isArray(value) &&
     value.every((entry) => {
@@ -59,12 +71,13 @@ function validOptionList(value: unknown): value is readonly { readonly value: st
         typeof option?.value === 'string' &&
         option.value.trim() !== '' &&
         typeof option.name === 'string' &&
+        (option.requiresConfirmation === undefined || option.requiresConfirmation === true) &&
         (option.description === undefined || typeof option.description === 'string')
       )
     })
   )
 }
 
-function presetIds(options: readonly { readonly value: string }[]): readonly string[] {
+function presetIds(options: readonly PresetOption[]): readonly string[] {
   return [...new Set(options.map((entry) => entry.value).filter((id) => id !== 'custom'))]
 }

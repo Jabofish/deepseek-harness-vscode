@@ -12,14 +12,21 @@ export type ToolMode = 'native' | 'ptc' | 'code' | 'both'
 // making the Webview or extension reject a valid host value.
 export type PermissionPreset = string
 
+/** Defaults with a dedicated risk warning, including on hosts without confirmation metadata. */
+export type RiskyPermissionDefault = 'auto' | 'danger-full-access'
+
+export function isRiskyPermissionDefault(value: string): value is RiskyPermissionDefault {
+  return value === 'auto' || value === 'danger-full-access'
+}
+
 /** Runtime-owned choices and the default applied to a fresh session. */
 export interface PermissionPresetCatalog {
   readonly items: readonly string[]
   readonly defaultPreset?: string
   /**
    * Presets the host accepts as the new-session default (`permission.defaultPreset`).
-   * Unlike `items` it excludes session-only choices such as Auto. Absent on
-   * hosts that publish no separate default list.
+   * Excludes session-only choices and presets requiring an unsupported warning.
+   * Absent on hosts that publish no separate default list.
    */
   readonly defaultOptions?: readonly string[]
 }

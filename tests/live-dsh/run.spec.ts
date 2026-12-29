@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { dsh040Protocols, isDsh040 } from '../dsh-040-versions.js'
 import { LIVE_TIMEOUT_MS, canConnect, startManagedRuntime } from './harness.js'
 
 /**
@@ -25,11 +26,16 @@ describe.skipIf(process.env.DSH_LIVE_SMOKE !== '1')('live DSH connection smoke',
       const steps = runtime.steps
       try {
         const { backend } = runtime
-        if (
-          runtime.snapshot.version === '0.2.0-rc.2' ||
-          runtime.snapshot.version === '0.2.1-alpha.1' ||
-          runtime.snapshot.version === '0.2.1-alpha.2'
-        ) {
+        const { version } = runtime.snapshot
+        if (isDsh040(version)) {
+          expect(backend.connection.capabilities).toMatchObject({
+            dshVersion: version,
+            adapterId: `dsh-${version}`,
+            protocolVersion: dsh040Protocols[version],
+            compatibilityMode: 'exact',
+          })
+        }
+        if (version === '0.2.0-rc.2' || version === '0.2.1-alpha.1' || version === '0.2.1-alpha.2') {
           expect(
             backend.userQuestions,
             'the exact rc.2 adapter must expose timed userQuestions',

@@ -65,14 +65,44 @@ describe('alpha161 permission catalog contract', () => {
     })
   })
 
-  it.each([null, [null], [{ value: 'auto' }]])(
-    'rejects malformed defaultOptions %j',
-    async (defaultOptions) => {
-      await expect(
-        readPermissionCatalogSnapshot(
-          fixture({ options: [{ value: 'safe', name: 'Safe' }], defaultOptions }).transport,
-        ),
-      ).rejects.toMatchObject({ code: 'PROTOCOL_ERROR' })
-    },
-  )
+  it('offers live Auto as a default but withholds gated choices without a matching warning', async () => {
+    // dsh-v0.4.1-alpha.1 (c66d0951286d8351e85186dc50d660ae2703ba4c)
+    // packages/interaction/permission-presets/src/types.ts: PermissionCatalog, PresetOption
+    const options = [
+      { value: 'organization-safe', name: 'Safe' },
+      { value: 'auto', name: 'auto', requiresConfirmation: true },
+      { value: 'danger-full-access', name: 'danger-full-access' },
+    ]
+    const { transport } = fixture({
+      options,
+      defaultOptions: [...options, { value: 'unknown', name: 'Unknown', requiresConfirmation: true }],
+      defaultPreset: 'auto',
+    })
+    expect(await readPermissionCatalogSnapshot(transport)).toEqual({
+      items: ['organization-safe', 'auto', 'danger-full-access'],
+      defaultPreset: 'auto',
+      defaultOptions: ['organization-safe', 'auto', 'danger-full-access'],
+    })
+  })
+
+  it('propagates a catalog RPC failure instead of inventing default choices', async () => {
+    const { transport, remoteRequest } = fixture(undefined)
+    remoteRequest.mockResolvedValueOnce({ ok: false, error: { code: 'cancelled' } })
+    await expect(readPermissionCatalogSnapshot(transport)).rejects.toMatchObject({
+      context: { rpcMethod: 'permissionPresets/catalog', rpcCode: 'cancelled' },
+    })
+  })
+
+  it.each([
+    null,
+    [null],
+    [{ value: 'auto' }],
+    [{ value: 'auto', name: 'Auto', requiresConfirmation: 'true' }],
+  ])('rejects malformed defaultOptions %j', async (defaultOptions) => {
+    await expect(
+      readPermissionCatalogSnapshot(
+        fixture({ options: [{ value: 'safe', name: 'Safe' }], defaultOptions }).transport,
+      ),
+    ).rejects.toMatchObject({ code: 'PROTOCOL_ERROR' })
+  })
 })

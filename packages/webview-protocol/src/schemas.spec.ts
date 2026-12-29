@@ -29,6 +29,8 @@ describe('connection configuration', () => {
     ['0.4.0-alpha.2', true],
     ['0.4.0-alpha.3', true],
     ['0.4.0-rc.1', true],
+    ['0.4.0-rc.2', true],
+    ['0.4.1-alpha.1', true],
     ['', true],
     ['^0.2.3', false],
     ['latest', false],

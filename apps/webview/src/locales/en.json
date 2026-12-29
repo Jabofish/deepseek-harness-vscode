@@ -1153,6 +1153,8 @@
   "settings.providerCreateIncomplete": "Provider setup is incomplete.",
   "settings.providerCreateMalformed": "Could not confirm whether the provider was added. Refresh the list to check.",
   "settings.retryProviderCredential": "Configure API key again",
+  "settings.autoDefaultConfirm": "Set Auto as default",
+  "settings.autoDefaultPrompt": "New sessions will run without a sandbox. Auto uses an experimental reviewer that may approve unsafe actions without asking you.",
   "settings.fullAccessAria": "Confirm full access",
   "settings.fullAccessPrompt": "Full access lets the agent use every tool without asking. Confirm this default?",
   "settings.fullAccessAck": "I understand that Full access removes permission prompts.",

@@ -1,5 +1,9 @@
 import { useLayoutEffect, useRef, useState, type ReactElement } from 'react'
-import type { DshSettingsSchema } from '@dsh-vscode/domain'
+import {
+  isRiskyPermissionDefault,
+  type DshSettingsSchema,
+  type RiskyPermissionDefault,
+} from '@dsh-vscode/domain'
 import type { DshSettingsSnapshot } from '../../app/store.js'
 import {
   CONVERSATION_FONT_SIZE_OPTIONS,
@@ -24,10 +28,9 @@ export type DshSettingsState =
   | { readonly status: 'unavailable' }
   | { readonly status: 'ready'; readonly snapshot: DshSettingsSnapshot }
 
-/** A full-access confirmation waiting for the user, keyed by row path. */
-export interface RiskPending {
-  readonly path: string
-  readonly value: string
+interface PendingPermission {
+  readonly value: RiskyPermissionDefault
+  readonly acknowledged: boolean
 }
 
 /** Host facts a General row needs beyond the settings schema. */
@@ -288,12 +291,7 @@ interface GeneralSettingRowProps {
   readonly selectedValue?: string | undefined
   readonly saving: boolean
   readonly disabled: boolean
-  readonly riskPending: RiskPending | undefined
-  readonly riskAcknowledged: boolean
   readonly onPick: (value: string) => void
-  readonly onConfirmRisk: () => void
-  readonly onRiskAcknowledgedChange: (acknowledged: boolean) => void
-  readonly onCancelRisk: () => void
   readonly context?: GeneralRowContext | undefined
 }
 
@@ -336,6 +334,8 @@ export function hasPreferencesContent(snapshot: DshSettingsSnapshot, context?: G
 
 export function GeneralSettingRow(props: GeneralSettingRowProps): ReactElement | null {
   const { t } = useI18n()
+  const [pending, setPending] = useState<PendingPermission>()
+  const isPermission = props.row.path === PERMISSION_DEFAULT_SETTING_PATH
   const field = props.fields.find((entry) => entry.path === props.row.path)
   if (
     !props.writable &&
@@ -359,6 +359,11 @@ export function GeneralSettingRow(props: GeneralSettingRowProps): ReactElement |
       : props.row.defaultValue !== undefined && options.includes(props.row.defaultValue)
         ? props.row.defaultValue
         : options[0]
+  // A withdrawn preset must not regain its acknowledgement if the catalog restores it.
+  if (pending && (props.disabled || !options.includes(pending.value) || pending.value === currentLabel)) {
+    setPending(undefined)
+  }
+  const auto = pending?.value === 'auto'
   return (
     <SettingRow
       as="li"
@@ -389,44 +394,56 @@ export function GeneralSettingRow(props: GeneralSettingRowProps): ReactElement |
               type="button"
               aria-pressed={option === currentLabel}
               disabled={props.disabled}
-              // The pressed segment already names the stored value: keep it in
-              // the tab order and readable as "selected", with a no-op click.
               onClick={() => {
+                if (isPermission && option !== currentLabel && isRiskyPermissionDefault(option)) {
+                  setPending({ value: option, acknowledged: false })
+                  return
+                }
+                setPending(undefined)
                 if (option !== currentLabel) props.onPick(option)
               }}
             >
-              {formatSettingValue(option, t)}
+              {isPermission && option === 'auto'
+                ? t('controls.autoPermission')
+                : formatSettingValue(option, t)}
             </button>
           ))}
         </div>
       }
       footer={
-        props.riskPending === undefined ? undefined : (
-          <div className="dsh-settings__risk" role="alertdialog" aria-label={t('settings.fullAccessAria')}>
-            <span>{t('settings.fullAccessPrompt')}</span>
+        pending === undefined ? undefined : (
+          <div
+            className="dsh-settings__risk"
+            role="alertdialog"
+            aria-label={t(auto ? 'settings.autoDefaultConfirm' : 'settings.fullAccessAria')}
+          >
+            <span>{t(auto ? 'settings.autoDefaultPrompt' : 'settings.fullAccessPrompt')}</span>
             <label>
               <input
                 type="checkbox"
-                checked={props.riskAcknowledged}
+                checked={pending.acknowledged}
                 disabled={props.disabled}
-                onChange={(event) => props.onRiskAcknowledgedChange(event.currentTarget.checked)}
+                onChange={(event) => setPending({ ...pending, acknowledged: event.currentTarget.checked })}
               />
-              {t('settings.fullAccessAck')}
+              {t(auto ? 'controls.autoAck' : 'settings.fullAccessAck')}
             </label>
             <div className="dsh-settings__risk-actions">
               <button
                 className="dsh-button dsh-button--danger dsh-button--compact"
                 type="button"
-                disabled={props.disabled || !props.riskAcknowledged}
-                onClick={props.onConfirmRisk}
+                disabled={props.disabled || !pending.acknowledged}
+                onClick={() => {
+                  if (!pending.acknowledged || props.disabled || !options.includes(pending.value)) return
+                  setPending(undefined)
+                  props.onPick(pending.value)
+                }}
               >
-                {t('settings.fullAccessConfirm')}
+                {t(auto ? 'settings.autoDefaultConfirm' : 'settings.fullAccessConfirm')}
               </button>
               <button
                 className="dsh-button dsh-button--secondary dsh-button--compact"
                 type="button"
-                disabled={props.disabled}
-                onClick={props.onCancelRisk}
+                onClick={() => setPending(undefined)}
               >
                 {t('settings.cancel')}
               </button>

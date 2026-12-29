@@ -16,7 +16,7 @@ import {
   providerRowOrder,
   settingsNamespaceRevision,
 } from './provider-helpers.js'
-import type { DshSettingsState, RiskPending } from './general-controls.js'
+import type { DshSettingsState } from './general-controls.js'
 import { dshUpdateFailureMessage } from './update-labels.js'
 import { isLocale, settingValueAt, withSettingValue } from './settings-values.js'
 import { ModelsSettingsTab } from './ModelsSettingsTab.js'
@@ -81,8 +81,6 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
   const dshUiPreferences = dshState.status === 'ready' ? readDshUiPreferences(dshState.snapshot) : undefined
   const [savingPath, setSavingPath] = useState<string | undefined>(undefined)
   const [saveError, setSaveError] = useState<string | undefined>(undefined)
-  const [riskPending, setRiskPending] = useState<RiskPending | undefined>(undefined)
-  const [riskAcknowledged, setRiskAcknowledged] = useState(false)
   const [busyField, setBusyField] = useState<string | undefined>(undefined)
   const [documentError, setDocumentError] = useState<string | undefined>(undefined)
   const [keyboardShortcutsError, setKeyboardShortcutsError] = useState<string | undefined>(undefined)
@@ -278,8 +276,6 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
     const themeValue = path === 'ui-theme.preference' && isThemePreference(value) ? value : undefined
     const previousTheme = props.theme
     setSaveError(undefined)
-    setRiskPending(undefined)
-    setRiskAcknowledged(false)
     setSavingPath(path)
     if (themeValue !== undefined) props.onThemeChange(themeValue)
     const epoch = openEpochRef.current
@@ -586,10 +582,6 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
     dshSettingsSnapshotFresh,
     retryDshSettings,
     savingPath,
-    riskPending,
-    setRiskPending,
-    riskAcknowledged,
-    setRiskAcknowledged,
     saveSetting,
     saveError,
     busyField,
