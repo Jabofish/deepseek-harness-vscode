@@ -93,7 +93,7 @@ it('does not opt in to installation directory writes or expose a refused path', 
     const result = workspaces.create({ name: 'fixture', path: '/fixture' })
     await expect(result).rejects.toMatchObject({
       retryable: false,
-      message: expect.not.stringContaining('private-host-path'),
+      message: 'DSH updates replace files in the installation directory. Choose another workspace directory.',
     })
     expect(requests).toMatchObject([
       { method: 'workspace/create', payload: { args: { request: { path: '/fixture' } } } },
